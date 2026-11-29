@@ -30,8 +30,9 @@ Tasks that need Vivado. Tick them off on the Vivado PC and push.
   `write tremolo_rate 8`, `write tremolo_depth 1.0` (should dip to
   silence), `write control 0x88` (PC control, tone filter on, the rest
   off), `write control 0` to hand back to the switches.
-- [ ] Delay (2026-11-27, branch `effect-delay`, after the user's fx.py
-  delay conversions): re-run `scripts/create_project.tcl` (new:
+- [x] Delay (2026-11-27, branch `effect-delay`, after the user's fx.py
+  delay conversions; done 2026-11-29: board test passed, measured
+  through a USB audio loopback, in the flash): re-run `scripts/create_project.tcl` (new:
   `rtl/delay_stage.vhd`, `sim/delay_stage_tb.vhd`). `top_tb` modes 0..5
   already pass in CLI xsim; build (check WNS, and the utilisation report:
   24 RAMB36 for the delay buffer; built 2026-11-27: WNS +0.667 ns,

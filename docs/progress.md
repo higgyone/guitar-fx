@@ -205,7 +205,7 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
-## Effect #6: delay / echo — in progress (2026-11-25, branch `effect-delay`)
+## Effect #6: delay / echo — on the board (2026-11-29, branch `effect-delay`)
 
 Spec effect #5. `rtl/delay_stage.vhd` (user-written, mentor mode; analyses
 clean in xvhdl -2008, not simulated yet).
@@ -261,14 +261,26 @@ clean in xvhdl -2008, not simulated yet).
   arrives.
 - docs/uart.md: "ctrl_regs v3" register table. fx.py: registers,
   formats, status and self-test done (Claude); the conversions
-  `delay_to_reg`, `reg_to_delay`, `feedback_to_q1_15` are stubs for the
-  user (the mix reuses the depth's).
+  `delay_to_reg`, `reg_to_delay` (with the bit-15 clamp) and
+  `feedback_to_q1_15` (refuses 1.0: it would never fade) written by the
+  user 2026-11-29; the mix reuses the depth's. Self-test passes.
 - **Build (2026-11-27):** WNS +0.667 ns (was +1.605 ns). Block RAM 26
   RAMB36 + 1 RAMB18; `delay_stage` is 24 RAMB36, not the 32 estimated:
   Vivado sets each tile up as 32K x 1 bit, one tile per sample bit, so
   none of the 36-bit width is wasted.
-- **Next:** fx.py delay conversions (user); program, board test with the
-  delay turned on from the PC; then PR.
+- **Board test (2026-11-29): passed.** Measured through a USB audio
+  loopback (PC out → board in, board out → PC mic): a 5 ms burst played,
+  the recording's peaks timed and compared. Defaults: echoes exactly
+  250 ms apart, the first as loud as the dry signal (both x 0.5), then
+  0.50 of the last. 400 ms / feedback 0.8: exactly 400 ms, 0.79, 0.64,
+  0.48, 0.37 (0.8^n), audible for 3 s. Mix 1.0: the dry signal gone,
+  the echo twice as loud. Control 0x91: the echoes follow the distorted
+  signal (the delay is after the distortion). Control 0: one peak, delay
+  off. In the QSPI flash (`program_flash.tcl`); boots version 3 after a
+  power cycle.
+- Lesson: Program Device with the `.bit` loads only the FPGA, which a
+  power cycle wipes; the flash needs the `.bin` through
+  `program_flash.tcl`. Check with `status` after a power cycle.
 
 ## Effect #5: tone filter — on the board (2026-11-20, branch `effect-tone`)
 
