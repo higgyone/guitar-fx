@@ -21,6 +21,15 @@ every session (either PC); update it at the end.**
   the maths in C, overkill for this alone. The audio path stays in
   hardware either way; only the coefficients change. Also: change
   coefficients without a click (swap between samples, or ramp).
+- **Looper (decided 2026-11-25; the user wants one).** Record a riff,
+  play it back on a loop and play over it (overdub). Needs the Arty's
+  256 MB DDR3L (block RAM tops out at ~1 s on the 35T; DDR3 holds ~30 min
+  of 24-bit 48 kHz audio): Xilinx MIG memory controller IP, its AXI /
+  native interface (requests, bursts, variable latency), FIFOs between the
+  audio side and the memory side. Bandwidth is no problem (~0.3 MB/s per
+  stream). Controls: record / play / overdub / clear on a button or the
+  UART. Do it after the block-RAM delay (effect #5), which teaches the
+  circular buffer first.
 - ~~**Boot from the Arty's QSPI flash.**~~ Done 2026-11-09, see below and
   [qspi_boot.md](qspi_boot.md).
 - **Control over the Arty's USB-UART.** Commands from the PC to switch
@@ -195,6 +204,83 @@ every session (either PC); update it at the end.**
       8 Hz / depth 1.0 pulses at 7.99 Hz down to silence; 2 Hz / 0.5 dips
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
+
+## Effect #6: delay / echo — on the board (2026-11-29, branch `effect-delay`)
+
+Spec effect #5. `rtl/delay_stage.vhd` (user-written, mentor mode; analyses
+clean in xvhdl -2008, not simulated yet).
+- Design: circular buffer of 2**g_addr_bits samples in block RAM
+  (g_addr_bits 15 = 32 768 samples = 683 ms = 32 block RAMs of 50);
+  read at `s_wr_ptr - delay_samples` (both g_addr_bits wide, so it wraps
+  for free); written with `in + feedback x echo` (saturating add: can reach
+  ~2.0); output = crossfade `dry x (1 - mix) + echo x mix` (can't
+  overflow). Goes after the tone filter in top; on/off as a PC control bit
+  (all 4 switches used); delay time / feedback / mix as UART registers
+  0x06..0x08.
+- Ports: `delay_samples` unsigned(g_addr_bits-1..0); `feedback`, `mix`
+  signed(17 downto 0) Q.15 (like tremolo depth).
+- Done: feedback clamp (>= 1.0 -> 0x7FFF, negative -> 0; fx.py will also
+  refuse >= 1.0 when the registers are added); block RAM in the inference
+  pattern (registered read, no reset on the array); feedback gain_stage
+  (echo x s_feedback) + `dry_delay` (input held 1 clock to line up).
+- Lessons: s_wr_ptr must move with the write (same edge reads the old
+  value), else every echo is one sample late; to_signed(value, width);
+  "is not declared" = a spelling slip; the gain_stage's data (the echo)
+  and its trigger (sample_in_valid) come from different places.
+- 2026-11-26: saturating write add (25 bits, +-2**23) + s_wr_en pulse,
+  pointer on s_wr_en, crossfade mix (32768 - mix, two gain_stages,
+  saturating add). Mix clamped to 0 .. 1.0 and s_ram given an initial value
+  of zeros (both on request; without it the buffer is 'U' in simulation).
+  Slips fixed on the way: the add used sample_in not s_dry; limits 2**24
+  instead of 2**23; integer assigned to signed (to_signed); the pointer on
+  s_fb_echo_valid (one clock early: every echo 1 sample late).
+- `sim/delay_stage_tb.vhd` (Claude): 16-sample buffer, bit-exact model of
+  every output plus named checks (click at D, D = 15 across the wrap,
+  feedback 1/2/1/4/1/8, feedback and mix clamps, mix ends, saturation,
+  latency 2). **Passes in xsim: 317 checks, 287 samples.** Mutation check:
+  moving the pointer on s_fb_echo_valid fails it at the first echo.
+- 2026-11-27, ctrl_regs v3 (user-written, mentor mode): control bit 4
+  delay on (PC only: no switch left, off under the switches), registers
+  0x06 delay time (samples; the output clamps 0x8000+ to 0x7FFF, the
+  register keeps what was written), 0x07 feedback, 0x08 mix (Q1.15, `"00"
+  &` like the depth), live bit 9, version 3. `ctrl_regs_tb` (Claude)
+  extended: defaults, the clamp, fx_delay under switches / PC, live bit 9;
+  passes, and a copy without the clamp fails it.
+- 2026-11-27, top (user-written): delay_stage after the tone mux, before
+  soft_start; generics `g_delay_ms` 250.0, `g_delay_feedback` 0.5,
+  `g_delay_mix` 0.5 converted for ctrl_regs (ms / 1000 x 48 000, x 2**15,
+  rounded). `top_tb` mode 5 (Claude): delay 5/48 ms (checks the ms ->
+  samples conversion), feedback 0.75, mix 0.25 (not 0.5, so swapped gains
+  show); the PC writes control 0x0090 over the UART; a bit-exact delay
+  model checked in place and at the DAC; dry again after the button. All
+  six modes pass in xsim (CLI, real Clocking Wizard model); a copy with
+  dry / echo gains swapped fails mode 5. The version check moved to 3.
+- Lesson: two drivers on a resolved signal (`std_logic`, `signed`) compile
+  fine; they only show as 'X' in simulation and a multiple-driver error
+  in synthesis. Delete the temporary assignments when the real driver
+  arrives.
+- docs/uart.md: "ctrl_regs v3" register table. fx.py: registers,
+  formats, status and self-test done (Claude); the conversions
+  `delay_to_reg`, `reg_to_delay` (with the bit-15 clamp) and
+  `feedback_to_q1_15` (refuses 1.0: it would never fade) written by the
+  user 2026-11-29; the mix reuses the depth's. Self-test passes.
+- **Build (2026-11-27):** WNS +0.667 ns (was +1.605 ns). Block RAM 26
+  RAMB36 + 1 RAMB18; `delay_stage` is 24 RAMB36, not the 32 estimated:
+  Vivado sets each tile up as 32K x 1 bit, one tile per sample bit, so
+  none of the 36-bit width is wasted.
+- **Board test (2026-11-29): passed.** Measured through a USB audio
+  loopback (PC out → board in, board out → PC mic): a 5 ms burst played,
+  the recording's peaks timed and compared. Defaults: echoes exactly
+  250 ms apart, the first as loud as the dry signal (both x 0.5), then
+  0.50 of the last. 400 ms / feedback 0.8: exactly 400 ms, 0.79, 0.64,
+  0.48, 0.37 (0.8^n), audible for 3 s. Mix 1.0: the dry signal gone,
+  the echo twice as loud. Control 0x91: the echoes follow the distorted
+  signal (the delay is after the distortion). Control 0: one peak, delay
+  off. In the QSPI flash (`program_flash.tcl`); boots version 3 after a
+  power cycle.
+- Lesson: Program Device with the `.bit` loads only the FPGA, which a
+  power cycle wipes; the flash needs the `.bin` through
+  `program_flash.tcl`. Check with `status` after a power cycle.
 
 ## Effect #5: tone filter — on the board (2026-11-20, branch `effect-tone`)
 
