@@ -30,6 +30,21 @@ every session (either PC); update it at the end.**
   stream). Controls: record / play / overdub / clear on a button or the
   UART. Do it after the block-RAM delay (effect #5), which teaches the
   circular buffer first.
+- **Pmod rotary encoder (added 2026-11-29; the user has one).** Turn a
+  knob to change effect settings on the board, without the PC. New ideas:
+  quadrature decoding (two signals 90° apart; the order of their edges
+  gives the direction), synchronising and debouncing the inputs, and the
+  push button. Writes the same ctrl_regs registers as the UART (so the
+  two sources need a rule for who wins). Something has to show which
+  setting the knob changes: the LEDs, or the UART `status`.
+- **Nexys A7 board (added 2026-11-29; the user has one).** Possible
+  second target. If it is the A7-100T: ~135 RAMB36 (vs 50 here), more
+  room for reverb and longer delays; 16 switches, 16 LEDs and an 8-digit
+  7-segment display (could show the setting the encoder changes); DDR2,
+  not DDR3, for a looper. Its on-board audio is a PWM output and a PDM
+  mic, not good enough for the guitar path, so the I2S Pmod and the
+  preamp stay. Needs its own XDC, clock wizard settings and part in
+  `create_project.tcl`. Check which variant it is (50T or 100T).
 - ~~**Boot from the Arty's QSPI flash.**~~ Done 2026-11-09, see below and
   [qspi_boot.md](qspi_boot.md).
 - **Control over the Arty's USB-UART.** Commands from the PC to switch

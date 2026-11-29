@@ -120,6 +120,8 @@ Board has 4 switches, 4 buttons, 4 LEDs + 4 RGB LEDs, and the USB-UART.
   - 2026-11-07: UART control from the PC is planned (switch effects in and
     out, change parameters), after the PCB and the effects. See
     [progress.md](progress.md) "Priorities".
+  - 2026-11-29: UART control done. A Pmod rotary encoder (the user has
+    one) is on the Later list for changing settings on the board.
 - Q5.3 Footswitch? (needs debouncing — a good first VHDL exercise) ?
 - Q5.4 Any level meter / clip indicator on the LEDs? ?
 
