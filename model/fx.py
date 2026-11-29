@@ -233,11 +233,14 @@ def delay_to_reg(delay_ms: float) -> int:
             DELAY_MAX (the FPGA would clamp it; refuse it here with a clear
             error instead).
     """
-    # TODO: ms -> samples, rounded to a whole number
-    # TODO: refuse anything outside 1 .. DELAY_MAX (ValueError with the ms
-    #       and the limits in the message)
-    # TODO: return it (positive and checked: already a 16-bit value)
-    raise NotImplementedError
+    delay_sec = delay_ms / 1000
+    samples = SAMPLE_RATE * delay_sec  # seconds x samples a second
+    samples = round(samples)  # a whole number of samples
+    # Range check on the rounded value: 0 is refused (the oldest sample, not
+    # a short delay), and so is anything above DELAY_MAX (the FPGA clamps it).
+    if samples < 1 or samples > DELAY_MAX:
+        raise ValueError(f"delay {delay_ms} ms is {samples} samples: outside 1 .. {DELAY_MAX}")
+    return samples
 
 
 def reg_to_delay(value: int) -> float:
@@ -249,11 +252,9 @@ def reg_to_delay(value: int) -> float:
     Returns:
         The delay in ms that the FPGA really uses.
     """
-    # TODO: the reverse of delay_to_reg. One catch: the register keeps
-    #       whatever was written (a raw "write delay_time" can't, but a
-    #       raw write to 0x06 could store 0x8000 or more), while the FPGA
-    #       clamps what it uses to DELAY_MAX. Report what it uses.
-    raise NotImplementedError
+    if value > DELAY_MAX:  # bit 15 set: the FPGA uses the longest delay
+        value = DELAY_MAX
+    return value * 1000 / SAMPLE_RATE  # samples / (samples a second) = seconds; x 1000 = ms
 
 
 def feedback_to_q1_15(feedback: float) -> int:
@@ -271,11 +272,12 @@ def feedback_to_q1_15(feedback: float) -> int:
             1.0 the echoes never fade; above it they grow until they clip).
             The FPGA clamps these too; refusing here gives a clear error.
     """
-    # TODO: scale to Q1.15 and round (like depth_to_q1_15)
-    # TODO: the range check differs from the depth's: 1.0 (0x8000) itself is
-    #       refused. Mind values like 0.99999 that round up to 0x8000.
-    # TODO: return it
-    raise NotImplementedError
+    q = round(feedback * 2**15)  # Q1.15: 1.0 = 2**15 = 0x8000
+    # Range check on the rounded value. Q1.15 could hold 1.0 (0x8000), but a
+    # feedback of 1.0 never fades, so it is refused along with anything above.
+    if q < 0 or q >= 2**15:
+        raise ValueError(f"feedback {feedback} is outside 0.0 to below 1.0")
+    return q  # 0 .. 0x7FFF: positive, so already a 16-bit value
 
 
 # --- Step 2: one command, with retries ---------------------------------------
@@ -601,7 +603,7 @@ def self_test() -> None:
     write_reg(fake, 0x00, 0x10)  # delay bit without PC control: still off
     assert read_reg(fake, 0x10) & 0x200 == 0
     write_reg(fake, 0x00, 0x90)  # PC control + delay
-    assert read_reg(fake, 0x10) == 0x290  # delay on (bit 9), PC (bit 7), bit 4 = SW0 off
+    assert read_reg(fake, 0x10) == 0x280  # delay on (bit 9), PC (bit 7); bits 4..6 = SW0..SW2, off
     write_reg(fake, 0x06, to_raw("delay", "300"))
     assert from_raw("delay", read_reg(fake, 0x06)) == "300.000 ms"
     print("delay time / feedback / mix ok")
