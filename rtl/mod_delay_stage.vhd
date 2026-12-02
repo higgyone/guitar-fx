@@ -152,24 +152,43 @@ begin
            not(s_position);
 
     -- 3. The delay -----------------------------------------------------------
-    -- Two registers that step every clock, like the tremolo's gain pipeline:
-    --   s_sweep_product : depth x u
-    --   s_delay_sum     : base and the sweep, both as UQ11.13 and resized to
-    --                     25 bits (questions 2 and 4)
+    -- Three registers that step every clock, like the tremolo's gain pipeline:
+    --   s_sweep_product : depth x u (UQ11.5 x UQ0.16 = UQ11.21)
+    --   s_delay_sum     : base and the sweep, both as UQ11.13 (base gets 8
+    --                     zeros at the bottom, the sweep loses its bottom 8
+    --                     bits), each resized to 25 bits before the add so
+    --                     the carry is kept (up to ~4094 samples)
+    --   s_delay_next    : the sum clamped to c_delay_min .. c_delay_max,
+    --                     then back to 24 bits
     -- and one that only changes when sample_in_valid = '1':
     --   s_delay         : s_delay_next, so D can't change between a and b
+    -- The LFO moves the sum a little every sample; the three clocks of
+    -- pipeline are long over by the next sample_in_valid.
     delay_calc : process (clk) is
     begin
 
         if rising_edge(clk) then
-        -- TODO
+            s_sweep_product <= depth * s_u;
+            s_delay_sum     <= resize(base & "00000000", 25) + resize(s_sweep_product(31 downto 8), 25);
+            if (sample_in_valid = '1') then
+                s_delay <= s_delay_next;
+            end if;
+            -- The clamp: too long for the buffer, shorter than 1 sample, or in
+            -- range (then the top bit is 0 and resize drops it).
+            if (s_delay_sum > c_delay_max) then
+                s_delay_next <= c_delay_max;
+            elsif (s_delay_sum < c_delay_min) then
+                s_delay_next <= c_delay_min;
+            else
+                s_delay_next <= resize(s_delay_sum, 24);
+            end if;
         end if;
 
     end process delay_calc;
 
-    -- TODO: s_delay_next: s_delay_sum clamped to c_delay_min .. c_delay_max.
-    --       The sum is 25 bits and s_delay_next 24: resize after the compare.
-    -- TODO: s_whole and s_fraction, sliced from s_delay
+    -- D = i + f: the whole samples and the fraction (1/8192 steps).
+    s_whole    <= s_delay(23 downto 13);
+    s_fraction <= s_delay(12 downto 0);
 
     -- 4. The buffer ----------------------------------------------------------
     -- TODO: s_rd_addr: a's address, or b's while s_step(1) = '1'
