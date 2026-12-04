@@ -35,8 +35,13 @@ class FakeFpga:
             0x06: 12000,  # delay 250 ms
             0x07: 16384,  # feedback 0.5
             0x08: 16384,  # mix 0.5
+            0x09: 87,  # mod rate 0.25 Hz
+            0x0A: 1536,  # mod base 1 ms (UQ11.5)
+            0x0B: 7680,  # mod depth 5 ms
+            0x0C: 16384,  # mod feedback 0.5
+            0x0D: 16384,  # mod mix 0.5
         }
-        self.version = 3
+        self.version = 4
         self.switches = 0b0000  # SW3 SW2 SW1 SW0, as on the board
         self._rx: list[int] = []  # bytes of the command being received
         self._tx = bytearray()  # reply bytes waiting to be read
@@ -53,9 +58,10 @@ class FakeFpga:
         self._lose_reply = True
 
     def _live(self) -> int:
-        """Register 0x10: effects on (0..3), SW0..SW2 (4..6), PC control (7), SW3 (8), delay on (9).
+        """Register 0x10: effects (0..3), SW0..SW2 (4..6), PC (7), SW3 (8), delay (9), mod (10).
 
-        The delay has no switch: it is on only under PC control with bit 4 set.
+        The delay and the mod delay have no switch: each is on only under PC
+        control with its bit (4, 5) set.
 
         Returns:
             The 16-bit live-state value.
@@ -64,7 +70,15 @@ class FakeFpga:
         fx = self.regs[0x00] & 0b1111 if pc else self.switches
         sw = self.switches
         delay = (self.regs[0x00] >> 4) & 1 if pc else 0
-        return fx | ((sw & 0b111) << 4) | (pc << 7) | (((sw >> 3) & 1) << 8) | (delay << 9)
+        mod = (self.regs[0x00] >> 5) & 1 if pc else 0
+        return (
+            fx
+            | ((sw & 0b111) << 4)
+            | (pc << 7)
+            | (((sw >> 3) & 1) << 8)
+            | (delay << 9)
+            | (mod << 10)
+        )
 
     def _reply(self, data: bytes) -> None:
         """Queue reply bytes, unless the next reply is to be lost.
