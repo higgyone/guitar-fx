@@ -242,6 +242,42 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
+## Effect #8: reverb — in progress (started 2026-12-04, branch `effect-reverb`)
+
+Spec effect #7. Freeverb, mono, at 48 kHz.
+- Model: `model/reverb_model.py` (user, other PC): the float reverb, rooms
+  rendered to WAV, RT60, the block RAM budget, and the bit-exact
+  fixed-point golden model `comb_fixed`, `allpass_fixed` and `reverb_fixed`.
+- Design: 8 parallel combs (lengths 1215 .. ~1760, 2048-sample buffers),
+  each with a one-pole damping low-pass in its feedback loop (feedback
+  0.70 .. 0.98, damp 0 .. 0.4). Their sum goes through 4 all-passes in
+  series (605, 480, 371, 245; 1024-sample buffers; feedback 0.5). The
+  reverb input is shifted right by 6.
+- ✅ `rtl/comb_filter.vhd` (user; skeleton and comments by Claude). It
+  uses three gain_stages: out x (1 - damp), store x damp and store x
+  feedback. Both adds saturate at 25 bits. Latency 1; the update takes 5
+  clocks. Slips fixed: the store add was not saturated, reset was not
+  the outer `if`, the `pointer` process was missing. This is the first
+  `assert` on a generic in `rtl/` (`g_length < 2**g_addr_bits`): use an
+  assert for build-time generics, a clamp for run-time ports.
+- ✅ `sim/comb_filter_tb.vhd` (Claude): two DUTs (lengths 5 and 1215), an
+  in-file model, 40 golden values from `comb_fixed`, saturation (damp 0.5
+  is the only way the store add can overflow), 3000 random samples, reset,
+  latency. **10 506 checks pass in GHDL.** Samples can be 6 clocks apart,
+  not 5. Ten mutations all fail it.
+- 🔧 `rtl/allpass_filter.vhd`: skeleton (Claude, 2026-12-04). It has the
+  header, the entity (`g_length` 605, `g_addr_bits` 10), the signals and
+  the assert. **Next, for the user:** section 1 (buffer, as in the comb),
+  section 2 (both sums, saturated at 25 bits: `out = bufout - in`,
+  `write = in + shift_right(bufout, 1)`, an arithmetic shift, not a
+  gain_stage), section 3 (pointer).
+- **Then:**
+  - `allpass_filter_tb` (Claude) against `allpass_fixed`.
+  - A reverb top: 8 combs, the 4 all-passes chained by valid, the dry/wet
+    mix, the input `>> 6`, and clamps on feedback and damp.
+  - ctrl_regs registers, top, `fx.py`, the PR, and a board test on the
+    Vivado PC.
+
 ## Effect #7: chorus / flanger — on the board (2026-12-04, branch `effect-chorus`)
 
 Spec effect #6. `rtl/mod_delay_stage.vhd` (user-written, mentor mode;
