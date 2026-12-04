@@ -146,10 +146,14 @@ begin
 
     end process lfo;
 
-    s_position <= s_phase (30 downto 15);
+    -- The triangle: bit 31 is the direction, bits 30..15 the position
+    -- (the low 15 bits only keep the rate exact). Rising: u = position;
+    -- falling: u = not position, so u runs 0 .. 65535 .. 0 and holds for
+    -- one step at each turn.
+    s_position <= s_phase(30 downto 15);
 
     s_u <= s_position when s_phase(31) = '0' else
-           not(s_position);
+           not s_position;
 
     -- 3. The delay -----------------------------------------------------------
     -- Three registers that step every clock, like the tremolo's gain pipeline:
@@ -191,25 +195,36 @@ begin
     s_fraction <= s_delay(12 downto 0);
 
     -- 4. The buffer ----------------------------------------------------------
-    -- TODO: s_rd_addr: a's address, or b's while s_step(1) = '1'
-    --       (b is the OLDER one: one further back than a)
+    -- Read address: a's slot (i back), or b's while s_step(1) = '1' (b is
+    -- the older one: one further back). The 11-bit subtraction wraps round
+    -- the buffer on its own.
+    s_rd_addr <= (s_wr_ptr - s_whole - 1) when s_step(1) = '1' else
+                 (s_wr_ptr - s_whole);
 
     -- The block RAM, the same pattern as delay_stage.
     ram : process (clk) is
     begin
 
         if rising_edge(clk) then
-        -- TODO
+            if (s_wr_en = '1') then                       -- write the new sample
+                s_ram(to_integer(s_wr_ptr)) <= s_wr_data;
+            end if;
+            s_ram_rdata <= s_ram(to_integer(s_rd_addr));  -- read: registered, 1 clock late
         end if;
 
     end process ram;
 
-    -- The write pointer, as in delay_stage: moves on with the write.
+    -- The write pointer, as in delay_stage: moves on with the write, on the
+    -- same edge, so the RAM process still writes at the old slot.
     pointer : process (clk) is
     begin
 
         if rising_edge(clk) then
-        -- TODO
+            if (reset = '1') then
+                s_wr_ptr <= (others => '0');
+            elsif (s_wr_en = '1') then
+                s_wr_ptr <= s_wr_ptr + 1;
+            end if;
         end if;
 
     end process pointer;
@@ -220,44 +235,148 @@ begin
     --   s_step(2) : s_gap     <- the RAM output (now b) - s_a, at 25 bits
     --   s_step(3) : s_product <- s_gap x f. f is unsigned: put a '0' in
     --                            front before signed(), as in soft_clip_stage
-    --   s_step(4) : s_wet     <- s_a + the product with 13 bits shifted off.
-    --                            Always between a and b, so it fits 24 bits
+    --   s_step(4) : s_wet     <- s_a + the product with 13 bits shifted off
+    --                            (bits 37..13: 25 bits, as the gap can be
+    --                            ~2.0). The sum is always between a and b,
+    --                            so it fits 24 bits again
+    -- No reset: each register is written before it is used, every sample.
     interpolate : process (clk) is
     begin
 
         if rising_edge(clk) then
-        -- TODO
+            if (s_step(1) = '1') then
+                s_a <= s_ram_rdata;
+            end if;
+            if (s_step(2) = '1') then
+                s_gap <= resize(s_ram_rdata, 25) - resize(s_a, 25);
+            end if;
+
+            if (s_step(3) = '1') then
+                s_product <= s_gap * signed('0' & s_fraction);
+            end if;
+            if (s_step(4) = '1') then
+                s_wet <= resize(resize(s_a, 25) + s_product(37 downto 13), 24);
+            end if;
         end if;
 
     end process interpolate;
 
     -- 6. The feedback and the mix --------------------------------------------
     -- As in delay_stage, with s_wet for the echo, s_dry for the input and
-    -- s_step(5) for every gain_stage's sample_in_valid.
-    --
-    -- TODO: s_feedback clamp (0 .. 32767), s_mix clamp (0 .. 32768)
-    -- TODO: s_dry_gain
-    -- TODO: feedback_gain : s_wet x s_feedback -> s_fb_wet, s_fb_wet_valid
-    -- TODO: dry_mix_gain  : s_dry x s_dry_gain -> s_dry_mix, s_mix_valid
-    -- TODO: wet_mix_gain  : s_wet x s_mix      -> s_wet_mix (valid open)
+    -- s_step(5) for every gain_stage's sample_in_valid (s_dry, not
+    -- sample_in: the input may have moved on 6 clocks after it arrived).
 
-    -- What goes back into the buffer: s_dry + s_fb_wet, saturated. Pulses
-    -- s_wr_en.
+    -- Feedback clamp: 1.0 (32768) and above would never fade, so cap it just
+    -- below; negatives (they would flip the wet signal each repeat) clamp
+    -- to 0.
+    s_feedback <= to_signed(32767, 18) when feedback >= 32768 else -- 1.0 or more: just below 1.0 (0x7FFF)
+                  to_signed(0, 18) when feedback < 0 else          -- negative: no feedback
+                  feedback;
+
+    -- Mix clamp: 0 .. 1.0 (1.0 itself is fine: wet only). Above 1.0 the
+    -- dry gain 1 - mix would go negative and flip the dry signal.
+    s_mix <= to_signed(32768, 18) when mix > 32768 else -- above 1.0: 1.0
+             to_signed(0, 18) when mix < 0 else         -- negative: dry only
+             mix;
+
+    -- The mix is a crossfade: 1.0 is 32768 in Q.15, so the dry gain is
+    -- 32768 - mix.
+    s_dry_gain <= 32768 - s_mix;
+
+    -- Three separate multipliers (one DSP each), all started by s_step(5),
+    -- so all three products are ready 1 clock later.
+
+    -- Wet x feedback: what goes back into the buffer with the input.
+    feedback_gain : entity work.gain_stage
+        port map (
+            clk              => clk,
+            reset            => reset,
+            sample_in        => s_wet,
+            sample_in_valid  => s_step(5),
+            gain             => s_feedback,
+            sample_out       => s_fb_wet,
+            sample_out_valid => s_fb_wet_valid
+        );
+
+    -- Dry x (1 - mix). Its valid is the "go" for the output add.
+    dry_mix_gain : entity work.gain_stage
+        port map (
+            clk              => clk,
+            reset            => reset,
+            sample_in        => s_dry,
+            sample_in_valid  => s_step(5),
+            gain             => s_dry_gain,
+            sample_out       => s_dry_mix,
+            sample_out_valid => s_mix_valid
+        );
+
+    -- Wet x mix: the same clock in and out as dry_mix_gain, so the two
+    -- products arrive together (its own valid isn't needed).
+    wet_mix_gain : entity work.gain_stage
+        port map (
+            clk              => clk,
+            reset            => reset,
+            sample_in        => s_wet,
+            sample_in_valid  => s_step(5),
+            gain             => s_mix,
+            sample_out       => s_wet_mix,
+            sample_out_valid => open
+        );
+
+    -- What goes back into the buffer: s_dry + s_fb_wet. Two Q1.23 values
+    -- can add up to ~2.0, so add 1 bit wider and saturate back to 24 bits.
+    -- Pulses s_wr_en for one clock.
     write_add : process (clk) is
+
+        variable v_sum : signed(24 downto 0); -- the sum, 1 bit wider: can't wrap
+
     begin
 
         if rising_edge(clk) then
-        -- TODO
+            s_wr_en <= '0';                                         -- default: no write
+
+            if (s_fb_wet_valid = '1') then                          -- the product is ready
+                v_sum := resize(s_fb_wet, 25) + resize(s_dry, 25);
+
+                if (v_sum > to_signed(2 ** 23 - 1, 24)) then        -- above the biggest Q1.23 value
+                    s_wr_data <= to_signed(2 ** 23 - 1, 24);
+                elsif (v_sum < to_signed(-2 ** 23, 24)) then        -- below the most negative
+                    s_wr_data <= to_signed(-2 ** 23, 24);
+                else
+                    s_wr_data <= resize(v_sum, 24);                 -- fits: back to 24 bits
+                end if;
+
+                s_wr_en <= '1';
+            end if;
         end if;
 
     end process write_add;
 
-    -- The output: s_dry_mix + s_wet_mix, saturated. Pulses sample_out_valid.
+    -- The output: s_dry_mix + s_wet_mix. The weights add up to 1.0, so the
+    -- sum stays in range (each product is rounded, so it can be 1 LSB over:
+    -- saturate anyway, as write_add does). Pulses sample_out_valid.
     mix_add : process (clk) is
+
+        variable v_mix_sum : signed(24 downto 0); -- the sum, 1 bit wider: can't wrap
+
     begin
 
         if rising_edge(clk) then
-        -- TODO
+            sample_out_valid <= '0';                                        -- default: no new sample
+
+            if (s_mix_valid = '1') then                                     -- both products are ready
+                v_mix_sum := resize(s_dry_mix, 25) + resize(s_wet_mix, 25);
+
+                if (v_mix_sum > to_signed(2 ** 23 - 1, 24)) then            -- above the biggest Q1.23 value
+                    sample_out <= to_signed(2 ** 23 - 1, 24);
+                elsif (v_mix_sum < to_signed(-2 ** 23, 24)) then            -- below the most negative
+                    sample_out <= to_signed(-2 ** 23, 24);
+                else
+                    sample_out <= resize(v_mix_sum, 24);                    -- fits: back to 24 bits
+                end if;
+
+                sample_out_valid <= '1';
+            end if;
         end if;
 
     end process mix_add;
