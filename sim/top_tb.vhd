@@ -80,7 +80,7 @@
 --      button. So each path is exercised through the real chain.
 --   7. UART commands (g_uart_clks_per_bit 16), through uart, cmd_decoder
 --      and ctrl_regs: soon after lock the PC model sends, back-to-back:
---      read version (0xFF) -> ACK 0x00 0x03; read live state (0x90) -> ACK
+--      read version (0xFF) -> ACK 0x00 0x04; read live state (0x90) -> ACK
 --      + SW3 in bit 8, the effects and switches in bits 0..6 (effects =
 --      switches, since the PC has not taken control); read an unknown
 --      register (0xC0) -> NAK; read tremolo depth (0x84) -> ACK 0x40 0x00
@@ -485,7 +485,7 @@ begin
         (
             x"06",
             x"00",
-            x"03",                                                                                -- version: ACK, 3
+            x"04",                                                                                -- version: ACK, 4
             x"06",
             "0000000" & tone_sw,
             live,                                                                                 -- live: ACK, value
