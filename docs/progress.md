@@ -52,6 +52,21 @@ every session (either PC); update it at the end.**
   settings (its clock is 100 MHz, like the Arty's), and the part in
   `create_project.tcl` (a board choice in the script, so one repo builds
   both). Check which variant it is (50T or 100T).
+- **Web app for the settings (added 2026-12-04).** A page in the browser
+  (sliders, switches, the live status) instead of typing `fx.py`
+  commands. Backend: **FastAPI** (Python) importing `model/fx.py` as a
+  library: `REGISTERS`, the conversions (`to_raw` / `from_raw`),
+  `write_reg` / `read_reg`. One process owns the COM port, so the
+  backend is the only thing that talks to the board (the `fx.py` command
+  line and `record_effects.py` can't run while it has the port).
+  Endpoints, roughly `GET /status` (every register, in units) and
+  `POST /write` (register + value, checked by the same conversions, so a
+  bad value gets fx.py's error message back). Frontend: a static HTML /
+  JavaScript page served by FastAPI. Later, a WebSocket that pushes the
+  live state when the switches change. New ideas: HTTP / REST, JSON, async
+  Python, pydantic validation, a browser front end. `--fake` (fake_fpga)
+  lets the whole app be built and tested without the board. Serve on
+  localhost only (no authentication).
 - ~~**Boot from the Arty's QSPI flash.**~~ Done 2026-11-09, see below and
   [qspi_boot.md](qspi_boot.md).
 - **Control over the Arty's USB-UART.** Commands from the PC to switch
