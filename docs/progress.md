@@ -37,14 +37,21 @@ every session (either PC); update it at the end.**
   push button. Writes the same ctrl_regs registers as the UART (so the
   two sources need a rule for who wins). Something has to show which
   setting the knob changes: the LEDs, or the UART `status`.
-- **Nexys A7 board (added 2026-11-29; the user has one).** Possible
-  second target. If it is the A7-100T: ~135 RAMB36 (vs 50 here), more
-  room for reverb and longer delays; 16 switches, 16 LEDs and an 8-digit
-  7-segment display (could show the setting the encoder changes); DDR2,
-  not DDR3, for a looper. Its on-board audio is a PWM output and a PDM
-  mic, not good enough for the guitar path, so the I2S Pmod and the
-  preamp stay. Needs its own XDC, clock wizard settings and part in
-  `create_project.tcl`. Check which variant it is (50T or 100T).
+- **Port to the Nexys A7 (added 2026-11-29, made a planned port
+  2026-12-04; the user has one).** A second target, mainly for more
+  switches: 16 switches (one per effect, plus settings), 16 LEDs, 5 push
+  buttons and an 8-digit 7-segment display (could show the setting the
+  encoder changes). If it is the A7-100T: ~135 RAMB36 (vs 50 here), more
+  room for reverb and longer delays; DDR2, not DDR3, for a looper.
+  **No usable audio ADC / DAC on the board:** its audio is a PWM output
+  (a pin plus a low-pass filter to a mono jack) and a PDM MEMS
+  microphone; the FPGA's own XADC (on the JXADC Pmod header) is 12-bit
+  with a 0 .. 1 V input, far short of the Pmod I2S2's 24-bit CS5343 /
+  CS4344. So the Pmod I2S2 and the preamp move across to one of its Pmod
+  ports, unchanged. Needs its own XDC (pins, switches), clock wizard
+  settings (its clock is 100 MHz, like the Arty's), and the part in
+  `create_project.tcl` (a board choice in the script, so one repo builds
+  both). Check which variant it is (50T or 100T).
 - ~~**Boot from the Arty's QSPI flash.**~~ Done 2026-11-09, see below and
   [qspi_boot.md](qspi_boot.md).
 - **Control over the Arty's USB-UART.** Commands from the PC to switch
