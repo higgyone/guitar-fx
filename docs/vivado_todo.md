@@ -42,7 +42,10 @@ Tasks that need Vivado. Tick them off on the Vivado PC and push.
   `write delay_time 400`, `write delay_feedback 0.8` (longer tail),
   `write delay_mix 1.0` (echo only), `write control 0x91` (distortion +
   delay), `write control 0` to hand back to the switches (delay off).
-- [ ] Chorus / flanger (2026-12-04, branch `effect-chorus`): re-run
+- [x] Chorus / flanger (2026-12-04, branch `effect-chorus`; done
+  2026-12-04: WNS +0.699 ns, 27 RAMB36 + 2 RAMB18, 20 DSPs; board test
+  passed through the USB loopback; in the flash, `status` version 4):
+  re-run
   `scripts/create_project.tcl` (new: `rtl/mod_delay_stage.vhd`,
   `sim/mod_delay_stage_tb.vhd`; the script globs rtl/ and sim/).
   `top_tb` modes 0..6 already pass in CLI xsim. Build: check WNS (was

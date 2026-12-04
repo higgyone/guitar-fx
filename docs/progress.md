@@ -220,7 +220,7 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
-## Effect #7: chorus / flanger — in simulation (2026-12-04, branch `effect-chorus`)
+## Effect #7: chorus / flanger — on the board (2026-12-04, branch `effect-chorus`)
 
 Spec effect #6. `rtl/mod_delay_stage.vhd` (user-written, mentor mode;
 skeleton and comments by Claude).
@@ -282,9 +282,31 @@ skeleton and comments by Claude).
   `mod_depth` (ms, `mod_ms_to_reg` / `reg_to_mod_ms`: × 48 × 32, rounded
   once so the fraction survives; 0 allowed), `mod_feedback`, `mod_mix`;
   `status` shows the mod delay; fake_fpga v4. Self-test passes.
-- **Next:** build (check WNS; block RAM should grow by about 1.5 RAMB36:
-  2048 x 24 bits fits a 2K x 18 RAMB36 plus a 2K x 9 RAMB18; DSPs by 5),
-  program, board test through the USB audio loopback, flash, PR.
+- Build (2026-12-04): **WNS +0.699 ns**, WHS +0.024 ns; block RAM 27
+  RAMB36 + 2 RAMB18 (was 26 + 1: the 2048 x 24 buffer is one 2K x 18
+  RAMB36 plus one 2K x 9 RAMB18, as predicted); 20 DSPs; 1109 LUTs,
+  1005 FFs. Worst path: `mod_delay/dry_mix_gain` rounding →
+  `mod_delay/sample_out_reg`. `top.bin` written for the flash.
+- **Board test passed (2026-12-04)**, measured through the USB audio
+  loopback (out_gain 0.25 for the test, loop latency about 252 ms):
+  - depth 0, mix 0.5: the wet copy lands exactly 2.5, 5, 10, 20, 30 and
+    40 ms after the dry one;
+  - mix 0, 0.25, 0.5, 1.0: dry / wet levels as expected (1.0 = wet only);
+  - feedback 0.5 (10 ms, mix 1.0): copies every 10 ms, each about half
+    the last (0.50, 0.47, 0.46, 0.44; the slight fall is the loopback's
+    treble loss);
+  - sweep, base 5 ms, depth 10 ms, rate 0.5 Hz: a noise burst every
+    100 ms, matched filter per burst → the delay traces a triangle
+    5.000 .. 14.94 ms, 1 ms per 100 ms, period 2 s.
+  Measuring tip: an autocorrelation over a fixed window gave a false "no
+  wet copy" when the window was misaligned by ~8 ms; one burst per
+  measurement and a matched filter (find the dry and wet peaks per burst)
+  is reliable. Scratch script `sweep_mod.py` (not in the repo).
+- Flash (2026-12-04): `program_flash.tcl`, power cycle, `status` →
+  version 4. The Hardware Manager had lost the flash device after
+  `create_project.tcl` rebuilt the project (it belongs to the hardware
+  session, not the project); the script adds it back on its own.
+- **Next:** PR.
 
 ## Effect #6: delay / echo — on the board (2026-11-29, branch `effect-delay`)
 
