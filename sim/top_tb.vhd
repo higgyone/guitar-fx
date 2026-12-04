@@ -46,6 +46,18 @@
 --                write, the model's value after it, and dry again after
 --                the button (the reset clears control: delay off). The
 --                frames around the write may be either.
+--              6 chorus / flanger: all switches '0' (dry), the mod delay
+--                swept fast so a short run sees it move: 150 Hz (as the
+--                tremolo), base 2.5 samples, depth 16 samples (c_mod_*_ms,
+--                so top's ms -> UQ11.5 conversion is checked too),
+--                feedback 0.5, mix 0.375. Like the delay, the PC turns it
+--                on: control 0x00A0 (PC control + mod delay). chorus_model
+--                watches mod_delay's real input (s_eq_sample), runs a
+--                bit-exact model (triangle LFO, clamped fractional delay,
+--                linear interpolation, gain_stage rounding, saturating
+--                adds), checks every mod_delay output in place, and
+--                records each frame's value. At the DAC: dry, then the
+--                model's value, then dry after the button, as in mode 5.
 --              SW2 and SW3 are '0' in the other modes, so those still check
 --              exact output.
 --   ADC model  CS5343 on ad_mclk / ad_lrck / ad_sclk / ad_sdout: drives sdout
@@ -77,7 +89,9 @@
 --      from the dry sample, and every filter output checked in place.
 --      Delay: frames at the DAC that differ from dry (the echo is in),
 --      every delay output checked in place, and dry frames after the
---      button. So each path is exercised through the real chain.
+--      button. Chorus: the same, plus the sweep really moved (several
+--      whole-sample delays and non-zero fractions seen). So each path is
+--      exercised through the real chain.
 --   7. UART commands (g_uart_clks_per_bit 16), through uart, cmd_decoder
 --      and ctrl_regs: soon after lock the PC model sends, back-to-back:
 --      read version (0xFF) -> ACK 0x00 0x04; read live state (0x90) -> ACK
@@ -87,8 +101,9 @@
 --      (top's 0.5 x 2**15); read tremolo rate (0x85) -> ACK 0xCC 0xCD
 --      (top's 150 Hz x 2**32 / 48 kHz / 256 = 52 428.8, rounded); write
 --      tremolo depth 0 (0x04) -> ACK. The depth only matters with the
---      tremolo on (mode 3). Mode 5 only: then write control 0x0090 (0x00)
---      -> ACK, which turns the delay on. In the other modes control is
+--      tremolo on (mode 3). Modes 5 and 6 only: then write control (0x00)
+--      -> ACK: 0x0090 turns the delay on (5), 0x00A0 the mod delay (6).
+--      In the other modes control is
 --      never written, so the switches still decide and checks 4..6 still
 --      hold. Checked before the final report.
 --
@@ -98,7 +113,7 @@
 --
 -- Run (repo root, PowerShell), Vivado: set top_tb as the simulation top,
 -- Run Behavioral Simulation (Vivado compiles the Clocking Wizard's model).
--- For the other runs, set g_mode=1 (hard), 2 (soft), 3 (tremolo), 4 (tone) or 5 (delay) in the
+-- For the other runs, set g_mode=1 (hard), 2 (soft), 3 (tremolo), 4 (tone), 5 (delay) or 6 (chorus) in the
 -- simulation settings (Generics/Parameters). xsim CLI: xelab top_tb
 -- -L unisim -generic_top g_mode=2 (the .bat launcher splits "x=y", so put
 -- the xelab arguments in a file and pass -f file).
@@ -111,7 +126,7 @@ library ieee;
 
 entity top_tb is
     generic (
-        g_mode : natural range 0 to 5 := 0 -- 0 dry, 1 hard clip, 2 soft clip, 3 tremolo, 4 tone filter, 5 delay
+        g_mode : natural range 0 to 6 := 0 -- 0 dry, 1 hard clip, 2 soft clip, 3 tremolo, 4 tone filter, 5 delay, 6 chorus
     );
 end entity top_tb;
 
@@ -141,6 +156,16 @@ architecture sim of top_tb is
     constant c_delay_mix     : real    := 0.25;                          -- delay mix (not 0.5: a swapped dry / echo gain shows)
     constant c_delay_fb_q    : integer := 24576;                         -- 0.75 in Q.15
     constant c_delay_mix_q   : integer := 8192;                          -- 0.25 in Q.15
+    constant c_mod_rate      : real    := 150.0;                         -- mod delay LFO, Hz (320 frames per cycle)
+    constant c_mod_base_ms   : real    := 2.5 / 48.0;                    -- mod delay base, ms: 2.5 samples
+    constant c_mod_depth_ms  : real    := 16.0 / 48.0;                   -- mod delay depth, ms: 16 samples
+    constant c_mod_fb        : real    := 0.5;                           -- mod delay feedback
+    constant c_mod_mix       : real    := 0.375;                         -- mod delay mix (not 0.5: a swapped dry / wet gain shows)
+    constant c_mod_base_q    : natural := 80;                            -- 2.5 samples in UQ11.5, for the model
+    constant c_mod_depth_q   : natural := 512;                           -- 16 samples in UQ11.5
+    constant c_mod_step      : natural := 52429 * 256;                   -- 150 Hz: register 52 429 (as the tremolo's) x 256
+    constant c_mod_fb_q      : integer := 16384;                         -- 0.5 in Q.15
+    constant c_mod_mix_q     : integer := 12288;                         -- 0.375 in Q.15
 
     -- Test sample n: a sine, 16 frames per cycle, 0.9 of full scale, with
     -- full-scale values and small values now and then.
@@ -200,7 +225,7 @@ architecture sim of top_tb is
 
     begin
 
-        if (g_mode = 0 or g_mode = 3 or g_mode = 4 or g_mode = 5) then             -- 4, 5: see the models
+        if (g_mode /= 1 and g_mode /= 2) then                                      -- 4, 5, 6: see the models
             return x;
         elsif (g_mode = 2) then
             if (x >= 0) then
@@ -351,11 +376,11 @@ architecture sim of top_tb is
         x"00",                                                     -- write 0x04 tremolo depth = 0
         x"00",
         x"00",
-        x"90"                                                      -- mode 5 only: write 0x00 control = PC + delay
+        x"90"                                                      -- modes 5, 6: write 0x00 control = PC + delay (6: x"A0", see uart_pc_tx)
     );
     signal   uart_replied : boolean               := false;
     signal   depth0_frame : integer               := integer'high; -- ADC frame when the depth-0 write was ACKed
-    signal   delay_frame  : integer               := integer'high; -- mode 5: ADC frame when the delay-on write was ACKed
+    signal   fx_on_frame  : integer               := integer'high; -- modes 5, 6: ADC frame when the effect-on write was ACKed
 
     type t_sent is array (0 to c_frames + 2) of integer;
 
@@ -374,13 +399,21 @@ architecture sim of top_tb is
     signal delay_out       : t_sent  := (others => c_no_frame);
     signal n_delay_checked : natural := 0; -- delay outputs checked in place
 
+    -- Mode 6: the same for the mod delay, and how far its sweep moved.
+    signal chorus_in        : t_sent  := (others => c_no_frame);
+    signal chorus_out       : t_sent  := (others => c_no_frame);
+    signal n_chorus_checked : natural := 0;            -- mod delay outputs checked in place
+    signal n_chorus_frac    : natural := 0;            -- samples read with a fraction f /= 0
+    signal chorus_i_min     : natural := natural'high; -- smallest whole delay i seen
+    signal chorus_i_max     : natural := 0;            -- largest whole delay i seen
+
 begin
 
     clk100mhz <= not clk100mhz after c_clk100_period / 2;
 
     -- The switches are held for the whole run (switching is not tested here).
-    distortion_sw <= '0' when g_mode = 0 or g_mode = 3 or g_mode = 4 or g_mode = 5 else
-                     '1';
+    distortion_sw <= '1' when g_mode = 1 or g_mode = 2 else
+                     '0';
     soft_clip_sw  <= '1' when g_mode = 2 else
                      '0';
     tremolo_sw    <= '1' when g_mode = 3 else
@@ -404,7 +437,12 @@ begin
             g_delay_ms          => c_delay_ms,
             g_delay_feedback    => c_delay_fb,
             g_delay_mix         => c_delay_mix,
-            g_uart_clks_per_bit => c_uart_clks
+            g_uart_clks_per_bit => c_uart_clks,
+            g_mod_rate_hz       => c_mod_rate,
+            g_mod_base_ms       => c_mod_base_ms,
+            g_mod_depth_ms      => c_mod_depth_ms,
+            g_mod_feedback      => c_mod_fb,
+            g_mod_mix           => c_mod_mix
         )
         port map (
             clk100mhz     => clk100mhz,
@@ -426,30 +464,39 @@ begin
             uart_rxd_out  => uart_rxd_out
         );
 
-    -- 7. UART commands: the PC sends five reads and a write (two in mode 5)
+    -- 7. UART commands: the PC sends five reads and a write (two in modes 5, 6)
     -- back-to-back on
     -- uart_txd_in soon after lock (well before the button at frame
     -- c_press_at); the replies on uart_rxd_out are checked in uart_pc_rx.
     uart_pc_tx : process is
+
+        variable byte_v : std_logic_vector(7 downto 0);
+
     begin
 
         wait until led_locked = '1';
-        wait for 5 us;                            -- s_reset released after lock
+        wait for 5 us;                                         -- s_reset released after lock
 
         for n in c_uart_cmds'range loop
 
-            exit when n >= 18 and g_mode /= 5;    -- the control write: mode 5 only
-            uart_txd_in <= '0';                   -- start bit
+            exit when n >= 18 and g_mode /= 5 and g_mode /= 6; -- the control write: modes 5, 6 only
+            byte_v := c_uart_cmds(n);
+
+            if (n = 20 and g_mode = 6) then
+                byte_v := x"A0";                               -- control = PC + mod delay
+            end if;
+
+            uart_txd_in <= '0';                                -- start bit
             wait for c_uart_bit;
 
-            for i in 0 to 7 loop                  -- LSB first
+            for i in 0 to 7 loop                               -- LSB first
 
-                uart_txd_in <= c_uart_cmds(n)(i);
+                uart_txd_in <= byte_v(i);
                 wait for c_uart_bit;
 
             end loop;
 
-            uart_txd_in <= '1';                   -- stop bit
+            uart_txd_in <= '1';                                -- stop bit
             wait for c_uart_bit;
 
         end loop;
@@ -498,11 +545,11 @@ begin
             x"CD",                                                                                -- rate: ACK, 150 Hz
             x"06",                                                                                -- write depth 0: ACK
             x"06"
-        );                                                                                        -- mode 5: write control: ACK
+        );                                                                                        -- modes 5, 6: write control: ACK
 
         for n in expect'range loop
 
-            exit when n = 14 and g_mode /= 5;
+            exit when n = 14 and g_mode /= 5 and g_mode /= 6;
 
             wait until uart_rxd_out = '0';                                                        -- start bit
             wait for c_uart_bit / 2;
@@ -529,7 +576,7 @@ begin
             if (n = 13) then
                 depth0_frame <= adc_frame;                                                        -- depth 0 from here
             elsif (n = 14) then
-                delay_frame <= adc_frame;                                                         -- delay on from about here
+                fx_on_frame <= adc_frame;                                                         -- delay / mod delay on from about here
             end if;
 
         end loop;
@@ -632,7 +679,7 @@ begin
     end process tone_model;
 
     -- Mode 5: the delay model, on top's own clock and reset, fed with the
-    -- delay's real input. Per sample: echo = buffer[ptr - D]; write
+    -- delay's real input (the chorus mux's output: the mod delay is off). Per sample: echo = buffer[ptr - D]; write
     -- buffer[ptr] = sat(in + echo x feedback); out = sat(in x (1 - mix) +
     -- echo x mix); ptr + 1 (wraps at 2**15). Reset sets ptr to 0 and keeps
     -- the buffer, as delay_stage does. Checks every delay output in place,
@@ -641,8 +688,8 @@ begin
 
         alias s_clk     is << signal .top_tb.dut.s_clk : std_logic >>;
         alias s_reset   is << signal .top_tb.dut.s_reset : std_logic >>;
-        alias d_in      is << signal .top_tb.dut.s_eq_sample : signed(23 downto 0) >>;
-        alias d_in_vld  is << signal .top_tb.dut.s_eq_sample_valid : std_logic >>;
+        alias d_in      is << signal .top_tb.dut.s_chorus_sample : signed(23 downto 0) >>;
+        alias d_in_vld  is << signal .top_tb.dut.s_chorus_sample_valid : std_logic >>;
         alias d_out     is << signal .top_tb.dut.s_delay_sample : signed(23 downto 0) >>;
         alias d_out_vld is << signal .top_tb.dut.s_delay_sample_valid : std_logic >>;
 
@@ -702,6 +749,128 @@ begin
         end loop;
 
     end process delay_model;
+
+    -- Mode 6: the mod delay model, on top's own clock and reset, fed with
+    -- mod_delay's real input. Per sample, as mod_delay_stage does it:
+    --   u    = phase bits 30..15, inverted while bit 31 is '1' (the triangle)
+    --   D    = base x 256 + (depth x u) / 256, UQ11.13, clamped to 1 sample
+    --          .. 2047 - 1/8192; i = D / 8192, f = D mod 8192
+    --   a    = buf[ptr - i], b = buf[ptr - i - 1] (wrapping at 2048)
+    --   wet  = a + floor((b - a) x f / 8192)
+    --   write buf[ptr] = sat(in + wet x feedback)
+    --   out  = sat(in x (1 - mix) + wet x mix)
+    --   then ptr + 1 and phase + step.
+    -- The products go through model_gain (gain_stage's rounding). Reset sets
+    -- ptr and the phase to 0 and keeps the buffer, as mod_delay_stage does.
+    -- Checks every mod_delay output in place, and records each frame's
+    -- in / out for the DAC check.
+    chorus_model : process is
+
+        alias s_clk     is << signal .top_tb.dut.s_clk : std_logic >>;
+        alias s_reset   is << signal .top_tb.dut.s_reset : std_logic >>;
+        alias m_in      is << signal .top_tb.dut.s_eq_sample : signed(23 downto 0) >>;
+        alias m_in_vld  is << signal .top_tb.dut.s_eq_sample_valid : std_logic >>;
+        alias m_out     is << signal .top_tb.dut.s_mod_delay_sample : signed(23 downto 0) >>;
+        alias m_out_vld is << signal .top_tb.dut.s_mod_delay_sample_valid : std_logic >>;
+
+        type t_mbuf is array (0 to 2047) of integer;
+
+        variable buf       : t_mbuf                := (others => 0);
+        variable ptr       : natural               := 0;
+        variable phase     : unsigned(31 downto 0) := (others => '0');
+        variable u         : unsigned(15 downto 0);
+        variable d         : unsigned(24 downto 0);
+        variable i         : natural;
+        variable f         : natural;
+        variable x         : integer;
+        variable a         : integer;
+        variable b         : integer;
+        variable prod      : signed(38 downto 0);
+        variable wet       : integer;
+        variable y         : integer;
+        variable pending   : boolean               := false; -- an output is due
+        variable pending_y : integer;
+        variable n         : natural               := 0;
+        variable n_frac    : natural               := 0;
+
+    begin
+
+        if (g_mode /= 6) then
+            wait;
+        end if;
+
+        loop
+
+            wait until rising_edge(s_clk);
+
+            -- mod_delay's output, against the model.
+            if (m_out_vld = '1') then
+                assert pending
+                    report "mod_delay: output with no input to match"
+                    severity failure;
+                assert to_integer(m_out) = pending_y
+                    report "mod_delay output " & integer'image(to_integer(m_out)) & ", model "
+                           & integer'image(pending_y)
+                    severity failure;
+                pending          := false;
+                n                := n + 1;
+                n_chorus_checked <= n;
+            end if;
+
+            -- The model steps on this edge, like the DUT.
+            if (s_reset = '1') then
+                ptr     := 0;
+                phase   := (others => '0');
+                pending := false;
+            elsif (m_in_vld = '1') then
+                x := to_integer(m_in);
+                -- the delay, from the phase before this sample's step
+                if (phase(31) = '0') then
+                    u := phase(30 downto 15);
+                else
+                    u := not phase(30 downto 15);
+                end if;
+                d := resize(to_unsigned(c_mod_base_q, 16) & x"00", 25)
+                     + resize(shift_right(to_unsigned(c_mod_depth_q, 16) * u, 8), 25);
+                if (d > 16#FFDFFF#) then
+                    d := to_unsigned(16#FFDFFF#, 25);
+                elsif (d < 8192) then
+                    d := to_unsigned(8192, 25);
+                end if;
+                i := to_integer(d(23 downto 13));
+                f := to_integer(d(12 downto 0));
+                -- the two neighbours, and the interpolation
+                a    := buf((ptr - i) mod 2048);
+                b    := buf((ptr - i - 1) mod 2048);
+                prod := to_signed(b - a, 25) * to_signed(f, 14);
+                wet  := a + to_integer(resize(shift_right(prod, 13), 26));
+                -- the output, the write, the next sample
+                y        := sat24(model_gain(x, 32768 - c_mod_mix_q) + model_gain(wet, c_mod_mix_q));
+                buf(ptr) := sat24(x + model_gain(wet, c_mod_fb_q));
+                ptr      := (ptr + 1) mod 2048;
+                phase    := phase + to_unsigned(c_mod_step, 32);
+                -- coverage: how far the sweep moved
+                if (f /= 0) then
+                    n_frac        := n_frac + 1;
+                    n_chorus_frac <= n_frac;
+                end if;
+                if (i < chorus_i_min) then
+                    chorus_i_min <= i;
+                end if;
+                if (i > chorus_i_max) then
+                    chorus_i_max <= i;
+                end if;
+                pending   := true;
+                pending_y := y;
+                if (adc_frame >= 0 and adc_frame <= c_frames + 2) then
+                    chorus_in(adc_frame)  <= x;
+                    chorus_out(adc_frame) <= y;
+                end if;
+            end if;
+
+        end loop;
+
+    end process chorus_model;
 
     -- 1. The MMCM must lock; the button is pressed at frame c_press_at.
     board : process is
@@ -853,7 +1022,9 @@ begin
         variable n_exact  : natural   := 0; -- tremolo: frames exact at depth 0 (before the button)
         variable found    : boolean;        -- tone: the model has this frame's value
         variable n_filt   : natural   := 0; -- tone: frames where the filter changed the sample
-        variable src      : integer;        -- delay: the ADC frame this DAC frame plays
+        variable src      : integer;        -- delay / chorus: the ADC frame this DAC frame plays
+        variable fx_in    : integer;        -- delay / chorus: the model's input for that frame
+        variable fx_out   : integer;        -- delay / chorus: the model's output for that frame
         variable n_echo   : natural   := 0; -- delay: frames played with the echo in (/= dry)
         variable n_after  : natural   := 0; -- delay: dry frames after the button (delay off)
 
@@ -897,20 +1068,27 @@ begin
                 end if;
             end if;
 
-            -- Delay: the model's value once the PC's write has turned it
-            -- on, until the button turns it off; dry otherwise. Around the
-            -- write either is right. (src - 1 > delay_frame, not src >
-            -- delay_frame + 1: delay_frame starts at integer'high.)
-            if (g_mode = 5) then
+            -- Delay / chorus: the model's value once the PC's write has
+            -- turned it on, until the button turns it off; dry otherwise.
+            -- Around the write either is right. (src - 1 > fx_on_frame, not
+            -- src > fx_on_frame + 1: fx_on_frame starts at integer'high.)
+            if (g_mode = 5 or g_mode = 6) then
                 src := adc_frame - 1;
-                if (src - 1 > delay_frame and (press_at < 0 or src < press_at)) then
-                    found := delay_in(src) = sent(src);
+                if (g_mode = 5) then
+                    fx_in  := delay_in(src);
+                    fx_out := delay_out(src);
+                else
+                    fx_in  := chorus_in(src);
+                    fx_out := chorus_out(src);
+                end if;
+                if (src - 1 > fx_on_frame and (press_at < 0 or src < press_at)) then
+                    found := fx_in = sent(src);
                     if (found) then
-                        exp := delay_out(src);
+                        exp := fx_out;
                     end if;
-                elsif (src >= delay_frame - 1 and src - 1 <= delay_frame
-                       and delay_in(src) = sent(src) and got = delay_out(src)) then
-                    exp := got;                                                                                               -- switch-over: delay already on
+                elsif (src >= fx_on_frame - 1 and src - 1 <= fx_on_frame
+                       and fx_in = sent(src) and got = fx_out) then
+                    exp := got;                                                                                                           -- switch-over: delay already on
                 end if;
             end if;
 
@@ -978,7 +1156,7 @@ begin
                     -- After the ramp: exactly expected_out(last frame's ADC
                     -- sample); tone: exactly the model's filtered value.
                     assert found
-                        report "frame " & integer'image(adc_frame) & ": no tone filter / delay input recorded for ADC frame "
+                        report "frame " & integer'image(adc_frame) & ": no tone filter / delay / mod delay input recorded for ADC frame "
                                & integer'image(adc_frame - 1) & " (sample " & integer'image(sent(adc_frame - 1)) & ")"
                         severity failure;
                     assert got = exp
@@ -988,22 +1166,22 @@ begin
                                & integer'image(adc_frame - 1) & ")"
                         severity failure;
                     n_pass := n_pass + 1;
-                    if (g_mode = 5) then
+                    if (g_mode = 5 or g_mode = 6) then
                         if (exp /= sent(adc_frame - 1)) then
-                            n_echo := n_echo + 1;                                                                             -- delay: the echo is in
+                            n_echo := n_echo + 1;                                                                                         -- delay / chorus: the effect is in
                         end if;
                         if (press_at >= 0) then
-                            n_after := n_after + 1;                                                                           -- delay: off after the button
+                            n_after := n_after + 1;                                                                                       -- delay / chorus: off after the button
                         end if;
                     elsif (g_mode = 4) then
                         if (exp /= sent(adc_frame - 1)) then
-                            n_filt := n_filt + 1;                                                                             -- tone: the filter changed it
+                            n_filt := n_filt + 1;                                                                                         -- tone: the filter changed it
                         end if;
                     elsif (g_mode = 2) then
                         if (exp > 0) then
-                            n_clip_p := n_clip_p + 1;                                                                         -- soft: positive outputs
+                            n_clip_p := n_clip_p + 1;                                                                                     -- soft: positive outputs
                         elsif (exp < 0) then
-                            n_clip_n := n_clip_n + 1;                                                                         -- soft: negative outputs
+                            n_clip_n := n_clip_n + 1;                                                                                     -- soft: negative outputs
                         end if;
                     elsif (exp = c_threshold) then
                         n_clip_p := n_clip_p + 1;
@@ -1021,7 +1199,28 @@ begin
                 report "coverage: " & integer'image(runs) & " pass-through stretch(es), "
                        & integer'image(n_pass) & " frames checked"
                 severity failure;
-            if (g_mode = 5) then
+            if (g_mode = 6) then
+                -- 6. Chorus: the swept signal reached the DAC, every
+                -- mod_delay output matched the model in place, the sweep
+                -- crossed whole samples with fractions in between, and dry
+                -- again after the button.
+                assert n_echo > 10 and n_chorus_checked > c_frames - 10 and n_after > 5
+                       and n_chorus_frac > 10 and chorus_i_max >= chorus_i_min + 2
+                    report "chorus coverage: " & integer'image(n_echo) & " frames changed, "
+                           & integer'image(n_chorus_checked) & " mod_delay outputs checked, "
+                           & integer'image(n_after) & " dry after the button, "
+                           & integer'image(n_chorus_frac) & " with a fraction, whole delay "
+                           & integer'image(chorus_i_min) & " .. " & integer'image(chorus_i_max)
+                    severity failure;
+                report "CHORUS run: " & integer'image(n_pass) & " frames exact at the DAC, in "
+                       & integer'image(runs) & " stretches; " & integer'image(n_echo)
+                       & " changed, " & integer'image(n_after) & " dry after the button; "
+                       & integer'image(n_chorus_checked) & " mod_delay outputs checked in place; "
+                       & "whole delay " & integer'image(chorus_i_min) & " .. "
+                       & integer'image(chorus_i_max) & ", " & integer'image(n_chorus_frac)
+                       & " samples with a fraction"
+                    severity note;
+            elsif (g_mode = 5) then
                 -- 6. Delay: the echo reached the DAC, every delay output
                 -- matched the model in place, and dry again after the button.
                 assert n_echo > 10 and n_delay_checked > c_frames - 10 and n_after > 5
