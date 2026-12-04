@@ -26,6 +26,20 @@ create_project $proj_name $proj_dir -part $part -force
 set_property target_language    VHDL [current_project]
 set_property simulator_language VHDL [current_project]
 
+# The Hardware Manager's flash setup (the Arty's QSPI flash part
+# mt25ql128-spi-x1_x2_x4 on xc7a35t_0, PROGRAM.FILES = impl_1/top.bin,
+# erase + program + verify). Vivado keeps it in <project>.hw/, not in the
+# .xpr, so -force above deletes it. Copy the saved session back so Hardware
+# Manager -> Auto Connect shows the flash ready to program: right-click it,
+# Program Configuration Memory Device. Must come after create_project.
+# (scripts/hw_session/ is a copy of build/vivado/guitar-fx.hw/ as Vivado
+# wrote it; the .bin path in it is relative to the project.)
+set hw_src [file join $repo_dir scripts hw_session]
+set hw_dst [file join $proj_dir $proj_name.hw]
+file mkdir [file join $hw_dst hw_1]
+file copy -force [file join $hw_src $proj_name.lpr] $hw_dst
+file copy -force [file join $hw_src hw_1 hw.xml] [file join $hw_dst hw_1]
+
 # Adds every .vhd in a repo folder to a fileset as VHDL-2008.
 # Globbed, so a new file is picked up by re-running this script.
 proc add_vhdl_dir {fileset dir} {

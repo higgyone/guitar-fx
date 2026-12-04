@@ -12,6 +12,8 @@ Usage (repo root):
     .venv\Scripts\python model\fx.py write tremolo_rate 6.5
     .venv\Scripts\python model\fx.py write delay_time 300
     .venv\Scripts\python model\fx.py write control 0x90   (PC control, delay on)
+    .venv\Scripts\python model\fx.py write mod_base 15
+    .venv\Scripts\python model\fx.py write control 0xA0   (PC control, mod delay on)
     .venv\Scripts\python model\fx.py read out_gain
     .venv\Scripts\python model\fx.py status
     add --port COM5 for the Arty's COM port, or --fake to test without a board
@@ -19,7 +21,8 @@ Usage (repo root):
 Steps 1..3 (conversions, send_command, write_reg / read_reg) user-written;
 step 4 (command line) and fake_fpga.py by Claude. Stage 2 (tremolo
 registers): conversions user-written, the rest by Claude. Stage 3 (delay
-registers): the same split. No arguments: self-test.
+registers) and stage 4 (mod delay registers): the same split. No
+arguments: self-test.
 """
 
 import argparse
@@ -36,15 +39,17 @@ READ_FLAG = 0x80  # byte 1 bit 7: this command is a read
 BAUD = 115200
 REPLY_TIMEOUT_S = 0.1  # wait this long for a reply before resending
 TRIES = 3  # attempts per command
-SAMPLE_RATE = 48000  # Hz: the tremolo's phase step and the delay time are worked out for this
+SAMPLE_RATE = 48000  # Hz: the LFO phase steps and the delay times are worked out for this
 DELAY_MAX = 0x7FFF  # samples: the longest delay (15 bits, about 682.6 ms)
+MOD_FRAC = 32  # mod delay base / depth are UQ11.5: samples x 2**5
 
 # --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
 # name: (register number, format).
-# Formats: "bits", "q3_13", "q0_16", "q1_15", "rate", "delay", "feedback", "raw".
+# Formats: "bits", "q3_13", "q0_16", "q1_15", "rate", "delay", "feedback", "mod_ms", "raw".
 
 REGISTERS = {
-    "control": (0x00, "bits"),  # bit 0 distortion, 1 soft, 2 tremolo, 3 tone, 4 delay, 7 PC
+    # control: bit 0 distortion, 1 soft, 2 tremolo, 3 tone, 4 delay, 5 mod delay, 7 PC
+    "control": (0x00, "bits"),
     "out_gain": (0x01, "q3_13"),
     "drive_gain": (0x02, "q3_13"),
     "threshold": (0x03, "q0_16"),
@@ -53,6 +58,11 @@ REGISTERS = {
     "delay_time": (0x06, "delay"),  # ms; register = samples, 1 .. 0x7FFF
     "delay_feedback": (0x07, "feedback"),  # 0.0 .. below 1.0 (Q1.15)
     "delay_mix": (0x08, "q1_15"),  # 0.0 dry .. 1.0 echo only: the depth's format
+    "mod_rate": (0x09, "rate"),  # Hz: the tremolo rate's format
+    "mod_base": (0x0A, "mod_ms"),  # ms; register = samples x 32 (UQ11.5)
+    "mod_depth": (0x0B, "mod_ms"),  # ms; the sweep above the base, same format
+    "mod_feedback": (0x0C, "feedback"),  # 0.0 .. below 1.0: the delay feedback's format
+    "mod_mix": (0x0D, "q1_15"),  # 0.0 dry .. 1.0 wet only
     "live": (0x10, "bits"),  # read only
     "version": (0x7F, "raw"),  # read only
 }
@@ -280,6 +290,57 @@ def feedback_to_q1_15(feedback: float) -> int:
     return q  # 0 .. 0x7FFF: positive, so already a 16-bit value
 
 
+# --- Stage 4 conversions: mod delay base and depth (user to write) ---------
+# Rate, feedback and mix need no new functions: the rate is the tremolo
+# rate's format (rate_to_reg / reg_to_rate), the feedback the delay
+# feedback's (feedback_to_q1_15), the mix Q1.15 0.0 .. 1.0 like the depth.
+# Base and depth share one format, so one pair of functions does both.
+
+
+def mod_ms_to_reg(ms: float) -> int:
+    """Convert a mod delay base or depth to the 16-bit value for 0x0A / 0x0B.
+
+    The registers are UQ11.5: a number of samples with 5 fraction bits, so
+    the integer sent is samples x MOD_FRAC (32). 1 ms = 48 samples = 1536.
+
+    Args:
+        ms: the time in milliseconds, 0.0 .. about 42.67 (0xFFFF = 2047.97
+            samples). The FPGA clamps base + depth to 1 .. 2047 samples,
+            so a 0 base is allowed (it clamps to 1 sample at the bottom of
+            the sweep) and so is a 0 depth (no sweep).
+
+    Returns:
+        The 16-bit value to send, 0 .. 0xFFFF.
+
+    Raises:
+        ValueError: negative, or more than 0xFFFF after rounding (it
+            doesn't fit the 16-bit register).
+    """
+    samples = SAMPLE_RATE * ms / 1000  # seconds x samples a second
+    reg = round(samples * MOD_FRAC)  # UQ11.5; rounded once, so the fraction bits survive
+    # Range check on the rounded value: 0 is fine (no sweep, or a base the
+    # FPGA clamps to 1 sample); above 0xFFFF doesn't fit the register.
+    if reg < 0 or reg > 0xFFFF:
+        max_ms = 0xFFFF / MOD_FRAC / SAMPLE_RATE * 1000
+        raise ValueError(f"mod time {ms} ms is outside 0 .. {max_ms:.3f} ms (register 0 .. 0xFFFF)")
+    return reg  # 0 .. 0xFFFF: positive, so already a 16-bit value
+
+
+def reg_to_mod_ms(value: int) -> float:
+    """Convert register 0x0A / 0x0B's value read back from the FPGA to ms.
+
+    Args:
+        value: the 16-bit value, 0 .. 0xFFFF.
+
+    Returns:
+        The time in ms.
+    """
+    # No clamp: every 16-bit value is a valid UQ11.5 time (unlike the delay
+    # time, whose bit 15 means "clamped").
+    samples = value / MOD_FRAC  # UQ11.5 -> samples
+    return samples / SAMPLE_RATE * 1000  # samples / (samples a second) = seconds; x 1000 = ms
+
+
 # --- Step 2: one command, with retries ---------------------------------------
 
 
@@ -380,6 +441,8 @@ def to_raw(fmt: str, text: str) -> int:
         return delay_to_reg(float(text))
     if fmt == "feedback":
         return feedback_to_q1_15(float(text))
+    if fmt == "mod_ms":
+        return mod_ms_to_reg(float(text))
     value = int(text, 0)  # base from the prefix: 0x.. hex, 0b.. binary, else decimal
     if not 0 <= value <= 0xFFFF:
         raise ValueError(f"{text} is not a 16-bit value")
@@ -408,8 +471,10 @@ def from_raw(fmt: str, value: int) -> str:
         return f"{reg_to_delay(value):.3f} ms"
     if fmt == "feedback":
         return f"{q1_15_to_depth(value):.5f}"  # same scaling as the depth
+    if fmt == "mod_ms":
+        return f"{reg_to_mod_ms(value):.3f} ms"
     if fmt == "bits":
-        return f"0b{value:010b}"  # 10 binary digits (bits 0..9): easy to see which are on
+        return f"0b{value:011b}"  # 11 binary digits (bits 0..10): easy to see which are on
     return str(value)
 
 
@@ -418,7 +483,8 @@ def show_status(port: Port) -> None:
 
     Reads 0x7F (version) and 0x10 (live state: bits 0..3 effects actually
     on, bits 4..6 switches SW0..SW2, bit 7 PC control, bit 8 switch SW3,
-    bit 9 delay actually on), then the settings.
+    bit 9 delay actually on, bit 10 mod delay actually on), then the
+    settings.
 
     Args:
         port: where to send.
@@ -436,6 +502,7 @@ def show_status(port: Port) -> None:
     print(f"distortion: {on(0)} ({kind} clip)")
     print(f"tremolo:    {on(2)}")
     print(f"tone:       {on(3)}")
+    print(f"mod delay:  {on(10)} (PC only)")
     print(f"delay:      {on(9)} (PC only)")
     sw = [(live >> b) & 1 for b in (4, 5, 6, 8)]
     print(f"switches:   SW0 {sw[0]}  SW1 {sw[1]}  SW2 {sw[2]}  SW3 {sw[3]}")
@@ -445,6 +512,11 @@ def show_status(port: Port) -> None:
         "threshold",
         "tremolo_depth",
         "tremolo_rate",
+        "mod_rate",
+        "mod_base",
+        "mod_depth",
+        "mod_feedback",
+        "mod_mix",
         "delay_time",
         "delay_feedback",
         "delay_mix",
@@ -464,7 +536,7 @@ def main() -> None:
     w.add_argument(
         "value",
         help="e.g. 0.5 (gain, threshold, depth, feedback, mix), 5 (rate, Hz), "
-        "300 (delay, ms), 0x85 (control)",
+        "300 (delay, ms), 15 (mod base / depth, ms), 0x85 (control)",
     )
     r = sub.add_parser("read", help="read a register")
     r.add_argument("name", choices=REGISTERS)
@@ -534,7 +606,7 @@ def self_test() -> None:
     write_reg(fake, 0x03, 0x1234)
     assert read_reg(fake, 0x03) == 0x1234
     assert read_reg(fake, 0x01) == 0x1000  # out_gain written above
-    assert read_reg(fake, 0x7F) == 3  # version
+    assert read_reg(fake, 0x7F) == 4  # version (4: the mod delay registers)
     print("write_reg / read_reg ok")
 
     # Step 4: helpers.
@@ -607,6 +679,35 @@ def self_test() -> None:
     write_reg(fake, 0x06, to_raw("delay", "300"))
     assert from_raw("delay", read_reg(fake, 0x06)) == "300.000 ms"
     print("delay time / feedback / mix ok")
+
+    # Stage 4: the mod delay (chorus / flanger).
+    assert mod_ms_to_reg(1.0) == 1536  # top's default base: 48 samples x 32
+    assert mod_ms_to_reg(5.0) == 0x1E00  # top's default depth: 240 samples
+    assert mod_ms_to_reg(15.0) == 0x5A00  # a chorus base: 720 samples
+    assert mod_ms_to_reg(0.0) == 0  # no sweep (depth) / bottom of the clamp (base)
+    assert mod_ms_to_reg(2.5 / 48) == 80  # 2.5 samples: a fraction survives (top_tb's base)
+    assert mod_ms_to_reg(42.66) == 65526  # 65525.76, rounded
+    for bad in (42.67, 50.0, -0.1):  # 42.67 ms = 65541: over 16 bits
+        try:
+            mod_ms_to_reg(bad)
+            raise AssertionError(f"mod time {bad} ms did not raise")
+        except ValueError:
+            pass
+    assert reg_to_mod_ms(1536) == 1.0
+    assert reg_to_mod_ms(0x1E00) == 5.0
+    assert reg_to_mod_ms(0xFFFF) == 0xFFFF / 32 * 1000 / SAMPLE_RATE  # the longest, ~42.666 ms
+    assert to_raw("rate", "0.25") == 87  # top's default mod rate: the tremolo's format
+    assert to_raw("feedback", "0.5") == 0x4000
+    fake = FakeFpga()
+    assert [read_reg(fake, r) for r in range(0x09, 0x0E)] == [87, 1536, 7680, 16384, 16384]
+    assert read_reg(fake, 0x7F) == 4  # ctrl_regs version 4
+    write_reg(fake, 0x00, 0x20)  # mod delay bit without PC control: still off
+    assert read_reg(fake, 0x10) & 0x400 == 0
+    write_reg(fake, 0x00, 0xA0)  # PC control + mod delay
+    assert read_reg(fake, 0x10) == 0x480  # mod delay on (bit 10), PC (bit 7)
+    write_reg(fake, 0x0A, to_raw("mod_ms", "15"))
+    assert from_raw("mod_ms", read_reg(fake, 0x0A)) == "15.000 ms"
+    print("mod delay base / depth / rate / feedback / mix ok")
 
 
 if __name__ == "__main__":

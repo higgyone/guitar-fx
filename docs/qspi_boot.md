@@ -64,8 +64,15 @@ back.
 A power cycle once brought back an old flash image without the UART (`fx.py`
 got "no reply" although the build was right). What to check:
 
-- **The flash device can vanish** from Hardware Manager after
-  `scripts/create_project.tcl` rebuilds the project: add it again (step 3).
+- **The flash device survives a project rebuild (since 2026-12-04).**
+  Vivado keeps the Hardware Manager setup (flash part, `top.bin`, erase /
+  program / verify) in `build/vivado/guitar-fx.hw/`, not in the `.xpr`, so
+  `create_project.tcl -force` used to delete it. The script now copies a
+  saved session from `scripts/hw_session/` back in, so after Auto Connect
+  the flash is already under `xc7a35t_0` with `top.bin` set: skip step 3.
+  (Only the GUI's Auto Connect restores it; a Tcl `open_hw_target` doesn't,
+  which is why `program_flash.tcl` still adds the device itself.) If it's
+  ever missing, add it again (step 3).
 - **The file:** check the full path and date in the Configuration file box:
   `build/vivado/guitar-fx.runs/impl_1/top.bin`, from the build you mean.
   The dialog can remember an older path.

@@ -398,6 +398,56 @@ stays off, so the pedal behaves exactly as before.
   on over the UART, a bit-exact delay model checked in place and at the
   DAC, dry again after the button resets control).
 
+### `ctrl_regs` v4: the mod delay, chorus / flanger (2026-12-04)
+
+The mod delay (spec effect #6, `mod_delay_stage`) gets five registers and
+an on/off bit. `g_version` = 4. Like the delay, **it has no switch: it is
+on only under PC control** (bit 7 and bit 5 both set), so with no PC the
+pedal behaves exactly as before. In top it sits between the tone mux and
+the delay, so the echoes repeat the swept sound.
+
+**Register map v4** (v3 plus):
+
+| Reg | Access | Setting | PC sends | FPGA | Default |
+|-----|--------|---------|----------|------|---------|
+| 0x00 | R/W | control | + bit 5 mod delay on (PC only) | `fx_mod` = bit 5 when PC control, else '0' | bit 7 = 0 |
+| 0x09 | R/W | mod rate | phase step / 256, as 0x05 | `8 zeros & value & 8 zeros` → `mod_step` (32 bits) | 87 (0.25 Hz) |
+| 0x0A | R/W | mod base | UQ11.5 samples (samples x 32), 0 .. 0xFFFF (42.67 ms) | unchanged → `mod_base` | 1536 (48 samples, 1 ms) |
+| 0x0B | R/W | mod depth | UQ11.5 samples, the sweep above the base | unchanged → `mod_depth` | 7680 (240 samples, 5 ms) |
+| 0x0C | R/W | mod feedback | Q1.15 unsigned, 0 .. below 1.0, as 0x07 | `"00" &` → Q.15 (18 bits) | 16 384 (0.5) |
+| 0x0D | R/W | mod mix | Q1.15 unsigned, 0 dry .. 1.0 (0x8000) wet only, as 0x08 | `"00" &` → Q.15 (18 bits) | 16 384 (0.5) |
+| 0x10 | R | live state | — | + bit 10 mod delay on | — |
+
+- **Base and depth are UQ11.5,** not whole samples: the delay is
+  fractional (linear interpolation between two neighbours), so the 5
+  fraction bits let a setting sit between samples. The sweep is
+  `D = base + depth x u`, u the triangle LFO 0 .. 1.
+- **No clamps in ctrl_regs.** `mod_delay_stage` clamps D to 1 ..
+  2047 - 1/8192 samples (the buffer is 2048 samples, 42.7 ms), feedback
+  to below 1.0 and mix to 0 .. 1.0 itself. So any 16-bit base / depth is
+  safe; base + depth above 42.7 ms just flattens the top of the sweep.
+- **Settings:** a flanger is a short sweep with feedback (the defaults:
+  1 .. 6 ms, 0.25 Hz, feedback 0.5); a chorus is a longer delay with
+  little or no feedback (e.g. base 15 ms, depth 5 ms, 0.5 .. 1 Hz,
+  feedback 0, mix 0.5).
+- **Defaults in top:** `g_mod_rate_hz` (the tremolo's formula),
+  `g_mod_base_ms` and `g_mod_depth_ms` (`round(ms / 1000 x 48 000 x 32)`:
+  rounded once, so the fraction survives), `g_mod_feedback` and
+  `g_mod_mix` (`round(x x 32 768)`).
+- **fx.py:** `write mod_base 15`, `write mod_depth 5` (ms; refuses
+  outside 0 .. 42.666 ms), `write mod_rate 0.5` (Hz),
+  `write mod_feedback 0` (refuses ≥ 1.0), `write mod_mix 0.5`, then
+  `write control 0xA0` to turn the mod delay on (PC control, the other
+  effects off; 0xB0 adds the delay). `status` shows the mod delay line
+  and the five settings. Base and depth use `mod_ms_to_reg` /
+  `reg_to_mod_ms`; rate, feedback and mix reuse the tremolo rate's, the
+  delay feedback's and the depth's conversions.
+- **Checked by** `ctrl_regs_tb` (defaults, readback of 0x09..0x0D at the
+  top of every range, `fx_mod` under the switches and the PC, live bit
+  10, version 4) and `top_tb` mode 6 (the mod delay turned on over the
+  UART, a bit-exact model checked in place and at the DAC, the sweep
+  crossing whole samples, dry again after the button).
+
 ### Reading registers (user request, 2026-11-17)
 
 Bit 7 of byte 1 = read. Still 3 bytes (value bytes ignored), so byte

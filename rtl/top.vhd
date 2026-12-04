@@ -17,6 +17,12 @@
 --                  |
 --                  +-------------------+
 --                  |                   |
+--              mod_delay            bypass
+--                  |                   |
+--                  +-> chorus mux (PC)<+
+--                            |
+--                  +---------+---------+
+--                  |                   |
 --                delay              bypass
 --                  |                   |
 --                  +-> delay mux (PC) <+
@@ -49,10 +55,20 @@
 -- knob after a pedal.
 --   tone (SW3, or the PC) on -> filtered, off -> passed straight through
 --
+-- Chorus / flanger (effect #6): mod_delay (mod_delay_stage, a short delay in
+-- block RAM) swept up and down by a triangle LFO, g_mod_rate_hz times a
+-- second, between g_mod_base_ms and g_mod_base_ms + g_mod_depth_ms. The
+-- delay is fractional (linear interpolation between two samples), so the
+-- sweep is smooth. Mixed with the dry signal at g_mod_mix: a few ms with
+-- feedback (g_mod_feedback) is a flanger, 15 .. 25 ms with little feedback
+-- is a chorus. Before the delay, so the echoes repeat the swept sound.
+--   mod delay (PC only: no switch left) on -> swept, off -> passed straight
+--   through. Off at power-up and while the switches are in charge.
+--
 -- Delay (effect #5): delay (delay_stage, a circular buffer in block RAM)
 -- adds an echo g_delay_ms later, repeating and fading by g_delay_feedback
 -- each time, mixed in at g_delay_mix. Last of the effects, so the echoes
--- repeat the finished sound (distortion, tremolo and tone included), as a
+-- repeat the finished sound (distortion, tremolo, tone and chorus included), as a
 -- delay pedal at the end of a chain does.
 --   delay (PC only: no switch left) on -> echo, off -> passed straight
 --   through. Off at power-up and while the switches are in charge.
@@ -110,6 +126,12 @@
 -- power-up delay settings, registers 0x06 .. 0x08 (defaults 250 ms, 0.5,
 -- 0.5). Built here like the tremolo's: time x 48 samples per ms, feedback
 -- and mix x 2**15 (Q1.15), each rounded.
+-- g_mod_rate_hz, g_mod_base_ms, g_mod_depth_ms (real; base + depth below
+-- 42.6 ms, the 2048-sample buffer), g_mod_feedback and g_mod_mix are the
+-- power-up chorus / flanger settings, registers 0x09 .. 0x0D (defaults
+-- 0.25 Hz, 1 ms, 5 ms, 0.5, 0.5: a flanger sweeping 1 .. 6 ms). Rate as the
+-- tremolo's; base and depth x 48 samples per ms x 32 (UQ11.5: 5 fraction
+-- bits); feedback and mix x 2**15.
 --
 -- Test tone: g_test_tone = true sends tone_gen's 1 kHz, -20 dBFS sine
 -- straight to i2s_tx instead of the audio path, to check the DAC and line
@@ -121,12 +143,13 @@
 --   commands, replies ACK / NAK / CAN, reads reply ACK + 2 bytes) ->
 --   ctrl_regs (registers: 0x00 control, 0x01 output gain, 0x02 drive,
 --   0x03 threshold, 0x04 tremolo depth, 0x05 tremolo rate, 0x06 delay
---   time, 0x07 delay feedback, 0x08 delay mix, 0x10 live state, 0x7F
---   version).
+--   time, 0x07 delay feedback, 0x08 delay mix, 0x09 .. 0x0D mod delay
+--   rate, base, depth, feedback and mix, 0x10 live state, 0x7F version).
 -- ctrl_regs gives the effects their on/off bits (the switches while
 -- register 0x00 bit 7 is '0', which is how it starts; the PC's bits once
--- it sets bit 7; the delay has no switch, so only the PC turns it on) and
--- their settings (gains, threshold, tremolo, delay). With no PC commands the
+-- it sets bit 7; the delay and the mod delay have no switch, so only the
+-- PC turns them on) and their settings (gains, threshold, tremolo, mod
+-- delay, delay). With no PC commands the
 -- pedal behaves exactly as with the switches and generics alone.
 -- PC side: model/fx.py (write / read / status). Protocol and register map:
 -- docs/uart.md section 5. g_uart_clks_per_bit = s_clk / baud rate: 853 for
@@ -155,7 +178,12 @@ entity top is
         g_delay_ms          : real                                  := 250.0;   -- echo time, ms (1 .. 682)
         g_delay_feedback    : real                                  := 0.5;     -- echo repeats: 0.0 one echo .. below 1.0
         g_delay_mix         : real                                  := 0.5;     -- echo level: 0.0 dry only .. 1.0 echo only
-        g_uart_clks_per_bit : natural                               := 853      -- clocks per UART bit (115 200 baud)
+        g_uart_clks_per_bit : natural                               := 853;     -- clocks per UART bit (115 200 baud)
+        g_mod_rate_hz       : real                                  := 0.25;    -- chorus / flanger sweep speed, Hz
+        g_mod_base_ms       : real                                  := 1.0;     -- shortest delay, ms (base + depth below 42.6 ms)
+        g_mod_depth_ms      : real                                  := 5.0;     -- sweep size above the base, ms
+        g_mod_feedback      : real                                  := 0.5;     -- swept repeats: 0.0 none .. below 1.0
+        g_mod_mix           : real                                  := 0.5      -- swept level: 0.0 dry only .. 1.0 wet only
     );
     port (
         clk100mhz     : in    std_logic; -- 100 MHz board clock (E3)
@@ -231,7 +259,7 @@ architecture rtl of top is
     -- tone_filter -> the tone mux.
     signal s_lowpass_sample       : signed(23 downto 0);
     signal s_lowpass_sample_valid : std_logic;
-    -- The tone mux -> delay and the delay mux ("eq": the tone-shaping stage).
+    -- The tone mux -> mod_delay and the chorus mux ("eq": the tone-shaping stage).
     signal s_eq_sample       : signed(23 downto 0);
     signal s_eq_sample_valid : std_logic;
     -- delay -> the delay mux.
@@ -305,6 +333,18 @@ architecture rtl of top is
     signal s_delay_samples  : unsigned(14 downto 0); -- delay time, samples
     signal s_delay_feedback : signed(17 downto 0);   -- delay feedback, Q.15
     signal s_delay_mix      : signed(17 downto 0);   -- delay mix, Q.15
+    signal s_fx_mod         : std_logic;             -- '1' = mod delay (chorus / flanger) on
+    signal s_mod_step       : unsigned(31 downto 0); -- mod delay LFO step, Q0.32
+    signal s_mod_base       : unsigned(15 downto 0); -- mod delay base, UQ11.5 samples
+    signal s_mod_depth      : unsigned(15 downto 0); -- mod delay sweep depth, UQ11.5 samples
+    signal s_mod_feedback   : signed(17 downto 0);   -- mod delay feedback, Q.15
+    signal s_mod_mix        : signed(17 downto 0);   -- mod delay mix, Q.15
+    -- mod_delay -> the chorus mux.
+    signal s_mod_delay_sample       : signed(23 downto 0);
+    signal s_mod_delay_sample_valid : std_logic;
+    -- The chorus mux -> delay and the delay mux.
+    signal s_chorus_sample       : signed(23 downto 0);
+    signal s_chorus_sample_valid : std_logic;
 
 begin
 
@@ -422,14 +462,32 @@ begin
             sample_out_valid => s_lowpass_sample_valid
         );
 
-    -- Delay: a circular-buffer echo (block RAM) on whatever the tone mux
-    -- sends. Time, feedback and mix come from ctrl_regs.
-    delay : entity work.delay_stage
+    -- Mod delay (chorus / flanger): a short delay swept by a triangle LFO,
+    -- on whatever the tone mux sends. Rate, base, depth, feedback and mix
+    -- come from ctrl_regs.
+    mod_delay : entity work.mod_delay_stage
         port map (
             clk              => s_clk,
             reset            => s_reset,
             sample_in        => s_eq_sample,
             sample_in_valid  => s_eq_sample_valid,
+            rate_step        => s_mod_step,
+            base             => s_mod_base,
+            depth            => s_mod_depth,
+            feedback         => s_mod_feedback,
+            mix              => s_mod_mix,
+            sample_out       => s_mod_delay_sample,
+            sample_out_valid => s_mod_delay_sample_valid
+        );
+
+    -- Delay: a circular-buffer echo (block RAM) on whatever the chorus mux
+    -- sends. Time, feedback and mix come from ctrl_regs.
+    delay : entity work.delay_stage
+        port map (
+            clk              => s_clk,
+            reset            => s_reset,
+            sample_in        => s_chorus_sample,
+            sample_in_valid  => s_chorus_sample_valid,
             delay_samples    => s_delay_samples,
             feedback         => s_delay_feedback,
             mix              => s_delay_mix,
@@ -526,17 +584,23 @@ begin
 
     -- Control registers: the power-up defaults are top's generics, converted
     -- to the 16-bit register formats (dropping n fraction bits = / 2**n; the
-    -- tremolo's reals scaled and rounded: depth Q1.15, rate = step / 256).
+    -- reals scaled and rounded: gains 0..1 x 32768 = Q1.15, rates = step /
+    -- 256, ms x 48 = samples, samples x 32 = UQ11.5).
     ctrl_stage : entity work.ctrl_regs
         generic map (
-            g_default_out_gain  => g_gain / 2 ** 2,
-            g_default_drive     => g_drive_gain / 2 ** 2,
-            g_default_threshold => g_threshold / 2 ** 7,
-            g_default_depth     => integer(round(g_tremolo_depth * 32768.0)),
-            g_default_rate      => integer(round(g_tremolo_rate_hz * 2.0 ** 32 / 48000.0 / 256.0)),
-            g_default_delay     => integer(round(g_delay_ms / 1000.0 * 48000.0)),
-            g_default_feedback  => integer(round(g_delay_feedback * 32768.0)),
-            g_default_mix       => integer(round(g_delay_mix * 32768.0))
+            g_default_out_gain     => g_gain / 2 ** 2,
+            g_default_drive        => g_drive_gain / 2 ** 2,
+            g_default_threshold    => g_threshold / 2 ** 7,
+            g_default_depth        => integer(round(g_tremolo_depth * 32768.0)),
+            g_default_rate         => integer(round(g_tremolo_rate_hz * 2.0 ** 32 / 48000.0 / 256.0)),
+            g_default_delay        => integer(round(g_delay_ms / 1000.0 * 48000.0)),
+            g_default_feedback     => integer(round(g_delay_feedback * 32768.0)),
+            g_default_mix          => integer(round(g_delay_mix * 32768.0)),
+            g_default_mod_rate     => integer(round(g_mod_rate_hz * 2.0 ** 32 / 48000.0 / 256.0)),
+            g_default_mod_base     => integer(round(g_mod_base_ms / 1000.0 * 48000.0 * 32.0)),
+            g_default_mod_depth    => integer(round(g_mod_depth_ms / 1000.0 * 48000.0 * 32.0)),
+            g_default_mod_feedback => integer(round(g_mod_feedback * 32768.0)),
+            g_default_mod_mix      => integer(round(g_mod_mix * 32768.0))
         )
         port map (
             clk               => s_clk,
@@ -563,7 +627,13 @@ begin
             fx_delay          => s_fx_delay,
             delay_samples     => s_delay_samples,
             delay_feedback    => s_delay_feedback,
-            delay_mix         => s_delay_mix
+            delay_mix         => s_delay_mix,
+            fx_mod            => s_fx_mod,
+            mod_step          => s_mod_step,
+            mod_base          => s_mod_base,
+            mod_depth         => s_mod_depth,
+            mod_feedback      => s_mod_feedback,
+            mod_mix           => s_mod_mix
         );
 
     -- Reset synchroniser: two flip-flops on s_clk.
@@ -640,12 +710,21 @@ begin
     s_eq_sample_valid <= s_mod_sample_valid when s_fx_tone = '0' else
                          s_lowpass_sample_valid;
 
-    -- Delay mux, from the PC (ctrl_regs; no switch left): off -> the tone
+    -- Chorus mux, from the PC (ctrl_regs; no switch left): off -> the tone
+    -- mux's output, straight through; on -> the swept one. The mod delay
+    -- runs all the time, so its buffer is always full and switching is
+    -- instant.
+    s_chorus_sample       <= s_mod_delay_sample when s_fx_mod = '1' else
+                             s_eq_sample;
+    s_chorus_sample_valid <= s_mod_delay_sample_valid when s_fx_mod = '1' else
+                             s_eq_sample_valid;
+
+    -- Delay mux, from the PC (ctrl_regs; no switch left): off -> the chorus
     -- mux's output, straight through; on -> the delay's. The delay runs all
     -- the time, so its buffer is always full and switching is instant.
-    s_time_sample       <= s_eq_sample when s_fx_delay = '0' else -- delay off
-                           s_delay_sample;                        -- delay on
-    s_time_sample_valid <= s_eq_sample_valid when s_fx_delay = '0' else
+    s_time_sample       <= s_chorus_sample when s_fx_delay = '0' else -- delay off
+                           s_delay_sample;                            -- delay on
+    s_time_sample_valid <= s_chorus_sample_valid when s_fx_delay = '0' else
                            s_delay_sample_valid;
 
     -- One set of I2S clocks for both Pmod rows.

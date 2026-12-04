@@ -220,6 +220,94 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
+## Effect #7: chorus / flanger — on the board (2026-12-04, branch `effect-chorus`)
+
+Spec effect #6. `rtl/mod_delay_stage.vhd` (user-written, mentor mode;
+skeleton and comments by Claude).
+- Design: a short delay whose length is swept by a triangle LFO, read
+  between two samples with linear interpolation, mixed with the dry signal.
+  `D = base + depth x u`; `a = buf[wr_ptr - i]`, `b = buf[wr_ptr - i - 1]`;
+  `wet = a + f x (b - a)`; write `in + feedback x wet` (saturated); output
+  `in x (1 - mix) + wet x mix` (a crossfade, saturated). Buffer 2048
+  samples (42.7 ms), an 11-bit pointer that wraps on its own.
+- Formats: base and depth UQ11.5 samples (integer = samples x 32); the LFO
+  a 32-bit phase, triangle `u` = phase bits 30..15 (UQ0.16), inverted while
+  bit 31 is '1'; `depth x u` = UQ11.21, keep bits 31..8 → UQ11.13; base
+  `& x"00"`; the sum at 25 bits (can't wrap), clamped (a register) to 1 ..
+  2047 - 1/8192 samples; i = bits 23..13, f = bits 12..0.
+- Timing: a 6-bit `s_step` shift register (`sample_in_valid` shifted in)
+  sequences one sample: one RAM read port reads a, then b (`wr_ptr - i - 1`
+  while `s_step(1)`); gap at 25 bits, gap x f (DSP), wet; three
+  gain_stages (3 DSPs) started together; the two saturating sums. Latency
+  7 clocks.
+- Slips fixed on the way: `s_step` assigned outside `rising_edge` (and the
+  wrong width, no reset); the read address built from `s_a` (a sample
+  value, not a slot number); `s_wet` as `signed('0' & ...)` (lost the sign,
+  too narrow); the mix gains written as processes, and mix_add copied from
+  write_add (two drivers again: compiles, 'X' in simulation).
+- `sim/mod_delay_stage_tb.vhd` (Claude): bit-exact real-arithmetic model,
+  the delay checked inside through an external name, latency 7; whole and
+  half-sample delays, ±1.0 gaps, both clamps, flanger and chorus sweeps,
+  feedback / mix clamps, saturation, reset, output count. **Passes in
+  xsim: 10 199 checks, 3 282 samples;** seven mutations (b not older, a
+  24-bit wet, the old wet bug, no triangle, no min clamp, no feedback
+  clamp, a stuck sequencer) all fail it.
+- 2026-12-04, ctrl_regs v4 (user-written): control bit 5 mod delay on (PC
+  only), registers 0x09 rate (as 0x05), 0x0A base and 0x0B depth (UQ11.5,
+  straight through: the stage clamps), 0x0C feedback, 0x0D mix (`"00" &`),
+  live bit 10, version 4. See [uart.md](uart.md) "ctrl_regs v4".
+  `ctrl_regs_tb` (Claude) extended; passes, and seven mutations fail it.
+- 2026-12-04, top (user-written): `mod_delay` between the tone mux and the
+  delay, behind a PC-only chorus mux (`s_chorus_sample` feeds the delay and
+  the delay mux's off path); generics `g_mod_rate_hz` 0.25,
+  `g_mod_base_ms` 1.0, `g_mod_depth_ms` 5.0, `g_mod_feedback` 0.5,
+  `g_mod_mix` 0.5 (a flanger sweeping 1 .. 6 ms). Formulas: ms x 48 x 32
+  for base / depth (rounded once), x 32 768 for feedback / mix.
+  `top_tb` mode 6 (Claude): 150 Hz, base 2.5 samples, depth 16 samples
+  (checks the ms → UQ11.5 conversion), feedback 0.5, mix 0.375; the PC
+  writes control 0x00A0; a bit-exact model checked in place and at the
+  DAC; dry again after the button. **All seven modes pass** (CLI xsim,
+  real Clocking Wizard model); mode 6 saw whole delays 2 .. 5 and 54
+  samples with a fraction. Mutations caught by mode 6: base without x 32,
+  base / depth swapped, mix wired to feedback, the chorus mux stuck off,
+  `fx_mod` from bit 4, b not older. Not caught: the triangle's falling
+  half (the run is too short to reach it; `mod_delay_stage_tb` covers it).
+- Lessons: a conversion formula with the wrong constant still compiles,
+  and `to_unsigned(…, 16)` keeps only the bottom bits (a warning, not an
+  error), so a mix of 0.5 x 48 000 x 32 768 powers up as 0. Check every
+  default against the register value you expect. In a port map, an
+  instance's input and output must be different signals: the same name on
+  both sides is a loop.
+- fx.py (Claude, conversions by the user): `mod_rate`, `mod_base`,
+  `mod_depth` (ms, `mod_ms_to_reg` / `reg_to_mod_ms`: × 48 × 32, rounded
+  once so the fraction survives; 0 allowed), `mod_feedback`, `mod_mix`;
+  `status` shows the mod delay; fake_fpga v4. Self-test passes.
+- Build (2026-12-04): **WNS +0.699 ns**, WHS +0.024 ns; block RAM 27
+  RAMB36 + 2 RAMB18 (was 26 + 1: the 2048 x 24 buffer is one 2K x 18
+  RAMB36 plus one 2K x 9 RAMB18, as predicted); 20 DSPs; 1109 LUTs,
+  1005 FFs. Worst path: `mod_delay/dry_mix_gain` rounding →
+  `mod_delay/sample_out_reg`. `top.bin` written for the flash.
+- **Board test passed (2026-12-04)**, measured through the USB audio
+  loopback (out_gain 0.25 for the test, loop latency about 252 ms):
+  - depth 0, mix 0.5: the wet copy lands exactly 2.5, 5, 10, 20, 30 and
+    40 ms after the dry one;
+  - mix 0, 0.25, 0.5, 1.0: dry / wet levels as expected (1.0 = wet only);
+  - feedback 0.5 (10 ms, mix 1.0): copies every 10 ms, each about half
+    the last (0.50, 0.47, 0.46, 0.44; the slight fall is the loopback's
+    treble loss);
+  - sweep, base 5 ms, depth 10 ms, rate 0.5 Hz: a noise burst every
+    100 ms, matched filter per burst → the delay traces a triangle
+    5.000 .. 14.94 ms, 1 ms per 100 ms, period 2 s.
+  Measuring tip: an autocorrelation over a fixed window gave a false "no
+  wet copy" when the window was misaligned by ~8 ms; one burst per
+  measurement and a matched filter (find the dry and wet peaks per burst)
+  is reliable. Scratch script `sweep_mod.py` (not in the repo).
+- Flash (2026-12-04): `program_flash.tcl`, power cycle, `status` →
+  version 4. The Hardware Manager had lost the flash device after
+  `create_project.tcl` rebuilt the project (it belongs to the hardware
+  session, not the project); the script adds it back on its own.
+- **Next:** PR.
+
 ## Effect #6: delay / echo — on the board (2026-11-29, branch `effect-delay`)
 
 Spec effect #5. `rtl/delay_stage.vhd` (user-written, mentor mode; analyses

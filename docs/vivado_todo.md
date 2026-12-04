@@ -42,3 +42,21 @@ Tasks that need Vivado. Tick them off on the Vivado PC and push.
   `write delay_time 400`, `write delay_feedback 0.8` (longer tail),
   `write delay_mix 1.0` (echo only), `write control 0x91` (distortion +
   delay), `write control 0` to hand back to the switches (delay off).
+- [x] Chorus / flanger (2026-12-04, branch `effect-chorus`; done
+  2026-12-04: WNS +0.699 ns, 27 RAMB36 + 2 RAMB18, 20 DSPs; board test
+  passed through the USB loopback; in the flash, `status` version 4):
+  re-run
+  `scripts/create_project.tcl` (new: `rtl/mod_delay_stage.vhd`,
+  `sim/mod_delay_stage_tb.vhd`; the script globs rtl/ and sim/).
+  `top_tb` modes 0..6 already pass in CLI xsim. Build: check WNS (was
+  +0.667 ns), block RAM (was 26 RAMB36 + 1 RAMB18; the 2048 x 24 buffer
+  should add about 1 RAMB36 + 1 RAMB18) and DSPs (+5). Program, then
+  `fx.py --port COMx status` (version 4, mod delay off, 0.2489 Hz, 1 ms,
+  5 ms, 0.5, 0.5), `write control 0xA0` (PC control, mod delay only: the
+  default flanger, a slow 1 .. 6 ms sweep), `write mod_rate 1`; a chorus:
+  `write mod_base 15`, `write mod_depth 5`, `write mod_feedback 0`,
+  `write mod_rate 0.5`; `write control 0xB0` (chorus + delay), `write
+  control 0` to hand back to the switches. Loopback measurement idea: a
+  steady tone through the flanger shows a comb whose notches move at the
+  LFO rate; a burst shows the wet copy D after the dry one, D sweeping.
+  Then the flash (`program_flash.tcl`, `status` after a power cycle).
