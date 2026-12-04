@@ -59,7 +59,7 @@ architecture rtl of comb_filter is
 
     signal s_wr_ptr    : unsigned(g_addr_bits - 1 downto 0) := (others => '0'); -- where the next sample is written
     signal s_rd_addr   : unsigned(g_addr_bits - 1 downto 0);                    -- s_wr_ptr - g_length
-    signal s_wr_en     : std_logic;                                             -- one clock: write s_wr_data at s_wr_ptr
+    signal s_wr_en     : std_logic;                                             -- one clock: write s_wr_data
     signal s_wr_data   : signed(23 downto 0);                                   -- in + store x feedback
     signal s_ram_rdata : signed(23 downto 0);                                   -- out: the sample g_length back
 
@@ -77,42 +77,179 @@ architecture rtl of comb_filter is
 
 begin
 
--- ---- 1. Buffer --------------------------------------------------------
--- TODO: the read address (a fixed distance behind the write pointer:
---   g_length is a natural, so to_unsigned(g_length, g_addr_bits)), and
---   the ram process: write s_wr_data at s_wr_ptr when s_wr_en, read
---   s_ram_rdata from s_rd_addr every clock. Same as delay_stage.
+    -- A g_length that doesn't fit the buffer stops the build (to_unsigned
+    -- would only warn and keep the bottom bits: a different comb).
+    assert g_length < 2 ** g_addr_bits
+        report "comb_filter: g_length must be less than the buffer, 2**g_addr_bits"
+        severity failure;
 
--- ---- 2. Output --------------------------------------------------------
--- TODO: a process. On sample_in_valid: sample_out <= s_ram_rdata, and
---   hold sample_in in s_dry for the write add (section 5).
---   sample_out_valid: '1' for one clock, the clock after sample_in_valid
---   (default '0', as delay_stage's mix_add).
+    -- ---- 1. Buffer --------------------------------------------------------
 
--- ---- 3. Damping: store = out x (1 - damp) + store x damp -------------
--- A crossfade between the new sample and the old store, the same shape
--- as delay_stage's mix (the weights add to 1.0, so the sum stays in
--- range; saturate anyway, rounding can put it 1 LSB over).
--- TODO:
---   s_keep_gain <= 32768 - damp (1.0 - damp in Q.15).
---   gain_stage out_damp:   s_ram_rdata x s_keep_gain -> s_out_part,
---                          started by sample_in_valid; its valid is
---                          s_damp_valid.
---   gain_stage store_damp: s_store x damp -> s_store_part, started by
---                          sample_in_valid (valid out: open).
---   process store_add: on s_damp_valid, s_store <= the saturated sum of
---                      the two parts (25 bits, as write_add);
---                      s_store_valid '1' for one clock.
---   Reset: s_store back to 0 (a held store is a held state, like the
---   pointer).
+    -- The read address: g_length slots behind the write pointer. The
+    -- subtraction wraps at 2**g_addr_bits by itself, so it is right even
+    -- when s_wr_ptr < g_length.
+    s_rd_addr <= s_wr_ptr - to_unsigned(g_length, g_addr_bits);
 
--- ---- 4. Feedback: store x feedback -----------------------------------
--- TODO: gain_stage fb_gain: s_store x feedback -> s_fb_store, started
---   by s_store_valid; its valid is s_fb_store_valid.
+    -- The block RAM, the same pattern as delay_stage: write on s_wr_en,
+    -- registered read every clock (so s_ram_rdata holds the next sample's
+    -- out long before it arrives). No reset: the RAM starts as silence.
+    ram : process (clk) is
+    begin
 
--- ---- 5. Write add and pointer ----------------------------------------
--- TODO: process write_add: on s_fb_store_valid, s_wr_data <= the
---   saturated s_dry + s_fb_store; s_wr_en '1' for one clock (as
---   delay_stage). Process pointer: s_wr_ptr + 1 on s_wr_en; reset to 0.
+        if rising_edge(clk) then
+            if (s_wr_en = '1') then
+                s_ram(to_integer(s_wr_ptr)) <= s_wr_data;  -- write
+            end if;
+            s_ram_rdata <= s_ram(to_integer(s_rd_addr));   -- read, every clock
+        end if;
+
+    end process ram;
+
+    -- ---- 2. Output --------------------------------------------------------
+
+    -- On sample_in_valid: hand out the sample from g_length ago, and hold
+    -- the input in s_dry for the write add (4 clocks later).
+    -- sample_out_valid is '1' for one clock (latency 1).
+    output : process (clk) is
+    begin
+
+        if rising_edge(clk) then
+            sample_out_valid <= '0';              -- every clock, unless...
+            if (sample_in_valid = '1') then
+                sample_out       <= s_ram_rdata;
+                sample_out_valid <= '1';          -- ...this overrides it
+                s_dry            <= sample_in;
+            end if;
+        end if;
+
+    end process output;
+
+    -- ---- 3. Damping: store = out x (1 - damp) + store x damp -------------
+    -- A crossfade between the new sample and the old store, the same shape
+    -- as delay_stage's mix (the weights add to 1.0, so the sum stays in
+    -- range; saturate anyway, rounding can put it 1 LSB over).
+
+    s_keep_gain <= 32768 - damp; -- 1.0 - damp, Q.15
+
+    -- out x (1 - damp), 1 clock. Started by sample_in_valid: s_ram_rdata
+    -- holds this sample's out by then. Its valid says both parts are ready.
+    out_damp : entity work.gain_stage
+        port map (
+            clk              => clk,
+            reset            => reset,
+            sample_in        => s_ram_rdata,
+            sample_in_valid  => sample_in_valid,
+            gain             => s_keep_gain,
+            sample_out       => s_out_part,
+            sample_out_valid => s_damp_valid
+        );
+
+    -- store x damp, 1 clock, on the same valid: it reads the OLD s_store
+    -- (store_add only changes it 2 clocks later). Same latency as out_damp,
+    -- so its own valid isn't needed.
+    store_damp : entity work.gain_stage
+        port map (
+            clk              => clk,
+            reset            => reset,
+            sample_in        => s_store,
+            sample_in_valid  => sample_in_valid,
+            gain             => damp,
+            sample_out       => s_store_part,
+            sample_out_valid => open
+        );
+
+    -- The new store: the two parts added at 25 bits and saturated (as
+    -- delay_stage's write_add). s_store_valid '1' for one clock starts the
+    -- feedback multiply. Reset clears it: the filter's memory is state.
+    store_add : process (clk) is
+
+        variable v_sum : signed(24 downto 0); -- the sum, 1 bit wider: can't wrap
+
+    begin
+
+        if rising_edge(clk) then
+            s_store_valid <= '0';                                           -- default: no new store
+
+            if (reset = '1') then
+                s_store <= (others => '0');
+            elsif (s_damp_valid = '1') then                                 -- both parts are ready
+                v_sum := resize(s_out_part, 25) + resize(s_store_part, 25);
+
+                if (v_sum > to_signed(2 ** 23 - 1, 24)) then                -- above the biggest Q1.23 value
+                    s_store <= to_signed(2 ** 23 - 1, 24);
+                elsif (v_sum < to_signed(-2 ** 23, 24)) then                -- below the most negative
+                    s_store <= to_signed(-2 ** 23, 24);
+                else
+                    s_store <= resize(v_sum, 24);                           -- fits: back to 24 bits
+                end if;
+
+                s_store_valid <= '1';
+            end if;
+        end if;
+
+    end process store_add;
+
+    -- ---- 4. Feedback: store x feedback -----------------------------------
+
+    -- store x feedback (room size), 1 clock. Started by s_store_valid, so
+    -- it takes the NEW store, the one store_add has just worked out (the
+    -- model does the same). Its valid is the go for the write add.
+    fb_gain : entity work.gain_stage
+        port map (
+            clk              => clk,
+            reset            => reset,
+            sample_in        => s_store,
+            sample_in_valid  => s_store_valid,
+            gain             => feedback,
+            sample_out       => s_fb_store,
+            sample_out_valid => s_fb_store_valid
+        );
+
+    -- ---- 5. Write add and pointer ----------------------------------------
+
+    -- What goes back into the buffer: the held input + store x feedback,
+    -- saturated (this one really can overflow: a loud input on top of a
+    -- big echo). s_wr_en '1' for one clock.
+    write_add : process (clk) is
+
+        variable v_sum : signed(24 downto 0); -- the sum, 1 bit wider: can't wrap
+
+    begin
+
+        if rising_edge(clk) then
+            s_wr_en <= '0';                                          -- default: no write
+
+            if (s_fb_store_valid = '1') then                         -- store x feedback is ready
+                v_sum := resize(s_fb_store, 25) + resize(s_dry, 25);
+
+                if (v_sum > to_signed(2 ** 23 - 1, 24)) then         -- above the biggest Q1.23 value
+                    s_wr_data <= to_signed(2 ** 23 - 1, 24);
+                elsif (v_sum < to_signed(-2 ** 23, 24)) then         -- below the most negative
+                    s_wr_data <= to_signed(-2 ** 23, 24);
+                else
+                    s_wr_data <= resize(v_sum, 24);                  -- fits: back to 24 bits
+                end if;
+
+                s_wr_en <= '1';
+            end if;
+        end if;
+
+    end process write_add;
+
+    -- The write pointer moves on with the write, on the same edge, so the
+    -- RAM process (same edge) still writes at the old address. It wraps at
+    -- 2**g_addr_bits by itself; reset puts it back to 0.
+    pointer : process (clk) is
+    begin
+
+        if rising_edge(clk) then
+            if (reset = '1') then
+                s_wr_ptr <= (others => '0');
+            elsif (s_wr_en = '1') then
+                s_wr_ptr <= s_wr_ptr + 1;      -- wraps at 2048 by itself
+            end if;
+        end if;
+
+    end process pointer;
 
 end architecture rtl;
