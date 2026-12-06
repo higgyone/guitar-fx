@@ -168,13 +168,24 @@ order (distortion, tremolo, tone, chorus, delay, output gain)? ?
 
 Q6.2 Sliders send on every move or only on release? (A slider can fire
 dozens of events a second; each write is 3 bytes + reply, ~0.5 ms of UART
-time, plus up to 100 ms on a retry.) ?
+time, plus up to 100 ms on a retry.) **Decided 2026-12-06: on every move
+(the `input` event)**, so a sweep is heard while dragging, like a pedal
+knob. ~30 writes/s is ~3 % of the UART; the lock queues them in order.
+Fallback if it misbehaves: the `change` event (sends on release only), a
+one-word swap. Watch for: read-back replies arriving while still
+dragging and pulling the slider back (see Q6.5).
 
 Q6.3 How often should the page poll `/api/status` before the WebSocket
 exists? ?
 
 Q6.4 PC control (control bit 7): when you touch a setting, should the app
 turn on PC control by itself, or show a clear "PC / switches" toggle? ?
+
+Q6.5 With `input`, each PUT reply carries the read-back value (Q4.3).
+If the page moves the slider to each reply, an older reply can arrive
+while the hand is still dragging and pull the knob backwards. Show the
+read-back in a label next to the slider instead, and only move the
+slider itself from `/api/status`? ?
 
 ## 7. Testing
 
