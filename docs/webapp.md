@@ -252,6 +252,20 @@ fake would pass every test. Two guards:
   the control register is saved, cleared and put back around each test.
   Run it on the Vivado PC after each new bitstream, like `top_tb`.
 
+**Test review 2026-12-06** (mutation testing: 16 of 24 small server bugs
+were missed), fixed by Claude: the PUT read-back (fake `ignore_next_write`),
+set-not-toggle, the version guard and start-up warning, every control bit
+against uart.md's own table (not the server's), status settings order and
+live / control bits, a NAK halfway through a PUT (fake `nak_next_write`),
+the page and static files, a real lock count (`CountingLock`), the strict
+xfail now `raises=AssertionError` and uses `inject_late_reply`. Board mode
+saves every writable register, fails a test that changed a setting other
+than control, writes them all back (printing them if that fails), and
+stops with one clear message for a wrong COM port. Now **36 passed + 1
+xfail** on the fake; **27 passed, 10 skipped** with `--board` (simulated).
+Spot-checked: toggle, no read-back, `version_ok` always true, lock
+removed, a stray write to 0x01 on the board: all caught.
+
 ## 8. Order of work (proposal)
 
 1. Answer the questions above; freeze the API table.

@@ -12,9 +12,12 @@ a test that passes on the fake but fails on the board means the fake and
 the FPGA have drifted apart.
 
 On the board, tests that need the fake's insides (its command counter,
-losing a reply on purpose) are skipped. The control register is saved
-before each test, cleared, and written back afterwards, so the pedal ends
-as it started.
+losing a reply on purpose) are skipped. Every writable register is saved
+before each test; control is cleared (the same start as a fresh fake);
+afterwards every setting except control is checked to be unchanged (a
+test that wrote one by mistake fails), and all of them are written back,
+so the pedal ends as it started. If the board is unplugged during the
+put-back, the saved values are printed so you can restore them by hand.
 
 Written by Claude (test plumbing).
 """
@@ -61,19 +64,59 @@ def board_port(request: pytest.FixtureRequest) -> Iterator[object | None]:
         yield None
         return
     import serial
+    from serial.tools import list_ports
 
-    port = serial.Serial(name, server.fx.BAUD, timeout=server.fx.REPLY_TIMEOUT_S)
+    try:
+        port = serial.Serial(name, server.fx.BAUD, timeout=server.fx.REPLY_TIMEOUT_S)
+    except serial.SerialException as err:
+        found = [p.device for p in list_ports.comports()]
+        # Stop the whole run with one clear message, not one error per test.
+        pytest.exit(f"can't open {name}: {err}. Ports on this PC: {', '.join(found) or 'none'}")
     yield port
     port.close()
+
+
+# The registers a test could change on the real board: everything but the
+# read-only ones. TODO: use the read_only flag once REGISTERS has it.
+WRITABLE = [name for name in server.fx.REGISTERS if name not in ("live", "version")]
+
+
+def read_writable(port: object) -> dict[str, int]:
+    """Read every writable register from the board.
+
+    Args:
+        port: the board's open port.
+
+    Returns:
+        {name: raw value}.
+    """
+    return {name: server.fx.read_reg(port, server.fx.REGISTERS[name][0]) for name in WRITABLE}
+
+
+def write_back(port: object, saved: dict[str, int]) -> None:
+    """Write saved values back to the board; if that fails, print them for a by-hand restore.
+
+    Args:
+        port: the board's open port.
+        saved: {name: raw value} from read_writable.
+    """
+    try:
+        for name, value in saved.items():
+            server.fx.write_reg(port, server.fx.REGISTERS[name][0], value)
+    except (RuntimeError, OSError) as err:
+        print(f"\nCOULDN'T PUT THE PEDAL BACK ({err}). Restore by hand with fx.py:")
+        for name, value in saved.items():
+            print(f"    fx.py write {name} 0x{value:04X}")
+        raise
 
 
 @pytest.fixture(autouse=True)
 def port_under_test(board_port: object | None) -> Iterator[object]:
     """Give each test the port to use: a fresh fake FPGA, or the real board.
 
-    Real board: save the control register, clear it (switches in charge,
-    nothing on: the same start as a fresh fake), and write it back after
-    the test.
+    Real board: save every writable register, clear control (switches in
+    charge, nothing on: the same start as a fresh fake). After the test,
+    check no setting other than control changed, then write them all back.
 
     Args:
         board_port: the board's open port, or None for the fake.
@@ -87,11 +130,16 @@ def port_under_test(board_port: object | None) -> Iterator[object]:
         yield port
     else:
         server.port = board_port
-        control_reg, _fmt = server.fx.REGISTERS["control"]
-        saved = server.fx.read_reg(board_port, control_reg)
-        server.fx.write_reg(board_port, control_reg, 0)
+        saved = read_writable(board_port)
+        server.fx.write_reg(board_port, server.fx.REGISTERS["control"][0], 0)
         yield board_port
-        server.fx.write_reg(board_port, control_reg, saved)
+        server.port = board_port  # some tests swap the port; check the real board
+        try:
+            after = read_writable(board_port)
+            changed = [n for n in WRITABLE if n != "control" and after[n] != saved[n]]
+        finally:
+            write_back(board_port, saved)
+        assert not changed, f"the test changed these settings on the board: {changed}"
     server.port = None
     assert not server.port_lock.locked(), "a test left the port lock held"
 
