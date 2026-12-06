@@ -7,6 +7,11 @@ A page in the browser to set the effects over the UART, instead of typing
 Questions are marked **Q** with a `?` for the answer, as in
 [spec.md](spec.md). Answer them before any code is written.
 
+**Status 2026-12-06 (phone session):** all questions decided except
+**Q3.2** (open the COM port once, keep it open) and **Q7.1** (first
+tests), left for the laptop with the code open; and Q5.1, only needed
+before the home-network step.
+
 ## 1. Goals
 
 - Change every setting that `fx.py` can (registers 0x00 .. 0x0D) from
@@ -49,7 +54,10 @@ browser (HTML + JS)  --HTTP/JSON-->  FastAPI server  --fx.py-->  COM port  -->  
 
 Q3.1 Where do the files go? Suggestion: `webapp/` at the repo root
 (`server.py`, `static/index.html`, `static/app.js`), its packages added to
-`model/requirements.txt`. Or keep it under `model/`? ?
+`model/requirements.txt`. Or keep it under `model/`? **Decided
+2026-12-06: `webapp/`** (`server.py`, `static/index.html`,
+`static/app.js`), apart from the DSP models; FastAPI and its server go in
+`model/requirements.txt`, so there is still one install step.
 
 Q3.2 `fx.py` holds the port inside `main()` today. What does the server
 need from it to open the port once at start-up and keep it open? (Hint:

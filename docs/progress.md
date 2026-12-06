@@ -53,7 +53,15 @@ every session (either PC); update it at the end.**
   `create_project.tcl` (a board choice in the script, so one repo builds
   both). Check which variant it is (50T or 100T).
 - **Web app for the settings (added 2026-12-04; spec started 2026-12-06
-  in [webapp.md](webapp.md), branch `webapp-spec`).** A page in the browser
+  in [webapp.md](webapp.md), branch `webapp-spec`).**
+  **2026-12-06 (phone, spec only):** decided REST `GET`/`PUT
+  /api/registers/{name}`, verbose errors 400 / 404 / 405 / 422 / 503,
+  read-back rounded on the server, one lock round the COM port, the
+  server owns the `control` read-modify-write, sliders send on `input`
+  with the read-back in a label, 1 s status poll, PC / Switches toggle,
+  `webapp/` folder; presets later. `REGISTERS` becomes a `Register`
+  dataclass with `read_only`. **Next (laptop):** Q3.2 and Q7.1, then
+  section 8 of webapp.md, step 2 (the fx.py changes). A page in the browser
   (sliders, switches, the live status) instead of typing `fx.py`
   commands. Backend: **FastAPI** (Python) importing `model/fx.py` as a
   library: `REGISTERS`, the conversions (`to_raw` / `from_raw`),
