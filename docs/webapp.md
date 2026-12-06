@@ -71,7 +71,31 @@ what a register write is. The standard REST pattern; reads well later.
 
 Q4.2 Errors: which HTTP status for "value out of range" (fx.py raises),
 "unknown register" (NAK), and "board didn't answer" (3 tries, no reply)?
-Look up 400, 404, 422, 503 and 504. ?
+**Decided 2026-12-06:**
+
+| Status | When | Who sends it |
+|--------|------|--------------|
+| 200 OK | it worked | our code |
+| 400 Bad Request | value refused by fx.py's conversion (out of range, not a number) | our code |
+| 404 Not Found | register name not in `REGISTERS` (checked before the board) | our code |
+| 422 Unprocessable Content | body has the wrong shape (`{"valu": 400}`) | FastAPI, by itself |
+| 503 Service Unavailable | board didn't answer after fx.py's 3 tries, or COM port not open | our code |
+
+4xx = the caller asked for something wrong; 5xx = the server's side failed
+(retry later may work). **Error replies are verbose** (user's wish): the
+body says what was asked, what went wrong, and what to do, e.g.
+
+```json
+{"detail": {
+    "register": "delay_feedback",
+    "value": "1.0",
+    "error": "feedback must be below 1.0 (it would never die away)",
+    "hint": "try 0.0 .. 0.99"}}
+```
+
+`error` is fx.py's own message (not reworded), so the command line and the
+page say the same thing. FastAPI's `HTTPException(status_code, detail=...)`
+gives the `{"detail": ...}` wrapper.
 
 Q4.3 After a write, read the register back and return it? (The board
 rounds: 8 Hz reads back as 7.9994 Hz, so the slider should show the real
