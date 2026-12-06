@@ -110,6 +110,12 @@ begin
     -- On sample_in_valid: hand out the sample from g_length ago, and hold
     -- the input in s_dry for the write add (4 clocks later).
     -- sample_out_valid is '1' for one clock (latency 1).
+    -- No reset branch: these registers hold no state, they only pass the
+    -- sample on. A valid that arrives during reset hands out a buffer
+    -- sample, but starts nothing: the gain_stages are held in reset, so
+    -- the update chain never runs (the next block is in reset too). Only
+    -- state gets a reset: the store, the pointer, and anything that can
+    -- start a write (comb_filter_tb test 9).
     output : process (clk) is
     begin
 
@@ -219,7 +225,10 @@ begin
         if rising_edge(clk) then
             s_wr_en <= '0';                                          -- default: no write
 
-            if (s_fb_store_valid = '1') then                         -- store x feedback is ready
+            if (reset = '1') then
+                -- stops elsif running, so s_wr_en stays '0' and the pointer doesn't move
+                null;
+            elsif (s_fb_store_valid = '1') then                      -- store x feedback is ready
                 v_sum := resize(s_fb_store, 25) + resize(s_dry, 25);
 
                 if (v_sum > to_signed(2 ** 23 - 1, 24)) then         -- above the biggest Q1.23 value

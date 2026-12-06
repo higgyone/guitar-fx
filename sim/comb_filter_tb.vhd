@@ -28,6 +28,10 @@
 --   7. Reset between samples: store and pointer back to 0, the buffer
 --      kept (block RAM isn't cleared); both models do the same.
 --   8. One output per input, 1 clock after it (latency 1).
+--   9. Reset in the middle of a sample, at every edge of the update and
+--      held 1..3 clocks: pointer and store are 0 afterwards, the write
+--      happens only if reset came after write_add had fired, and the
+--      sample's own output still comes out.
 --
 -- Samples must be at least 6 clocks apart (the update takes 5); checked:
 -- 5 apart fails (the next out is read before the write lands).
@@ -438,6 +442,109 @@ begin
 
         end procedure flush_small;
 
+        -- 9. Reset in the middle of a sample. The sample is sent (valid at
+        -- edge 0) and reset is '1' at edges first .. first + held - 1. The
+        -- update runs: edge 0 the damping products (gain_stages), edge 1
+        -- the store, edge 2 store x feedback, edge 3 write_add (s_wr_en),
+        -- edge 4 the RAM write and the pointer. Whatever the timing, after
+        -- the reset the pointer and the store must be 0, as after a reset
+        -- between samples. The write lands at the old pointer only if
+        -- reset misses edges 0..3 (write_add fired before the reset came);
+        -- a write that reset interrupts is dropped. The sample's own output
+        -- (read before the update) still comes out, unchanged, 1 clock
+        -- later.
+
+        procedure send_with_reset (
+            value : integer;
+            first : natural;
+            held  : positive
+        ) is
+
+            variable o_s   : signed(23 downto 0);
+            variable o_r   : signed(23 downto 0);
+            variable st    : signed(23 downto 0);
+            variable w_s   : signed(23 downto 0);
+            variable w_r   : signed(23 downto 0);
+            variable got_s : boolean := false;
+            variable got_r : boolean := false;
+
+        begin
+
+            -- The model of the interrupted sample: model_step's sums.
+            o_s := buf_s((ptr_s - c_len_s) mod 2 ** c_bits_s);
+            st  := model_add(model_gain(o_s, to_signed(c_one, 18) - damp), model_gain(store_s, damp));
+            w_s := model_add(to_signed(value, 24), model_gain(st, feedback));
+            o_r := buf_r((ptr_r - c_len_r) mod 2 ** c_bits_r);
+            st  := model_add(model_gain(o_r, to_signed(c_one, 18) - damp), model_gain(store_r, damp));
+            w_r := model_add(to_signed(value, 24), model_gain(st, feedback));
+
+            if (first >= 4) then          -- reset missed edges 0..3: the write happens
+                buf_s(ptr_s) := w_s;
+                buf_r(ptr_r) := w_r;
+            end if;
+
+            ptr_s   := 0;
+            ptr_r   := 0;
+            store_s := (others => '0');
+            store_r := (others => '0');
+
+            -- Clock by clock: the signals set here are seen at edge i.
+            for i in 0 to first + held + 6 loop
+
+                if (i = 0) then
+                    sample_in       <= to_signed(value, 24);
+                    sample_in_valid <= '1';
+                else
+                    sample_in       <= (others => '0');
+                    sample_in_valid <= '0';
+                end if;
+
+                if (i >= first and i < first + held) then
+                    reset <= '1';
+                else
+                    reset <= '0';
+                end if;
+
+                wait until rising_edge(clk);
+
+                if (i >= 1) then
+                    if (valid_s = '1') then
+                        assert i = 1 and not got_s
+                            report "9 reset at edge " & integer'image(first) & " for " & integer'image(held)
+                                   & ": small comb output at clock " & integer'image(i) & " (expected one, at clock 1)"
+                            severity failure;
+                        assert out_s = o_s
+                            report "9 reset at edge " & integer'image(first) & " for " & integer'image(held)
+                                   & ": small comb output " & integer'image(to_integer(out_s))
+                                   & ", model " & integer'image(to_integer(o_s))
+                            severity failure;
+                        got_s := true;
+                    end if;
+
+                    if (valid_r = '1') then
+                        assert i = 1 and not got_r
+                            report "9 reset at edge " & integer'image(first) & " for " & integer'image(held)
+                                   & ": real comb output at clock " & integer'image(i) & " (expected one, at clock 1)"
+                            severity failure;
+                        assert out_r = o_r
+                            report "9 reset at edge " & integer'image(first) & " for " & integer'image(held)
+                                   & ": real comb output " & integer'image(to_integer(out_r))
+                                   & ", model " & integer'image(to_integer(o_r))
+                            severity failure;
+                        got_r := true;
+                    end if;
+                end if;
+
+            end loop;
+
+            assert got_s and got_r
+                report "9 reset at edge " & integer'image(first) & " for " & integer'image(held)
+                       & ": the interrupted sample's output is missing"
+                severity failure;
+            n_checks := n_checks + 2;
+
+        end procedure send_with_reset;
+
         variable v : integer;
 
     begin
@@ -628,6 +735,42 @@ begin
 
         gap := c_min_gap;
         report "6, 7 random: 3000 samples, 12 settings, two resets"
+            severity note;
+
+        -- 9. Reset in the middle of a sample: at every edge of the update
+        -- (0..5), held 1..3 clocks. Before each: random samples, so the
+        -- pointer and the store aren't 0. After each: 40 random samples,
+        -- checked against the model (a pointer or store left wrong after
+        -- the reset shows up here).
+        set(27525, 6554);
+
+        for first in 0 to 5 loop
+
+            for held in 1 to 3 loop
+
+                for i in 1 to 7 loop
+
+                    uniform(seed1, seed2, rnd);
+                    send(integer(rnd * 16777215.0) - 2 ** 23, "9 before the reset");
+
+                end loop;
+
+                uniform(seed1, seed2, rnd);
+                send_with_reset(integer(rnd * 16777215.0) - 2 ** 23, first, held);
+
+                for i in 1 to 40 loop
+
+                    uniform(seed1, seed2, rnd);
+                    send(integer(rnd * 16777215.0) - 2 ** 23,
+                         "9 after reset at edge " & integer'image(first) & " for " & integer'image(held));
+
+                end loop;
+
+            end loop;
+
+        end loop;
+
+        report "9 reset mid-sample: every edge 0..5, held 1..3 clocks; pointer and store 0 after"
             severity note;
 
         report integer'image(n_checks) & " checks; ALL TESTS PASSED"
