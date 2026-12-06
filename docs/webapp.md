@@ -78,6 +78,7 @@ Q4.2 Errors: which HTTP status for "value out of range" (fx.py raises),
 | 200 OK | it worked | our code |
 | 400 Bad Request | value refused by fx.py's conversion (out of range, not a number) | our code |
 | 404 Not Found | register name not in `REGISTERS` (checked before the board) | our code |
+| 405 Method Not Allowed | PUT on a read-only register (`live`, `version`): it exists, but can't be written (checked before the board) | our code |
 | 422 Unprocessable Content | body has the wrong shape (`{"valu": 400}`) | FastAPI, by itself |
 | 503 Service Unavailable | board didn't answer after fx.py's 3 tries, or COM port not open | our code |
 
@@ -96,6 +97,15 @@ body says what was asked, what went wrong, and what to do, e.g.
 `error` is fx.py's own message (not reworded), so the command line and the
 page say the same thing. FastAPI's `HTTPException(status_code, detail=...)`
 gives the `{"detail": ...}` wrapper.
+
+Mapping from fx.py: conversions `raise ValueError` → 400; `send_command`
+`raise RuntimeError` (no reply) → 503. **Catch:** a NAK is also a
+`RuntimeError`, so a PUT to `version` would come back as 503 "board
+unavailable", which is wrong. Fix: the server checks read-only itself,
+before the board, and answers 405. `REGISTERS` only says read-only in a
+comment today, so it needs a read-only flag (a small fx.py change, step 2
+of section 8). A NAK that still reaches the board then really is a bug
+(fx.py and ctrl_regs disagree).
 
 Q4.3 After a write, read the register back and return it? (The board
 rounds: 8 Hz reads back as 7.9994 Hz, so the slider should show the real
