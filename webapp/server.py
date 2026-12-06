@@ -36,7 +36,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 
 # fx.py and fake_fpga.py live in model/, which isn't a Python package: put
 # that folder on the import path so "import fx" finds them, the same way
@@ -155,6 +155,8 @@ def board() -> Iterator[fx.Port]:
                 "hint": "start the server with --port or --fake",
             },
         )
+    # Keep "with board()" blocks small (just fx.py calls): any RuntimeError in
+    # the block lands in the except below and is reported as a board problem.
     try:
         with port_lock:  # nobody else uses the port until this block ends
             yield port
@@ -267,11 +269,13 @@ def get_status() -> dict:
 class SwitchBody(BaseModel):
     """The body of PUT /api/control/{bit}: {"on": true} or {"on": false}.
 
-    FastAPI checks the body against this: anything else ({"on": "maybe"},
-    {"onn": true}) gets a 422 by itself, before our code runs.
+    FastAPI checks the body against this: anything else ({"on": "yes"},
+    {"on": 1}, {"onn": true}) gets a 422 by itself, before our code runs.
+    StrictBool, not bool: a plain bool would quietly accept "yes" and 1 as
+    true; strict means only a real JSON true / false.
     """
 
-    on: bool
+    on: StrictBool
 
 
 @app.put("/api/control/{bit}")

@@ -39,6 +39,11 @@ const SWITCH_BITS = ["pc_control", "soft_clip", ...EFFECTS.map((e) => e.controlB
 
 const REFRESH_MS = 1000; // wait this long after one status reply before asking again
 
+// Known and accepted for now (code review 2026-12-06): fetch has no timeout,
+// so a server that hangs leaves a switch greyed out until it answers (unlikely
+// on localhost); after an error the switches keep their last positions, greyed
+// out, while the values show "?".
+
 // Element ids are prefixed so names can't clash: "live-tremolo_on" for a
 // live bit, "setting-delay_time" for a setting, "switch-tremolo" for a
 // switch, "page-..." for the header.
@@ -91,6 +96,9 @@ function buildCards() {
 
         if (effect.controlBit === "distortion") {
             article.appendChild(makeSwitch("soft_clip", "Soft clip (off = hard clip)"));
+            // What really clips: under Switches control the board's switch
+            // decides, whatever the (greyed-out) soft clip switch shows.
+            article.appendChild(makeElement("p", "clipping: ?", "live-soft_clip"));
         }
 
         for (const name of effect.settings) {
@@ -130,6 +138,8 @@ function showStatus(status) {
             document.getElementById(`setting-${name}`).textContent = status.settings[name].text;
         }
     }
+    const clipping = status.live.soft_clip ? "soft" : "hard";
+    document.getElementById("live-soft_clip").textContent = `clipping: ${clipping}`;
 }
 
 // After an error, put "?" back in every value, so old numbers don't look
@@ -148,69 +158,76 @@ function clearValues() {
             document.getElementById(`setting-${name}`).textContent = "?";
         }
     }
+    document.getElementById("live-soft_clip").textContent = "clipping: ?";
+}
+
+// Ask the server something and get back either its JSON reply or a clear
+// error message. Used by every request, so they all report errors the same
+// three ways (docs/webapp.md Q4.2):
+//   1. the server can't be reached at all;
+//   2. the reply isn't JSON (e.g. a bare "Internal Server Error");
+//   3. the server's own verbose error (status 4xx / 5xx, with "detail").
+// Returns { ok: true, body } or { ok: false, error: "text to show" }.
+async function askServer(url, options) {
+    let reply;
+    try {
+        reply = await fetch(url, options);
+    } catch (err) {
+        return { ok: false, error: "no answer from the server (is server.py running?)" };
+    }
+
+    let body;
+    try {
+        body = await reply.json();
+    } catch (err) {
+        return { ok: false, error: `error ${reply.status}: the server's reply wasn't JSON (see the server's window)` };
+    }
+
+    if (!reply.ok) {
+        return { ok: false, error: `error ${reply.status}: ${JSON.stringify(body.detail)}` };
+    }
+    return { ok: true, body: body };
 }
 
 // Send one switch to the server: PUT /api/control/{bit} with {"on": true / false}.
 // The switch is greyed out ("busy") until the reply; then every switch is set
 // from the control value the board really holds (read back by the server).
+// The result goes on its own line ("page-action"), which the once-a-second
+// refresh doesn't touch, so an error stays up until the next click.
 async function setControlBit(bit, input) {
-    const message = document.getElementById("page-message");
+    const action = document.getElementById("page-action");
+    const wanted = input.checked ? "on" : "off";
     input.dataset.busy = "yes";
     input.disabled = true;
-    try {
-        const reply = await fetch(`/api/control/${bit}`, {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ on: input.checked }),
-        });
-        const body = await reply.json();
-        input.dataset.busy = "no";
-        if (reply.ok) {
-            showSwitches(body.control);
-            message.textContent = `${bit} ${input.checked ? "on" : "off"}`;
-        } else {
-            message.textContent = `error ${reply.status}: ${JSON.stringify(body.detail)}`;
-        }
-    } catch (err) {
-        input.dataset.busy = "no";
-        message.textContent = `couldn't set ${bit}: ${err}`;
+
+    const result = await askServer(`/api/control/${bit}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ on: input.checked }),
+    });
+
+    input.dataset.busy = "no";
+    if (result.ok) {
+        showSwitches(result.body.control);
+        action.textContent = `Last change: ${bit} ${wanted}`;
+    } else {
+        action.textContent = `Last change FAILED: ${bit} ${wanted}: ${result.error}`;
     }
-    // The next status refresh puts the switch right if the write failed.
+    // If it failed, the next status refresh puts the switch back to the board's value.
 }
 
 // Ask the server for the status once; show it, or say exactly what went wrong.
+// This line ("page-message") is about the connection only.
 async function refreshOnce() {
     const message = document.getElementById("page-message");
-
-    // 1. Reach the server at all.
-    let reply;
-    try {
-        reply = await fetch("/api/status");
-    } catch (err) {
+    const result = await askServer("/api/status");
+    if (result.ok) {
+        showStatus(result.body);
+        message.textContent = "connected";
+    } else {
         clearValues();
-        message.textContent = "no answer from the server (is server.py running?)";
-        return;
+        message.textContent = result.error;
     }
-
-    // 2. Read the reply as JSON. A bare "Internal Server Error" isn't JSON.
-    let body;
-    try {
-        body = await reply.json();
-    } catch (err) {
-        clearValues();
-        message.textContent = `error ${reply.status}: the server's reply wasn't JSON (see the server's window)`;
-        return;
-    }
-
-    // 3. The server's own verbose error (docs/webapp.md Q4.2): show all of it.
-    if (!reply.ok) {
-        clearValues();
-        message.textContent = `error ${reply.status}: ${JSON.stringify(body.detail)}`;
-        return;
-    }
-
-    showStatus(body);
-    message.textContent = "connected";
 }
 
 // Refresh, then wait, then refresh again. A new request only starts after the

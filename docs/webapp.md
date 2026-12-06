@@ -269,6 +269,14 @@ browser. Which three tests would you write first? ?
    now the one place that opens the lock and turns failures into 503s.
    Tested with the fake FPGA (TestClient, and the page in jsdom).
    `CONTROL_BITS` is a third table to move into fx.py.
+   **Second review 2026-12-06** (no high findings), fixed by Claude: switch
+   results on their own line (`page-action`) so the refresh doesn't wipe an
+   error; a "clipping: soft / hard" line from the live register (under
+   Switches control the board's switch decides); one `askServer` helper so
+   every request reports errors the same three ways; `StrictBool` (only a
+   real JSON true / false, else 422); a hint next to the PC toggle. Accepted
+   for now: no fetch timeout; switches keep their last positions after an
+   error.
 4. `PUT /api/registers/{name}` + errors + tests.
 5. The page: one effect card first (tremolo), then the rest.
 6. On the board.

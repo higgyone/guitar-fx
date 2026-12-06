@@ -26,6 +26,13 @@
             </p>
             <!-- The PC / Switches toggle (Q6.4); app.js puts the switch in. -->
             <div id="page-pc-switch"></div>
+            <small>
+                PC control on: the effects follow the switches below (after a reset
+                that is all off, so the pedal goes clean). Off: the board's switches
+                decide, and delay / chorus can't run (they have no board switch).
+            </small>
+            <!-- The result of the last switch click; the refresh doesn't overwrite it. -->
+            <p id="page-action"></p>
         </header>
 
         <!-- One card per effect, in signal order (Q6.1). app.js fills them. -->
