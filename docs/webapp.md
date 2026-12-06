@@ -191,7 +191,10 @@ Q6.5 With `input`, each PUT reply carries the read-back value (Q4.3).
 If the page moves the slider to each reply, an older reply can arrive
 while the hand is still dragging and pull the knob backwards. Show the
 read-back in a label next to the slider instead, and only move the
-slider itself from `/api/status`? ?
+slider itself from `/api/status`? **Decided 2026-12-06: yes.** A PUT
+reply only updates the label beside its slider ("8.00 Hz"); the sliders
+themselves move only from the status refresh (e.g. a change made from the
+command line).
 
 ## 7. Testing
 
