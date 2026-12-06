@@ -5,8 +5,8 @@
   so the page works with no internet. Pico styles plain HTML elements
   (cards are <article>, switches are <input type="checkbox" role="switch">),
   so the HTML needs almost no classes.
-  First version: shows the status only (read-only). Sliders and switches
-  that write come with PUT /api/registers/{name}.
+  Switches write with PUT /api/control/{bit}; sliders come with
+  PUT /api/registers/{name}.
 -->
 <html lang="en" data-theme="dark">
 <head>
@@ -24,6 +24,8 @@
                 Control: <strong id="page-control">?</strong> ·
                 <span id="page-message">connecting…</span>
             </p>
+            <!-- The PC / Switches toggle (Q6.4); app.js puts the switch in. -->
+            <div id="page-pc-switch"></div>
         </header>
 
         <!-- One card per effect, in signal order (Q6.1). app.js fills them. -->

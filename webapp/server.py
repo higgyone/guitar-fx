@@ -15,6 +15,7 @@ Endpoints so far (docs/webapp.md section 4):
     GET /api/registers          the register list (name, number, format)
     GET /api/registers/{name}   one register, read from the board
     GET /api/status             what the pedal is doing: version, live bits, every setting
+    PUT /api/control/{bit}      turn one effect (or PC control) on / off: {"on": true}
 
 Still to do (docs/webapp.md section 8):
     - PUT /api/registers/{name} (needs the Register dataclass with read_only in fx.py)
@@ -27,12 +28,15 @@ Plumbing, not DSP: written by Claude (CLAUDE.md allows non-DSP tooling).
 import argparse
 import sys
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 # fx.py and fake_fpga.py live in model/, which isn't a Python package: put
 # that folder on the import path so "import fx" finds them, the same way
@@ -45,7 +49,8 @@ import fx  # noqa: E402 (must come after the sys.path line above)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 # TODO (user, fx.py): LIVE_BITS and SETTINGS repeat fx.show_status's bit
-# decoding and its list of names. Move them into fx.py and use them in both
+# decoding and its list of names (and CONTROL_BITS is only a comment in
+# fx.py's REGISTERS). Move them into fx.py and use them in both
 # places, so they can't drift apart (code review 2026-12-06, item 6).
 
 # The live register (0x10), bit by bit (docs/uart.md, ctrl_regs v4).
@@ -82,6 +87,19 @@ SETTINGS = [
     "delay_mix",
 ]
 
+# The control register (0x00), bit by bit (docs/uart.md, ctrl_regs v4):
+# what the PC asks for. An effect bit only counts while pc_control is on;
+# delay and mod_delay have no board switch, so they only run under PC control.
+CONTROL_BITS = {
+    "distortion": 0,
+    "soft_clip": 1,  # 1 = soft clip, 0 = hard clip
+    "tremolo": 2,
+    "tone": 3,
+    "delay": 4,
+    "mod_delay": 5,
+    "pc_control": 7,  # 1 = the PC decides, 0 = the board's switches decide
+}
+
 app = FastAPI(title="guitar-fx")
 
 # Set once at start-up by main(): the open serial port, or the fake FPGA.
@@ -113,17 +131,17 @@ def check_name(name: str) -> None:
         )
 
 
-def read_registers(names: list[str]) -> dict[str, int]:
-    """Read several registers from the board in one go, holding the lock throughout.
+@contextmanager
+def board() -> Iterator[fx.Port]:
+    """Use the board's port: hold the lock, and turn failures into verbose 503s.
 
-    Holding the lock once for all of them means nothing else (a write from
-    another tab) can land in the middle: the values are one snapshot.
+    Use it as "with board() as p:", then call fx.read_reg / fx.write_reg on
+    p inside the block. Everything inside the block happens with nothing
+    else in between (no other request can use the port), and the lock is
+    released at the end of the block, error or not.
 
-    Args:
-        names: keys of fx.REGISTERS, already checked with check_name.
-
-    Returns:
-        {name: raw 16-bit value}, in the order asked for.
+    Yields:
+        The open port (a pyserial Serial, or the fake FPGA).
 
     Raises:
         HTTPException: 503 if no port is open, the board doesn't answer, or
@@ -137,18 +155,14 @@ def read_registers(names: list[str]) -> dict[str, int]:
                 "hint": "start the server with --port or --fake",
             },
         )
-    values = {}
     try:
         with port_lock:  # nobody else uses the port until this block ends
-            for name in names:
-                reg, _fmt = fx.REGISTERS[name]
-                values[name] = fx.read_reg(port, reg)
+            yield port
     except RuntimeError as err:  # send_command gave up: NAK, or no reply after its retries
         raise HTTPException(
             status_code=503,
             detail={
-                "register": name,
-                "error": str(err),  # fx.py's own message, not reworded
+                "error": str(err),  # fx.py's own message (it names the register), not reworded
                 "hint": "is the Arty plugged in, and programmed with the guitar-fx bitstream?",
             },
         ) from err
@@ -156,14 +170,43 @@ def read_registers(names: list[str]) -> dict[str, int]:
         raise HTTPException(
             status_code=503,
             detail={
-                "register": name,
                 "error": f"the COM port stopped working: {err}",
                 "hint": "USB cable unplugged? Plug it back in and restart the server",
             },
         ) from err
-    # Raising HTTPException outside the with block: the lock is already
-    # released by then (a with block always releases it, error or not).
+
+
+def read_registers(names: list[str]) -> dict[str, int]:
+    """Read several registers in one go, as one snapshot.
+
+    One "with board()" for all of them, so nothing else (a write from
+    another tab) can land in the middle.
+
+    Args:
+        names: keys of fx.REGISTERS, already checked with check_name.
+
+    Returns:
+        {name: raw 16-bit value}, in the order asked for.
+    """
+    values = {}
+    with board() as p:
+        for name in names:
+            reg, _fmt = fx.REGISTERS[name]
+            values[name] = fx.read_reg(p, reg)
     return values
+
+
+def decode_bits(value: int, bits: dict[str, int]) -> dict[str, bool]:
+    """Split a register into named on / off bits.
+
+    Args:
+        value: the raw 16-bit register value.
+        bits: {name: bit number}, e.g. CONTROL_BITS.
+
+    Returns:
+        {name: True if that bit is 1}.
+    """
+    return {name: bool(value & (1 << bit)) for name, bit in bits.items()}
 
 
 # The endpoints below are plain "def", not "async def", on purpose: FastAPI
@@ -203,19 +246,68 @@ def get_status() -> dict:
     """Read what the pedal is doing: version, live bits and every setting, as one snapshot.
 
     Returns:
-        {"version": n, "live": {bit name: true / false}, "settings": {name: {raw, text}}}.
+        {"version": n,
+         "live": {bit name: true / false}      what is really running,
+         "control": {bit name: true / false}   what the PC asks for,
+         "settings": {name: {raw, text}}}.
     """
-    values = read_registers(["version", "live", *SETTINGS])
-    live = values["live"]
+    values = read_registers(["version", "live", "control", *SETTINGS])
     settings = {}
     for name in SETTINGS:
         _reg, fmt = fx.REGISTERS[name]
         settings[name] = {"raw": values[name], "text": fx.from_raw(fmt, values[name])}
     return {
         "version": values["version"],
-        "live": {bit_name: bool(live & (1 << bit)) for bit_name, bit in LIVE_BITS.items()},
+        "live": decode_bits(values["live"], LIVE_BITS),
+        "control": decode_bits(values["control"], CONTROL_BITS),
         "settings": settings,
     }
+
+
+class SwitchBody(BaseModel):
+    """The body of PUT /api/control/{bit}: {"on": true} or {"on": false}.
+
+    FastAPI checks the body against this: anything else ({"on": "maybe"},
+    {"onn": true}) gets a 422 by itself, before our code runs.
+    """
+
+    on: bool
+
+
+@app.put("/api/control/{bit}")
+def put_control_bit(bit: str, body: SwitchBody) -> dict:
+    """Turn one control bit on or off, e.g. the tremolo, or PC control itself.
+
+    The read-modify-write is done here, on the server (docs/webapp.md
+    Q4.4): read the control register, change just this one bit, write it
+    back, read it again. All inside one "with board()", so another tab
+    can't change control in between and have its change undone.
+
+    Args:
+        bit: a key of CONTROL_BITS, e.g. "tremolo" or "pc_control".
+        body: {"on": true / false}.
+
+    Returns:
+        The control register after the write, read back from the board:
+        {"control": {bit name: true / false}, "raw": n}.
+    """
+    if bit not in CONTROL_BITS:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "bit": bit,
+                "error": f"there is no control bit called {bit!r}",
+                "hint": f"the control bits are: {', '.join(CONTROL_BITS)}",
+            },
+        )
+    reg, _fmt = fx.REGISTERS["control"]
+    mask = 1 << CONTROL_BITS[bit]  # e.g. tremolo, bit 2: 0b100
+    with board() as p:
+        old = fx.read_reg(p, reg)
+        new = old | mask if body.on else old & ~mask  # set or clear just this bit
+        fx.write_reg(p, reg, new)
+        after = fx.read_reg(p, reg)  # read back (Q4.3): what the board really holds
+    return {"control": decode_bits(after, CONTROL_BITS), "raw": after}
 
 
 @app.get("/")

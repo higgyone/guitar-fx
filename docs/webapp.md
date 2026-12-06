@@ -258,6 +258,17 @@ browser. Which three tests would you write first? ?
      runs for hours. (Reproduced with the fake FPGA.)
    - Move `LIVE_BITS` and `SETTINGS` from `webapp/server.py` into fx.py and
      use them in `show_status` too (written twice today).
+   **Switches added 2026-12-06 (Claude):** `PUT /api/control/{bit}` with
+   `{"on": true}` (bits: distortion, soft_clip, tremolo, tone, delay,
+   mod_delay, pc_control), the read-modify-write in one locked block on
+   the server (Q4.4), read back after the write; 404 for an unknown bit,
+   422 from FastAPI for a bad body. `/api/status` now also returns
+   `control` (what the PC asks for) next to `live` (what really runs).
+   Page: a PC control switch at the top (Q6.4) and one switch per effect
+   card (+ soft clip), greyed out under Switches control. `board()` is
+   now the one place that opens the lock and turns failures into 503s.
+   Tested with the fake FPGA (TestClient, and the page in jsdom).
+   `CONTROL_BITS` is a third table to move into fx.py.
 4. `PUT /api/registers/{name}` + errors + tests.
 5. The page: one effect card first (tremolo), then the rest.
 6. On the board.
