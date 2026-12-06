@@ -277,6 +277,12 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
     mix, the input `>> 6`, and clamps on feedback and damp.
   - ctrl_regs registers, top, `fx.py`, the PR, and a board test on the
     Vivado PC.
+- **Question to answer (comb_filter review, 2026-12-06):** `output` and
+  `write_add` have no reset branch, while `store_add` and `pointer` do.
+  Is that a problem? Think about what `s_wr_en` (and the RAM write) could
+  do while reset is held, and whether `sample_out_valid` can pulse during
+  reset. Decide: add reset branches, or write down why they aren't needed.
+  The same choice comes up in `allpass_filter`.
 
 ## Effect #7: chorus / flanger — on the board (2026-12-04, branch `effect-chorus`)
 
@@ -364,7 +370,7 @@ skeleton and comments by Claude).
   version 4. The Hardware Manager had lost the flash device after
   `create_project.tcl` rebuilt the project (it belongs to the hardware
   session, not the project); the script adds it back on its own.
-- **Next:** PR.
+- ✅ Merged to main in PR #50 (2026-12-04).
 
 ## Effect #6: delay / echo — on the board (2026-11-29, branch `effect-delay`)
 
