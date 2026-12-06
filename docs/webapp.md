@@ -71,7 +71,10 @@ find the Arty by its USB IDs (the FTDI chip: `pyserial`'s
 with `--port` to override; if nothing is found, a 503 that lists the
 ports it did see. The same finder could replace `fx.py`'s `COM5`
 default. Paths relative to the repo; one install step from
-`requirements.txt`.
+`requirements.txt`. All the PCs are **Windows** (confirmed 2026-12-06).
+**First task on the PC:** with the Arty plugged in, run
+`.venv\Scripts\python -m serial.tools.list_ports -v` and find its VID /
+PID in the output.
 
 ## 4. API (first draft, to be agreed)
 

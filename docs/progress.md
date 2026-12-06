@@ -60,7 +60,10 @@ every session (either PC); update it at the end.**
   server owns the `control` read-modify-write, sliders send on `input`
   with the read-back in a label, 1 s status poll, PC / Switches toggle,
   `webapp/` folder; presets later. `REGISTERS` becomes a `Register`
-  dataclass with `read_only`. **Next (laptop):** Q3.2 and Q7.1, then
+  dataclass with `read_only`. Must be portable between laptops (all Windows): find
+  the Arty's COM port by USB IDs, `--port` override. **Next (laptop):**
+  run `python -m serial.tools.list_ports -v` with the Arty plugged in and
+  find its VID / PID (start of Q3.2); then Q3.2 and Q7.1, then
   section 8 of webapp.md, step 2 (the fx.py changes). A page in the browser
   (sliders, switches, the live status) instead of typing `fx.py`
   commands. Backend: **FastAPI** (Python) importing `model/fx.py` as a
