@@ -44,6 +44,10 @@ import fx  # noqa: E402 (must come after the sys.path line above)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
+# TODO (user, fx.py): LIVE_BITS and SETTINGS repeat fx.show_status's bit
+# decoding and its list of names. Move them into fx.py and use them in both
+# places, so they can't drift apart (code review 2026-12-06, item 6).
+
 # The live register (0x10), bit by bit (docs/uart.md, ctrl_regs v4).
 # name: bit number. "on" bits say what is really running, after the
 # switches / PC choice; "sw" bits are the board's switches.
@@ -89,18 +93,14 @@ port: fx.Port | None = None
 port_lock = threading.Lock()
 
 
-def read_register(name: str) -> int:
-    """Read one register from the board, by name.
+def check_name(name: str) -> None:
+    """Refuse a register name that fx.py doesn't know, before going near the board.
 
     Args:
-        name: a key of fx.REGISTERS, e.g. "delay_time".
-
-    Returns:
-        The register's raw 16-bit value.
+        name: the register name from the request, e.g. "delay_time".
 
     Raises:
-        HTTPException: 404 if there is no such register, 503 if the board
-            doesn't answer (or no port is open).
+        HTTPException: 404 if there is no such register.
     """
     if name not in fx.REGISTERS:
         raise HTTPException(
@@ -111,6 +111,24 @@ def read_register(name: str) -> int:
                 "hint": "GET /api/registers lists them all",
             },
         )
+
+
+def read_registers(names: list[str]) -> dict[str, int]:
+    """Read several registers from the board in one go, holding the lock throughout.
+
+    Holding the lock once for all of them means nothing else (a write from
+    another tab) can land in the middle: the values are one snapshot.
+
+    Args:
+        names: keys of fx.REGISTERS, already checked with check_name.
+
+    Returns:
+        {name: raw 16-bit value}, in the order asked for.
+
+    Raises:
+        HTTPException: 503 if no port is open, the board doesn't answer, or
+            the USB cable has gone.
+    """
     if port is None:
         raise HTTPException(
             status_code=503,
@@ -119,11 +137,13 @@ def read_register(name: str) -> int:
                 "hint": "start the server with --port or --fake",
             },
         )
-    reg, _fmt = fx.REGISTERS[name]
+    values = {}
     try:
         with port_lock:  # nobody else uses the port until this block ends
-            return fx.read_reg(port, reg)
-    except RuntimeError as err:  # send_command gave up: no reply after its retries
+            for name in names:
+                reg, _fmt = fx.REGISTERS[name]
+                values[name] = fx.read_reg(port, reg)
+    except RuntimeError as err:  # send_command gave up: NAK, or no reply after its retries
         raise HTTPException(
             status_code=503,
             detail={
@@ -132,6 +152,25 @@ def read_register(name: str) -> int:
                 "hint": "is the Arty plugged in, and programmed with the guitar-fx bitstream?",
             },
         ) from err
+    except OSError as err:  # pyserial's SerialException is an OSError: the port itself failed
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "register": name,
+                "error": f"the COM port stopped working: {err}",
+                "hint": "USB cable unplugged? Plug it back in and restart the server",
+            },
+        ) from err
+    # Raising HTTPException outside the with block: the lock is already
+    # released by then (a with block always releases it, error or not).
+    return values
+
+
+# The endpoints below are plain "def", not "async def", on purpose: FastAPI
+# runs plain def endpoints in a pool of threads, so one waiting on the
+# serial port (up to ~0.3 s on a retry) doesn't stop the others, and
+# threading.Lock is the right lock. With "async def" the serial waits would
+# freeze the whole server.
 
 
 @app.get("/api/registers")
@@ -153,27 +192,27 @@ def get_register(name: str) -> dict:
     Returns:
         The register's name, raw value and fx.py's text for it.
     """
-    raw = read_register(name)
+    check_name(name)
+    raw = read_registers([name])[name]
     _reg, fmt = fx.REGISTERS[name]
     return {"register": name, "raw": raw, "text": fx.from_raw(fmt, raw)}
 
 
 @app.get("/api/status")
 def get_status() -> dict:
-    """Read what the pedal is doing: version, live bits and every setting.
+    """Read what the pedal is doing: version, live bits and every setting, as one snapshot.
 
     Returns:
         {"version": n, "live": {bit name: true / false}, "settings": {name: {raw, text}}}.
     """
-    version = read_register("version")
-    live = read_register("live")
+    values = read_registers(["version", "live", *SETTINGS])
+    live = values["live"]
     settings = {}
     for name in SETTINGS:
-        raw = read_register(name)
         _reg, fmt = fx.REGISTERS[name]
-        settings[name] = {"raw": raw, "text": fx.from_raw(fmt, raw)}
+        settings[name] = {"raw": values[name], "text": fx.from_raw(fmt, values[name])}
     return {
-        "version": version,
+        "version": values["version"],
         "live": {bit_name: bool(live & (1 << bit)) for bit_name, bit in LIVE_BITS.items()},
         "settings": settings,
     }

@@ -240,6 +240,24 @@ browser. Which three tests would you write first? ?
    Pico CSS 2.1.1 (MIT) copied into `webapp/static/` so it works offline.
    Values are still fx.py's text; numbers + units come with Q4.3's format
    table.
+   **Code review 2026-12-06** (a review agent): fixed by Claude in the
+   server / page: a pulled cable (pyserial `SerialException`) now gives a
+   verbose 503, not a bare 500; `/api/status` holds the lock once for all
+   15 reads (one snapshot); the page tells "server down", "reply not JSON"
+   and "server error" apart and shows "?" after an error; the next refresh
+   starts only after the last one finished (`setTimeout`, not
+   `setInterval`); cards built with `textContent` (no `innerHTML`); element
+   ids prefixed (`page-`, `live-`, `setting-`); a comment on why the
+   endpoints are plain `def`. **For the user, in fx.py (with the
+   `Register` dataclass):**
+   - `send_command`: clear the receive buffer before each command
+     (`port.reset_input_buffer()`, and the same method on `FakeFpga`). A
+     reply that arrives after the 0.1 s timeout otherwise stays in the
+     buffer and every later read gets the answer before its own, until a
+     restart. Harmless in the one-shot command line, real in a server that
+     runs for hours. (Reproduced with the fake FPGA.)
+   - Move `LIVE_BITS` and `SETTINGS` from `webapp/server.py` into fx.py and
+     use them in `show_status` too (written twice today).
 4. `PUT /api/registers/{name}` + errors + tests.
 5. The page: one effect card first (tremolo), then the rest.
 6. On the board.

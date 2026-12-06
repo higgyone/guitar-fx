@@ -1,8 +1,8 @@
 // guitar-fx web app: the page's JavaScript (docs/webapp.md section 6).
 //
-// First version: asks the server for /api/status once a second (Q6.3) and
-// shows it, one card per effect in signal order (Q6.1). Read-only for now;
-// sliders and switches come with PUT /api/registers/{name}.
+// First version: asks the server for /api/status about once a second (Q6.3)
+// and shows it, one card per effect in signal order (Q6.1). Read-only for
+// now; sliders and switches come with PUT /api/registers/{name}.
 
 // The effects in signal order: the card title, the live bit that says it is
 // on (null = always in the chain), and its settings (names from fx.py).
@@ -19,57 +19,116 @@ const EFFECTS = [
     { title: "Output", liveBit: null, settings: ["out_gain"] },
 ];
 
+const REFRESH_MS = 1000; // wait this long after one status reply before asking again
+
+// Element ids are prefixed so names can't clash: "live-tremolo_on" for a
+// live bit, "setting-delay_time" for a setting, "page-..." for the header.
+
+// Make one element with some text in it. textContent (not innerHTML) puts
+// the text in as plain text, so nothing in it can be taken as HTML.
+function makeElement(tag, text, id) {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    if (id) {
+        element.id = id;
+    }
+    return element;
+}
+
 // Build the cards once: an <article> per effect, a line per setting.
-// Each value goes in a <span> with an id, so showStatus can fill it in.
+// The values start as "?"; showStatus fills them in.
 function buildCards() {
     const cards = document.getElementById("cards");
     for (const effect of EFFECTS) {
         const article = document.createElement("article");
-        let html = `<header><strong>${effect.title}</strong>`;
+
+        const header = document.createElement("header");
+        header.appendChild(makeElement("strong", effect.title));
         if (effect.liveBit !== null) {
-            html += ` · <span id="${effect.liveBit}">?</span>`;
+            header.appendChild(document.createTextNode(" · "));
+            header.appendChild(makeElement("span", "?", `live-${effect.liveBit}`));
         }
-        html += "</header>";
+        article.appendChild(header);
+
         for (const name of effect.settings) {
-            html += `<p>${name}: <strong id="${name}">?</strong></p>`;
+            const line = makeElement("p", `${name}: `);
+            line.appendChild(makeElement("strong", "?", `setting-${name}`));
+            article.appendChild(line);
         }
-        article.innerHTML = html;
         cards.appendChild(article);
     }
 }
 
 // Put one status reply on the page.
 function showStatus(status) {
-    document.getElementById("version").textContent = status.version;
-    document.getElementById("control").textContent = status.live.pc_control ? "PC" : "Switches";
+    document.getElementById("page-version").textContent = status.version;
+    document.getElementById("page-control").textContent = status.live.pc_control ? "PC" : "Switches";
     for (const effect of EFFECTS) {
         if (effect.liveBit !== null) {
-            document.getElementById(effect.liveBit).textContent = status.live[effect.liveBit] ? "on" : "off";
+            document.getElementById(`live-${effect.liveBit}`).textContent = status.live[effect.liveBit] ? "on" : "off";
         }
         for (const name of effect.settings) {
-            document.getElementById(name).textContent = status.settings[name].text;
+            document.getElementById(`setting-${name}`).textContent = status.settings[name].text;
         }
     }
 }
 
-// Ask the server for the status; show it, or show what went wrong.
-async function refresh() {
-    const message = document.getElementById("message");
-    try {
-        const reply = await fetch("/api/status");
-        const body = await reply.json();
-        if (reply.ok) {
-            showStatus(body);
-            message.textContent = "connected";
-        } else {
-            // The server's verbose error (docs/webapp.md Q4.2): show all of it.
-            message.textContent = `error ${reply.status}: ${JSON.stringify(body.detail)}`;
+// After an error, put "?" back in every value, so old numbers don't look current.
+function clearValues() {
+    document.getElementById("page-version").textContent = "?";
+    document.getElementById("page-control").textContent = "?";
+    for (const effect of EFFECTS) {
+        if (effect.liveBit !== null) {
+            document.getElementById(`live-${effect.liveBit}`).textContent = "?";
         }
-    } catch (err) {
-        message.textContent = "no answer from the server (is server.py running?)";
+        for (const name of effect.settings) {
+            document.getElementById(`setting-${name}`).textContent = "?";
+        }
     }
+}
+
+// Ask the server for the status once; show it, or say exactly what went wrong.
+async function refreshOnce() {
+    const message = document.getElementById("page-message");
+
+    // 1. Reach the server at all.
+    let reply;
+    try {
+        reply = await fetch("/api/status");
+    } catch (err) {
+        clearValues();
+        message.textContent = "no answer from the server (is server.py running?)";
+        return;
+    }
+
+    // 2. Read the reply as JSON. A bare "Internal Server Error" isn't JSON.
+    let body;
+    try {
+        body = await reply.json();
+    } catch (err) {
+        clearValues();
+        message.textContent = `error ${reply.status}: the server's reply wasn't JSON (see the server's window)`;
+        return;
+    }
+
+    // 3. The server's own verbose error (docs/webapp.md Q4.2): show all of it.
+    if (!reply.ok) {
+        clearValues();
+        message.textContent = `error ${reply.status}: ${JSON.stringify(body.detail)}`;
+        return;
+    }
+
+    showStatus(body);
+    message.textContent = "connected";
+}
+
+// Refresh, then wait, then refresh again. A new request only starts after the
+// last one has finished, so a slow board can't make requests pile up
+// (setInterval would fire every second whether or not the last one was done).
+async function refreshForever() {
+    await refreshOnce();
+    setTimeout(refreshForever, REFRESH_MS);
 }
 
 buildCards();
-refresh();
-setInterval(refresh, 1000); // once a second (Q6.3)
+refreshForever();
