@@ -104,7 +104,9 @@ Mapping from fx.py: conversions `raise ValueError` → 400; `send_command`
 unavailable", which is wrong. Fix: the server checks read-only itself,
 before the board, and answers 405. `REGISTERS` only says read-only in a
 comment today, so it needs a read-only flag (a small fx.py change, step 2
-of section 8). A NAK that still reaches the board then really is a bug
+of section 8). **Agreed 2026-12-06: the flag lives in fx.py** (one place;
+the `fx.py write` command line can refuse `write version` itself too,
+instead of getting a NAK from the board). A NAK that still reaches the board then really is a bug
 (fx.py and ctrl_regs disagree).
 
 Q4.3 After a write, read the register back and return it? (The board
@@ -127,7 +129,14 @@ when coding: one table of formats (unit + decimal places) shared by
 
 Q4.4 The `control` register is bits. Send the whole 16-bit value, or one
 endpoint per effect (on / off) that does the read-modify-write on the
-server? Who should own that read-modify-write, and why? ?
+server? Who should own that read-modify-write, and why? **Decided
+2026-12-06: the server**, so there is one source of truth (the board,
+read fresh by the server). The page says "tremolo on"; the server reads
+`control`, sets bit 2, writes it back, and returns the new value. Two
+tabs doing it at once could each read the old value and the second write
+undo the first, so the read-modify-write must not be interrupted: see
+Q5.2 (a lock round the COM port). Endpoint shape: decide when coding
+(e.g. `PUT /api/effects/tremolo` with `{"on": true}`).
 
 ## 5. Safety and access
 
