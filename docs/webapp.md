@@ -164,7 +164,9 @@ Q6.2 for skipping the in-between slider values).
 ## 6. The page
 
 Q6.1 Layout: one card per effect (on/off switch + its sliders), in signal
-order (distortion, tremolo, tone, chorus, delay, output gain)? ?
+order (distortion, tremolo, tone, chorus, delay, output gain)? **Decided
+2026-12-06: yes**, one card per effect in signal order, each with its
+on/off switch and its sliders.
 
 Q6.2 Sliders send on every move or only on release? (A slider can fire
 dozens of events a second; each write is 3 bytes + reply, ~0.5 ms of UART
@@ -176,10 +178,14 @@ one-word swap. Watch for: read-back replies arriving while still
 dragging and pulling the slider back (see Q6.5).
 
 Q6.3 How often should the page poll `/api/status` before the WebSocket
-exists? ?
+exists? **Decided 2026-12-06: once a second.** Cheap (one status read
+per second on the UART) and quick enough to see a flipped switch. The
+WebSocket can replace it later.
 
 Q6.4 PC control (control bit 7): when you touch a setting, should the app
-turn on PC control by itself, or show a clear "PC / switches" toggle? ?
+turn on PC control by itself, or show a clear "PC / switches" toggle?
+**Decided 2026-12-06: a clear "PC / Switches" toggle** at the top of the
+page; the app never takes control by itself.
 
 Q6.5 With `input`, each PUT reply carries the read-back value (Q4.3).
 If the page moves the slider to each reply, an older reply can arrive
