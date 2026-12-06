@@ -132,7 +132,14 @@ the `fx.py write` command line can refuse `write version` itself too,
 instead of getting a NAK from the board). Shape: a small **dataclass**
 `Register(addr, fmt, read_only)` instead of the tuple, so code reads
 `reg.read_only`, not `reg[2]` (user's rule: easier to understand and
-harder to get wrong beats shorter). A NAK that still reaches the board then really is a bug
+harder to get wrong beats shorter). **Decided 2026-12-06:** the unit and
+decimal places belong to the **format**, not the register: a second small
+table (e.g. "rate" = Hz, 2 places), so `tremolo_rate` and `mod_rate` can't
+drift apart; a `Register` just names its format. Both as
+`@dataclass(frozen=True)`; `read_only: bool = False` so only `live` and
+`version` mention it. Places that unpack or index the old tuples (each
+fails loudly once REGISTERS holds dataclasses): fx.py 5, server.py 6,
+conftest.py 3. A NAK that still reaches the board then really is a bug
 (fx.py and ctrl_regs disagree).
 
 Q4.3 After a write, read the register back and return it? (The board
