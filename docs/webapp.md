@@ -106,7 +106,10 @@ before the board, and answers 405. `REGISTERS` only says read-only in a
 comment today, so it needs a read-only flag (a small fx.py change, step 2
 of section 8). **Agreed 2026-12-06: the flag lives in fx.py** (one place;
 the `fx.py write` command line can refuse `write version` itself too,
-instead of getting a NAK from the board). A NAK that still reaches the board then really is a bug
+instead of getting a NAK from the board). Shape: a small **dataclass**
+`Register(addr, fmt, read_only)` instead of the tuple, so code reads
+`reg.read_only`, not `reg[2]` (user's rule: easier to understand and
+harder to get wrong beats shorter). A NAK that still reaches the board then really is a bug
 (fx.py and ctrl_regs disagree).
 
 Q4.3 After a write, read the register back and return it? (The board
