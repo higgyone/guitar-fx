@@ -12,3 +12,4 @@ sounddevice  # preamp_bench.py: test tones on the USB audio adapter
 fastapi  # webapp/server.py: the web app's server
 uvicorn  # webapp/server.py: runs the FastAPI app
 httpx  # FastAPI's TestClient (web app tests)
+pytest  # webapp/test_server.py: .venv\Scripts\python -m pytest webapp -v

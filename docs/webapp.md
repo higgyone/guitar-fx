@@ -224,7 +224,18 @@ command line).
 - The fake FPGA makes the server testable with no board.
 
 Q7.1 FastAPI has a test client (`TestClient`) that calls the API without a
-browser. Which three tests would you write first? ?
+browser. Which three tests would you write first? ? **Done 2026-12-06 (Claude, while
+the user was away from the laptop):** `webapp/test_server.py`, pytest +
+TestClient + a fresh `FakeFpga` per test: 17 tests (register list, one
+read, 404 before the board, lost reply retried, 503 for no port / silent
+board / pulled cable, status defaults, status takes the lock once, control
+bits: PC on, one bit changes and the others stay, delay only under PC
+control, 404 unknown bit, 422 bad bodies) and one **expected failure**:
+the late-reply bug in `fx.send_command`. It is marked
+`xfail(strict=True)`: after the fix (clear the receive buffer; `FakeFpga`
+needs a matching `reset_input_buffer`) pytest reports XPASS as a failure,
+the reminder to delete the marker. Run: `.venv\Scripts\python -m pytest
+webapp -v`.
 
 ## 8. Order of work (proposal)
 
