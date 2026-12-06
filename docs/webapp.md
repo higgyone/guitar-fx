@@ -1,0 +1,122 @@
+# Web app for the pedal settings (spec, in progress)
+
+A page in the browser to set the effects over the UART, instead of typing
+`fx.py` commands. Started 2026-12-06 (branch `webapp-spec`). The idea is in
+[progress.md](progress.md) (Later list, "Web app for the settings").
+
+Questions are marked **Q** with a `?` for the answer, as in
+[spec.md](spec.md). Answer them before any code is written.
+
+## 1. Goals
+
+- Change every setting that `fx.py` can (registers 0x00 .. 0x0D) from
+  sliders, switches and number boxes, in real units (Hz, ms, 0 .. 1.0).
+- Show what the pedal is doing now (the `status` view: the live register
+  0x10, the version), refreshed without a page reload.
+- Learning goals (new ideas): HTTP and REST, JSON, async Python, pydantic
+  validation, a small HTML / JavaScript front end, later WebSockets.
+
+Q1.1 Anything else it must do on day one? (Presets? A "bypass all"
+button? Hand back to the switches?) ?
+
+Q1.2 Which browser / device will you use it from: the PC that has the
+board's USB cable, or also your phone over the home Wi-Fi? (This decides
+section 5.) ?
+
+## 2. Already decided (progress.md, 2026-12-04)
+
+- **Backend: FastAPI** (Python), importing `model/fx.py` as a library:
+  `REGISTERS`, `to_raw` / `from_raw`, `write_reg` / `read_reg`. No register
+  table or conversion is written twice.
+- **One process owns the COM port.** While the server runs, the `fx.py`
+  command line and `record_effects.py` can't use the board.
+- **`--fake`** (`fake_fpga`) so the whole app is built and tested without
+  the board.
+- **Frontend:** a static HTML / JavaScript page served by FastAPI.
+- **Later:** a WebSocket that pushes the live state when the switches move.
+
+## 3. Pieces (block diagram)
+
+```
+browser (HTML + JS)  --HTTP/JSON-->  FastAPI server  --fx.py-->  COM port  -->  Arty
+                                         |
+                                     --fake: fake_fpga
+```
+
+Q3.1 Where do the files go? Suggestion: `webapp/` at the repo root
+(`server.py`, `static/index.html`, `static/app.js`), its packages added to
+`model/requirements.txt`. Or keep it under `model/`? ?
+
+Q3.2 `fx.py` holds the port inside `main()` today. What does the server
+need from it to open the port once at start-up and keep it open? (Hint:
+look at what `write_reg` takes as its first argument.) ?
+
+## 4. API (first draft, to be agreed)
+
+| Method | Path | Body | Reply |
+|--------|------|------|-------|
+| GET | `/api/status` | — | every register, in units, + live bits decoded |
+| GET | `/api/registers` | — | the register list: name, address, format, read-only? (so the page builds itself) |
+| POST | `/api/write` | `{"name": "delay_time", "value": "400"}` | the value read back, or fx.py's error message |
+
+Q4.1 REST style: `POST /api/write` with the name in the body, or
+`PUT /api/registers/delay_time` with the value? What's the difference, and
+which reads better to you? ?
+
+Q4.2 Errors: which HTTP status for "value out of range" (fx.py raises),
+"unknown register" (NAK), and "board didn't answer" (3 tries, no reply)?
+Look up 400, 404, 422, 503 and 504. ?
+
+Q4.3 After a write, read the register back and return it? (The board
+rounds: 8 Hz reads back as 7.9994 Hz, so the slider should show the real
+value.) ?
+
+Q4.4 The `control` register is bits. Send the whole 16-bit value, or one
+endpoint per effect (on / off) that does the read-modify-write on the
+server? Who should own that read-modify-write, and why? ?
+
+## 5. Safety and access
+
+- Serve on `127.0.0.1` only, no login (from progress.md).
+
+Q5.1 If the answer to Q1.2 is "the phone too", it has to listen on the
+home network (`0.0.0.0`). What could anyone on that network then do? Is
+that acceptable at home, or add a simple token? ?
+
+Q5.2 Two browser tabs move the same slider at once: what happens? Does the
+server need a lock round the COM port? (Hint: FastAPI can run requests
+concurrently; the UART protocol is one command at a time.) ?
+
+## 6. The page
+
+Q6.1 Layout: one card per effect (on/off switch + its sliders), in signal
+order (distortion, tremolo, tone, chorus, delay, output gain)? ?
+
+Q6.2 Sliders send on every move or only on release? (A slider can fire
+dozens of events a second; each write is 3 bytes + reply, ~0.5 ms of UART
+time, plus up to 100 ms on a retry.) ?
+
+Q6.3 How often should the page poll `/api/status` before the WebSocket
+exists? ?
+
+Q6.4 PC control (control bit 7): when you touch a setting, should the app
+turn on PC control by itself, or show a clear "PC / switches" toggle? ?
+
+## 7. Testing
+
+- The fake FPGA makes the server testable with no board.
+
+Q7.1 FastAPI has a test client (`TestClient`) that calls the API without a
+browser. Which three tests would you write first? ?
+
+## 8. Order of work (proposal)
+
+1. Answer the questions above; freeze the API table.
+2. `fx.py` refactor if Q3.2 needs one (small, so `main()` and the server
+   share the same functions).
+3. Server with `/api/registers` and `/api/status` on `--fake`; try it in
+   the browser and in FastAPI's `/docs` page.
+4. `/api/write` + errors + tests.
+5. The page: one effect card first (tremolo), then the rest.
+6. On the board.
+7. Later: WebSocket for live state, presets.

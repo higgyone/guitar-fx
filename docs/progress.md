@@ -52,7 +52,8 @@ every session (either PC); update it at the end.**
   settings (its clock is 100 MHz, like the Arty's), and the part in
   `create_project.tcl` (a board choice in the script, so one repo builds
   both). Check which variant it is (50T or 100T).
-- **Web app for the settings (added 2026-12-04).** A page in the browser
+- **Web app for the settings (added 2026-12-04; spec started 2026-12-06
+  in [webapp.md](webapp.md), branch `webapp-spec`).** A page in the browser
   (sliders, switches, the live status) instead of typing `fx.py`
   commands. Backend: **FastAPI** (Python) importing `model/fx.py` as a
   library: `REGISTERS`, the conversions (`to_raw` / `from_raw`),
