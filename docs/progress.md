@@ -79,7 +79,15 @@ every session (either PC); update it at the end.**
   move `LIVE_BITS`, `SETTINGS`, `CONTROL_BITS` into fx.py. (2) `python -m
   serial.tools.list_ports -v` with the Arty plugged in: its VID / PID
   (Q3.2). (3) Then Claude: `PUT /api/registers/{name}` and the sliders.
-  **Bump `fx.EXPECTED_VERSION` with every ctrl_regs version.** A page in the browser
+  **Bump `fx.EXPECTED_VERSION` with every ctrl_regs version.**
+  **End of session 2026-12-06 (phone):** Q5.1 (home-network security)
+  decided in webapp.md; only Q3.2 (USB IDs, needs the board) is open. Two
+  branches: `webapp-spec` (green) and `webapp-dataclass` (red until the
+  fx.py half is done; then merge it into `webapp-spec`). Reverb questions
+  waiting (thread, 2026-12-06): worst case of `bufout - in`, `shift_right`
+  vs a 0.5 gain_stage on -3, the block RAM budget for 8 combs + 4
+  all-passes, and comb_filter's reset question (in the reverb section on
+  branch `effect-reverb`). A page in the browser
   (sliders, switches, the live status) instead of typing `fx.py`
   commands. Backend: **FastAPI** (Python) importing `model/fx.py` as a
   library: `REGISTERS`, the conversions (`to_raw` / `from_raw`),
