@@ -63,6 +63,16 @@ Q3.2 `fx.py` holds the port inside `main()` today. What does the server
 need from it to open the port once at start-up and keep it open? (Hint:
 look at what `write_reg` takes as its first argument.) ?
 
+Requirement (2026-12-06): **portable between laptops.** The board may be
+plugged into different PCs, so nothing PC-specific is hard-coded: the
+COM port differs per PC (COM5, COM15 seen so far). Proposal for Q3.2:
+find the Arty by its USB IDs (the FTDI chip: `pyserial`'s
+`serial.tools.list_ports` lists each port's VID / PID / description),
+with `--port` to override; if nothing is found, a 503 that lists the
+ports it did see. The same finder could replace `fx.py`'s `COM5`
+default. Paths relative to the repo; one install step from
+`requirements.txt`.
+
 ## 4. API (first draft, to be agreed)
 
 | Method | Path | Body | Reply |
