@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<!--
+  guitar-fx web app: the page (docs/webapp.md section 6).
+  Styling: Pico CSS (https://picocss.com, MIT licence), a copy in this folder
+  so the page works with no internet. Pico styles plain HTML elements
+  (cards are <article>, switches are <input type="checkbox" role="switch">),
+  so the HTML needs almost no classes.
+  First version: shows the status only (read-only). Sliders and switches
+  that write come with PUT /api/registers/{name}.
+-->
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>guitar-fx</title>
+    <link rel="stylesheet" href="/static/pico.min.css">
+</head>
+<body>
+    <main class="container">
+        <header>
+            <h1>guitar-fx</h1>
+            <p>
+                Version <strong id="version">?</strong> ·
+                Control: <strong id="control">?</strong> ·
+                <span id="message">connecting…</span>
+            </p>
+        </header>
+
+        <!-- One card per effect, in signal order (Q6.1). app.js fills them. -->
+        <div id="cards"></div>
+    </main>
+    <script src="/static/app.js"></script>
+</body>
+</html>

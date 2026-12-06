@@ -233,6 +233,13 @@ browser. Which three tests would you write first? ?
    share the same functions).
 3. Server with `/api/registers` and `/api/status` on `--fake`; try it in
    the browser and in FastAPI's `/docs` page.
+   **Started 2026-12-06 (Claude, branch `webapp-spec`):** `webapp/server.py`
+   (GET `/api/registers`, `/api/registers/{name}`, `/api/status`, the
+   port lock, 404 / 503 verbose errors, `--fake` / `--port`, localhost);
+   `webapp/static/index.html` + `app.js` (read-only cards, 1 s refresh);
+   Pico CSS 2.1.1 (MIT) copied into `webapp/static/` so it works offline.
+   Values are still fx.py's text; numbers + units come with Q4.3's format
+   table.
 4. `PUT /api/registers/{name}` + errors + tests.
 5. The page: one effect card first (tremolo), then the rest.
 6. On the board.
