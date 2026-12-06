@@ -152,7 +152,14 @@ that acceptable at home, or add a simple token? ?
 
 Q5.2 Two browser tabs move the same slider at once: what happens? Does the
 server need a lock round the COM port? (Hint: FastAPI can run requests
-concurrently; the UART protocol is one command at a time.) ?
+concurrently; the UART protocol is one command at a time.) **Decided
+2026-12-06: yes, one lock, and every board access goes through it**
+(single reads and writes too, not only the `control` read-modify-write),
+so nobody has to remember which calls need it. Like the FPGA side: one
+UART pipeline, one command at a time. Python: `with port_lock:` round
+the calls; the lock is released at the end of the block even on an
+error. A lock queues requests in order; it does not drop any (see
+Q6.2 for skipping the in-between slider values).
 
 ## 6. The page
 
