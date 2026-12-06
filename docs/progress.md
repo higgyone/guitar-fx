@@ -61,10 +61,23 @@ every session (either PC); update it at the end.**
   with the read-back in a label, 1 s status poll, PC / Switches toggle,
   `webapp/` folder; presets later. `REGISTERS` becomes a `Register`
   dataclass with `read_only`. Must be portable between laptops (all Windows): find
-  the Arty's COM port by USB IDs, `--port` override. **Next (laptop):**
-  run `python -m serial.tools.list_ports -v` with the Arty plugged in and
-  find its VID / PID (start of Q3.2); then Q3.2 and Q7.1, then
-  section 8 of webapp.md, step 2 (the fx.py changes). A page in the browser
+  the Arty's COM port by USB IDs, `--port` override.
+  **Built 2026-12-06 (Claude, user on the phone; plumbing, so allowed):**
+  `webapp/server.py` (GET registers / status, PUT control bits, one lock,
+  verbose 404 / 405 / 422 / 503, version check against
+  `fx.EXPECTED_VERSION`), `webapp/static/` (cards, switches, PC toggle,
+  Pico CSS copied in), `webapp/test_server.py` + `conftest.py` (36 tests +
+  1 strict xfail on the fake; `--board COMx` for the real Arty). Two
+  review-agent passes on the code and one on the tests, all fixed; details
+  in webapp.md section 8. Try: `pip install -r model\requirements.txt`,
+  `.venv\Scripts\python webapp\server.py --fake`, http://127.0.0.1:8000.
+  **Next (laptop, user):** (1) the fx.py changes in webapp.md section 8:
+  `Register` dataclass with `read_only`; units + decimals per format;
+  clear the receive buffer in `send_command` (the strict xfail flips);
+  move `LIVE_BITS`, `SETTINGS`, `CONTROL_BITS` into fx.py. (2) `python -m
+  serial.tools.list_ports -v` with the Arty plugged in: its VID / PID
+  (Q3.2). (3) Then Claude: `PUT /api/registers/{name}` and the sliders.
+  **Bump `fx.EXPECTED_VERSION` with every ctrl_regs version.** A page in the browser
   (sliders, switches, the live status) instead of typing `fx.py`
   commands. Backend: **FastAPI** (Python) importing `model/fx.py` as a
   library: `REGISTERS`, the conversions (`to_raw` / `from_raw`),
