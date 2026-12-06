@@ -109,7 +109,21 @@ of section 8). A NAK that still reaches the board then really is a bug
 
 Q4.3 After a write, read the register back and return it? (The board
 rounds: 8 Hz reads back as 7.9994 Hz, so the slider should show the real
-value.) ?
+value.) **Decided 2026-12-06: yes, read back, and the server rounds it**
+to a sensible number of places for its format (8 Hz, not 7.9994 Hz: the
+difference can't be heard). Rounding lives in one place on the server,
+not in the JavaScript. A reply carries the value as a number, its unit,
+and the raw register for debugging, e.g.
+
+```json
+{"register": "tremolo_rate", "value": 8.0, "unit": "Hz", "raw": 1789}
+```
+
+(Raw value illustrative.) Note: `fx.py`'s `from_raw` returns text with
+the unit glued on (`"7.9994 Hz"`), fine for printing but not for a
+slider, so the server needs the number and the unit separately. Decide
+when coding: one table of formats (unit + decimal places) shared by
+`from_raw` and the server, so the two can't drift apart.
 
 Q4.4 The `control` register is bits. Send the whole 16-bit value, or one
 endpoint per effect (on / off) that does the read-modify-write on the
