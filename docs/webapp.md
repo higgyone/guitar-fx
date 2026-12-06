@@ -17,7 +17,9 @@ Questions are marked **Q** with a `?` for the answer, as in
   validation, a small HTML / JavaScript front end, later WebSockets.
 
 Q1.1 Anything else it must do on day one? (Presets? A "bypass all"
-button? Hand back to the switches?) ?
+button? Hand back to the switches?) **Decided 2026-12-06:** version 1 =
+everything `fx.py` can do, plus the PC / Switches toggle (Q6.4).
+Presets and saving them: later (section 9).
 
 Q1.2 Which browser / device will you use it from: the PC that has the
 board's USB cable, or also your phone over the home Wi-Fi? (This decides
@@ -214,3 +216,11 @@ browser. Which three tests would you write first? ?
 5. The page: one effect card first (tremolo), then the rest.
 6. On the board.
 7. Later: WebSocket for live state, presets.
+
+## 9. Later
+
+- **Presets** (decided 2026-12-06: not in version 1): save the current
+  settings under a name ("Shimmer") and load them again. Needs a file on
+  the server (e.g. JSON) to keep them between runs.
+- **WebSocket** for the live state, replacing the 1 s status poll (Q6.3).
+- **Home network** (Q1.2), after Q5.1.
