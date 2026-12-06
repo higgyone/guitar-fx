@@ -27,7 +27,25 @@ arguments: self-test.
 
 import argparse
 import sys
+from dataclasses import dataclass
 from typing import Protocol
+
+
+@dataclass(frozen=True)
+class Register:
+    """One ctrl_regs register: where it is, how to convert it, and whether it can be written.
+
+    Attributes:
+        addr: the register number on the board (docs/uart.md), e.g. 0x06.
+        fmt: the format name for to_raw / from_raw, e.g. "delay" or "q1_15".
+        read_only: True for registers the board only reports (live, version);
+            fx.py and the web app refuse writes to them before sending.
+    """
+
+    addr: int
+    fmt: str
+    read_only: bool = False
+
 
 # --- Protocol constants ------------------------------------------------------
 
