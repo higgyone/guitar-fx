@@ -21,8 +21,9 @@ button? Hand back to the switches?) ?
 
 Q1.2 Which browser / device will you use it from: the PC that has the
 board's USB cable, or also your phone over the home Wi-Fi? (This decides
-section 5.) **Leaning (not yet confirmed): localhost only for now**; the
-phone later is a one-line change (the listen address). ?
+section 5.) **Decided 2026-12-06: localhost (`127.0.0.1`) for now;
+across the home network later** (phone on the Wi-Fi). Moving is a
+one-line change (listen on `0.0.0.0`), but Q5.1 must be answered first.
 
 ## 2. Already decided (progress.md, 2026-12-04)
 
@@ -82,7 +83,8 @@ server? Who should own that read-modify-write, and why? ?
 
 ## 5. Safety and access
 
-- Serve on `127.0.0.1` only, no login (from progress.md).
+- Serve on `127.0.0.1` only, no login, for the first version (Q1.2).
+- Planned: the home network later (Q1.2), so Q5.1 is a real question.
 
 Q5.1 If the answer to Q1.2 is "the phone too", it has to listen on the
 home network (`0.0.0.0`). What could anyone on that network then do? Is
