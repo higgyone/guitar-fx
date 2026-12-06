@@ -270,19 +270,28 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
   the assert. **Next, for the user:** section 1 (buffer, as in the comb),
   section 2 (both sums, saturated at 25 bits: `out = bufout - in`,
   `write = in + shift_right(bufout, 1)`, an arithmetic shift, not a
-  gain_stage), section 3 (pointer).
+  gain_stage; reset as the outer `if`, since it drives `s_wr_en`),
+  section 3 (pointer).
 - **Then:**
   - `allpass_filter_tb` (Claude) against `allpass_fixed`.
   - A reverb top: 8 combs, the 4 all-passes chained by valid, the dry/wet
     mix, the input `>> 6`, and clamps on feedback and damp.
   - ctrl_regs registers, top, `fx.py`, the PR, and a board test on the
     Vivado PC.
-- **Question to answer (comb_filter review, 2026-12-06):** `output` and
-  `write_add` have no reset branch, while `store_add` and `pointer` do.
-  Is that a problem? Think about what `s_wr_en` (and the RAM write) could
-  do while reset is held, and whether `sample_out_valid` can pulse during
-  reset. Decide: add reset branches, or write down why they aren't needed.
-  The same choice comes up in `allpass_filter`.
+- ✅ **Reset question answered (2026-12-06, commit `9e602b6`).** `output`
+  and `write_add` had no reset branch. New test 9 in `comb_filter_tb`
+  (reset mid-sample at every update edge 0..5, held 1..3 clocks) found a
+  real bug: a one-clock reset at edge 3 let `write_add` set `s_wr_en`,
+  which took effect after reset had ended, so the pointer came out of
+  reset at 1 instead of 0. Fix (user): a reset branch in `write_add`
+  (`null;`, the default keeps `s_wr_en` at '0'). `output` keeps no reset,
+  with a comment saying why. **Rule: reset the state (store, pointer) and
+  anything that can start a write; registers that only pass a sample on
+  don't need one.** In `allpass_filter`, `sums` drives `s_wr_en`, so it
+  needs the reset branch. Lessons: a valid that is set during reset can
+  still take effect after reset ends; an empty `if` branch is legal VHDL,
+  but `null;` shows it is empty on purpose. **12 234 checks pass in xsim;
+  GHDL run still to do (laptop).**
 
 ## Effect #7: chorus / flanger — on the board (2026-12-04, branch `effect-chorus`)
 
