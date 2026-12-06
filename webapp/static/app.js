@@ -127,6 +127,15 @@ function showSwitches(control) {
 // Put one status reply on the page.
 function showStatus(status) {
     document.getElementById("page-version").textContent = status.version;
+    // The board and fx.py must agree on the register map (version 0x7F).
+    const warning = document.getElementById("page-version-warning");
+    if (status.version_ok) {
+        warning.textContent = "";
+    } else {
+        warning.textContent =
+            `WARNING: the board is version ${status.version}, fx.py expects ${status.version_expected}. ` +
+            "Settings may go to the wrong registers: re-flash the board, or update fx.py.";
+    }
     document.getElementById("page-control").textContent = status.live.pc_control ? "PC" : "Switches";
     showSwitches(status.control);
     for (const effect of EFFECTS) {

@@ -1,46 +1,26 @@
-r"""Tests for webapp/server.py, run against the fake FPGA (no board needed).
+r"""Tests for webapp/server.py, on the fake FPGA (default) or the real board.
 
 Run (repo root, PowerShell):
-    .venv\Scripts\python -m pytest webapp -v
+    .venv\Scripts\python -m pytest webapp -v                  fake FPGA, no board
+    .venv\Scripts\python -m pytest webapp -v --board COM15    the real Arty
 
 Each test calls the API through FastAPI's TestClient: it sends real HTTP
 requests to the app in memory, with no browser and no server running.
-The `fake` fixture gives every test a fresh fake FPGA (the ctrl_regs
-defaults), so the tests don't affect each other.
+conftest.py (pytest reads it by itself) gives every test its port: a
+fresh fake FPGA, or the real board with its control register saved and
+put back. Tests that take the `fake` argument look inside the fake, so
+they are skipped on the board.
 
 Written by Claude (test plumbing, as CLAUDE.md allows testbenches).
 """
 
-import sys
-from collections.abc import Iterator
-from pathlib import Path
-
 import pytest
+import server
 from fastapi.testclient import TestClient
 
-# server.py and fx.py / fake_fpga.py are in two folders that aren't Python
-# packages: put both on the import path (server.py adds model/ itself).
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import server  # noqa: E402 (must come after the sys.path line above)
-
-from fake_fpga import ACK, FakeFpga  # noqa: E402 (model/ is on the path once server is imported)
+from fake_fpga import ACK, FakeFpga
 
 client = TestClient(server.app)
-
-
-@pytest.fixture(autouse=True)
-def fake() -> Iterator[FakeFpga]:
-    """Give each test a fresh fake FPGA as the server's port, and remove it afterwards.
-
-    Yields:
-        The fake, so a test can look inside it or make it misbehave.
-    """
-    board = FakeFpga()
-    server.port = board
-    yield board
-    server.port = None
-    assert not server.port_lock.locked(), "a test left the port lock held"
 
 
 class DeadPort:
@@ -86,11 +66,22 @@ def test_register_list_has_every_register() -> None:
 
 
 def test_read_one_register() -> None:
-    """A register reads the fake's default: delay 12000 samples = 250 ms."""
+    """A register reads back as a raw value and fx.py's text, in ms for a delay."""
     reply = client.get("/api/registers/delay_time")
     assert reply.status_code == 200
-    assert reply.json()["raw"] == 12000
-    assert reply.json()["text"] == "250.000 ms"
+    assert 1 <= reply.json()["raw"] <= 0x7FFF
+    assert reply.json()["text"].endswith(" ms")
+
+
+def test_version_matches_fx() -> None:
+    """The board (or the fake) is the ctrl_regs version fx.py is written for.
+
+    On the board: fails if the flash holds an older bitstream. On the fake:
+    fails if fx.EXPECTED_VERSION was bumped but fake_fpga.py wasn't.
+    """
+    status = client.get("/api/status").json()
+    assert status["version"] == server.fx.EXPECTED_VERSION
+    assert status["version_ok"] is True
 
 
 def test_unknown_register_is_404_and_never_reaches_the_board(fake: FakeFpga) -> None:
@@ -143,18 +134,18 @@ def test_pulled_cable_is_503_not_500() -> None:
 # --- GET /api/status -----------------------------------------------------------
 
 
-def test_status_after_reset() -> None:
-    """Status shows the fake's defaults: version 4, switches in charge, nothing on."""
+def test_status_after_reset(fake: FakeFpga) -> None:
+    """Status shows the fake's defaults: switches in charge, nothing on, 5 Hz tremolo."""
     reply = client.get("/api/status")
     assert reply.status_code == 200
     status = reply.json()
-    assert status["version"] == 4
     assert status["live"]["pc_control"] is False
     assert not any(status["control"].values())
     assert status["settings"]["tremolo_rate"]["text"] == "5.0011 Hz"
+    assert status["settings"]["delay_time"]["raw"] == 12000  # 250 ms
 
 
-def test_status_takes_the_lock_once(fake: FakeFpga, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_status_takes_the_lock_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """All of status's reads happen inside one lock: one snapshot (code review item 3)."""
     times = 0
     real_board = server.board
@@ -181,7 +172,7 @@ def test_pc_control_on() -> None:
 
 
 def test_one_bit_changes_and_the_others_stay() -> None:
-    """The read-modify-write touches only its own bit (Q4.4)."""
+    """The read-modify-write touches only its own bit (Q4.4). Control starts at 0."""
     client.put("/api/control/pc_control", json={"on": True})
     client.put("/api/control/delay", json={"on": True})
     client.put("/api/control/tremolo", json={"on": True})

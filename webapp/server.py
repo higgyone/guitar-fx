@@ -248,7 +248,7 @@ def get_status() -> dict:
     """Read what the pedal is doing: version, live bits and every setting, as one snapshot.
 
     Returns:
-        {"version": n,
+        {"version": n, "version_expected": n, "version_ok": true / false,
          "live": {bit name: true / false}      what is really running,
          "control": {bit name: true / false}   what the PC asks for,
          "settings": {name: {raw, text}}}.
@@ -260,6 +260,8 @@ def get_status() -> dict:
         settings[name] = {"raw": values[name], "text": fx.from_raw(fmt, values[name])}
     return {
         "version": values["version"],
+        "version_expected": fx.EXPECTED_VERSION,
+        "version_ok": values["version"] == fx.EXPECTED_VERSION,
         "live": decode_bits(values["live"], LIVE_BITS),
         "control": decode_bits(values["control"], CONTROL_BITS),
         "settings": settings,
@@ -324,6 +326,29 @@ def index() -> FileResponse:
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
+def check_version() -> None:
+    """Compare the board's version (register 0x7F) with the one fx.py is written for.
+
+    Prints a loud warning if they differ: an old bitstream in the flash, or
+    fx.py / ctrl_regs changed on one side only. The server still starts
+    (the page shows the warning too), so you can look at what's there.
+    """
+    reg, _fmt = fx.REGISTERS["version"]
+    try:
+        with port_lock:
+            version = fx.read_reg(port, reg)
+    except (RuntimeError, OSError) as err:
+        print(f"WARNING: couldn't read the board's version: {err}")
+        return
+    if version == fx.EXPECTED_VERSION:
+        print(f"board version {version}: matches fx.py")
+    else:
+        print("*" * 70)
+        print(f"WARNING: the board is version {version}, fx.py expects {fx.EXPECTED_VERSION}.")
+        print("Settings may go to the wrong registers. Re-flash the board, or update fx.py.")
+        print("*" * 70)
+
+
 def main() -> None:
     """Open the port (or the fake FPGA) and run the server on this PC only."""
     global port  # main() sets the module's port, used by every request
@@ -350,6 +375,8 @@ def main() -> None:
                 f"{', '.join(found) or 'none (is the Arty plugged in?)'}. "
                 f"Pick one with --port, or use --fake."
             ) from err
+
+    check_version()
 
     # 127.0.0.1: only this PC can open the page (docs/webapp.md Q1.2).
     uvicorn.run(app, host="127.0.0.1", port=8000)

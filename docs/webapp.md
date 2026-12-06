@@ -237,6 +237,21 @@ needs a matching `reset_input_buffer`) pytest reports XPASS as a failure,
 the reminder to delete the marker. Run: `.venv\Scripts\python -m pytest
 webapp -v`.
 
+**Keeping the fake honest (2026-12-06).** The tests only prove the server
+agrees with `fake_fpga.py`; a change to `ctrl_regs` not copied into the
+fake would pass every test. Two guards:
+- `fx.EXPECTED_VERSION` (4): the ctrl_regs version fx.py is written for.
+  The server checks the board's register 0x7F at start-up and prints a
+  loud warning if they differ; `/api/status` returns `version_ok` and the
+  page shows the warning. `test_version_matches_fx` fails on the fake if
+  the constant is bumped and the fake isn't, and on the board if the flash
+  holds an older bitstream. **Bump `EXPECTED_VERSION` with every
+  ctrl_regs version.**
+- `pytest webapp -v --board COM15` runs the same tests on the real Arty
+  (`webapp/conftest.py`). Tests that look inside the fake are skipped;
+  the control register is saved, cleared and put back around each test.
+  Run it on the Vivado PC after each new bitstream, like `top_tb`.
+
 ## 8. Order of work (proposal)
 
 1. Answer the questions above; freeze the API table.

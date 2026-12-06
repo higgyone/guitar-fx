@@ -42,6 +42,7 @@ TRIES = 3  # attempts per command
 SAMPLE_RATE = 48000  # Hz: the LFO phase steps and the delay times are worked out for this
 DELAY_MAX = 0x7FFF  # samples: the longest delay (15 bits, about 682.6 ms)
 MOD_FRAC = 32  # mod delay base / depth are UQ11.5: samples x 2**5
+EXPECTED_VERSION = 4  # ctrl_regs version (register 0x7F) this map is for: bump together
 
 # --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
 # name: (register number, format).
