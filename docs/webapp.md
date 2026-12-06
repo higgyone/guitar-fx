@@ -9,8 +9,8 @@ Questions are marked **Q** with a `?` for the answer, as in
 
 **Status 2026-12-06 (phone session):** all questions decided except
 **Q3.2** (open the COM port once, keep it open) and **Q7.1** (first
-tests), left for the laptop with the code open; and Q5.1, only needed
-before the home-network step.
+tests), left for the laptop with the code open. Q5.1 (security on the
+home network) decided 2026-12-06.
 
 ## 1. Goals
 
@@ -193,7 +193,26 @@ Q5.2 (a lock round the COM port). Endpoint shape: decide when coding
 
 Q5.1 If the answer to Q1.2 is "the phone too", it has to listen on the
 home network (`0.0.0.0`). What could anyone on that network then do? Is
-that acceptable at home, or add a simple token? ?
+that acceptable at home, or add a simple token? ? **Decided 2026-12-06:**
+the server is a front door into the PC, but a narrow one: it only answers
+our endpoints and serves `webapp/static/`. Worst case through the door: the
+pedal's settings change; the bigger risk is a bug in the server or its
+libraries widening the door, so don't open doors that aren't needed.
+- **Localhost stays the default.** The home network only with a deliberate
+  `--lan` flag at start-up (never open by accident).
+- **With `--lan`, a token is required:** the server prints a random token
+  at start-up; the page asks for it once and sends it with every request
+  (a header); anything without it gets **401 Unauthorized**. Keep it in
+  the browser's `sessionStorage` (forgotten when the tab closes), not
+  `localStorage` (stays for anyone who later uses that browser).
+- **Windows firewall prompt: Private networks only**, never Public.
+- **Never port-forward** on the router: not on the internet, ever.
+- **Even on localhost:** only answer requests addressed to `127.0.0.1` /
+  `localhost` (and the PC's own address with `--lan`): FastAPI's
+  `TrustedHostMiddleware`, one line. A web page you visit in the same
+  browser could otherwise try to reach the server (DNS rebinding).
+- Tests to add with it: 401 without / with a wrong token, 200 with it;
+  a request with a foreign `Host` header refused.
 
 Q5.2 Two browser tabs move the same slider at once: what happens? Does the
 server need a lock round the COM port? (Hint: FastAPI can run requests
