@@ -21,7 +21,8 @@ button? Hand back to the switches?) ?
 
 Q1.2 Which browser / device will you use it from: the PC that has the
 board's USB cable, or also your phone over the home Wi-Fi? (This decides
-section 5.) ?
+section 5.) **Leaning (not yet confirmed): localhost only for now**; the
+phone later is a one-line change (the listen address). ?
 
 ## 2. Already decided (progress.md, 2026-12-04)
 
@@ -57,11 +58,15 @@ look at what `write_reg` takes as its first argument.) ?
 |--------|------|------|-------|
 | GET | `/api/status` | — | every register, in units, + live bits decoded |
 | GET | `/api/registers` | — | the register list: name, address, format, read-only? (so the page builds itself) |
-| POST | `/api/write` | `{"name": "delay_time", "value": "400"}` | the value read back, or fx.py's error message |
+| GET | `/api/registers/{name}` | — | one register, in units |
+| PUT | `/api/registers/{name}` | `{"value": "400"}` | the value read back, or fx.py's error message |
 
 Q4.1 REST style: `POST /api/write` with the name in the body, or
-`PUT /api/registers/delay_time` with the value? What's the difference, and
-which reads better to you? ?
+`PUT /api/registers/delay_time` with the value? **Decided 2026-12-06:
+`PUT /api/registers/{name}`** with `{"value": "400"}`. One address per
+register: `GET` on the same path reads it, `PUT` sets it. PUT means "set
+this to this value" (sending it twice gives the same result), which is
+what a register write is. The standard REST pattern; reads well later.
 
 Q4.2 Errors: which HTTP status for "value out of range" (fx.py raises),
 "unknown register" (NAK), and "board didn't answer" (3 tries, no reply)?
@@ -116,7 +121,7 @@ browser. Which three tests would you write first? ?
    share the same functions).
 3. Server with `/api/registers` and `/api/status` on `--fake`; try it in
    the browser and in FastAPI's `/docs` page.
-4. `/api/write` + errors + tests.
+4. `PUT /api/registers/{name}` + errors + tests.
 5. The page: one effect card first (tremolo), then the rest.
 6. On the board.
 7. Later: WebSocket for live state, presets.
