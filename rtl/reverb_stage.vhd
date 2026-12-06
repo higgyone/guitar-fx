@@ -117,23 +117,61 @@ architecture rtl of reverb_stage is
 
 begin
 
--- ---- 1. Input ---------------------------------------------------------
--- TODO: process input_stage. sample_in_valid '1' -> s_dry <= sample_in;
---   s_comb_in <= shift_right(sample_in, c_input_shift) (an arithmetic
---   shift, rounds down, as the model's >> 6); s_comb_in_valid '1' for one
---   clock (default '0').
---   Reset: apply the rule from comb_filter (reset the state, and anything
---   that can start a write). Does this process hold state? Can a valid it
---   sends during reset start a write anywhere downstream? Decide, and say
---   why in a comment.
+    -- ---- 1. Input ---------------------------------------------------------
 
--- ---- 2. Clamps --------------------------------------------------------
--- TODO: concurrent assignments, as mod_delay_stage's feedback and mix
---   clamps (when ... else):
---     s_feedback: above c_fb_max -> c_fb_max; negative -> 0
---     s_damp:     above c_damp_max -> c_damp_max; negative -> 0
---     s_mix:      above 32768 -> 32768; negative -> 0
---     s_dry_gain <= 32768 - s_mix (1.0 - mix in Q.15)
+    -- On sample_in_valid: hold the input in s_dry for the mix (8 clocks
+    -- later), and send it to the combs shifted right by 6 (x 1/64, an
+    -- arithmetic shift: rounds down, as the model's >> 6, no multiplier).
+    -- s_comb_in_valid is '1' for one clock.
+    -- Reset: s_dry and s_comb_in hold no state (each sample overwrites
+    -- them), so they aren't cleared. The reset branch only stops a valid
+    -- going to the combs during reset. Nothing downstream could write then
+    -- anyway (the combs' gain_stages and the all-passes' sums are held in
+    -- reset), so this is belt and braces: no sample starts during reset.
+    input_stage : process (clk) is
+    begin
+
+        if rising_edge(clk) then
+            s_comb_in_valid <= '0';                                       -- default: no new sample
+
+            if (reset = '1') then
+                null;                                                     -- no sample starts during reset
+            elsif (sample_in_valid = '1') then
+                s_dry           <= sample_in;
+                s_comb_in       <= shift_right(sample_in, c_input_shift); -- x 1/64, rounds down
+                s_comb_in_valid <= '1';
+            end if;
+        end if;
+
+    end process input_stage;
+
+    -- ---- 2. Clamps --------------------------------------------------------
+
+    -- The ports come straight from ctrl_regs, so any 16-bit value can
+    -- arrive; everything below uses the clamped copies (reasons in the
+    -- header). Combinational: a register write takes effect at once.
+
+    -- Feedback (room size): at most 0.98, Freeverb's largest room. Higher
+    -- rings for many seconds and saturates; 1.0 would never fade.
+    s_feedback <= to_signed(c_fb_max, 18) when feedback >= c_fb_max else -- 0.98 or more: 0.98 (32113)
+                  to_signed(0, 18) when feedback < 0 else                -- negative: no feedback
+                  feedback;
+
+    -- Damping: at most 0.4, Freeverb's darkest (from 0.5 up the combs'
+    -- store add can overflow).
+    s_damp <= to_signed(c_damp_max, 18) when damp >= c_damp_max else -- 0.4 or more: 0.4 (13107, 0x3333)
+              to_signed(0, 18) when damp < 0 else                    -- negative: no damping
+              damp;
+
+    -- Mix: 0 .. 1.0. Exactly 1.0 is allowed (reverb only); above it the
+    -- dry gain 1 - mix would go negative and flip the dry signal.
+    s_mix <= to_signed(32768, 18) when mix >= 32768 else -- 1.0 or more: 1.0 (0x8000), reverb only
+             to_signed(0, 18) when mix < 0 else          -- negative: 0, dry only
+             mix;
+
+    -- The mix is a crossfade: the dry gain is 1.0 - mix (32768 is 1.0 in
+    -- Q.15), so the two gains always add up to 1.0.
+    s_dry_gain <= to_signed(32768, 18) - s_mix;
 
 -- ---- 3. The 8 combs ---------------------------------------------------
 -- TODO: a for-generate, one comb_filter per length (new VHDL: see below).
