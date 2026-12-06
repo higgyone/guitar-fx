@@ -139,7 +139,8 @@ drift apart; a `Register` just names its format. Both as
 `@dataclass(frozen=True)`; `read_only: bool = False` so only `live` and
 `version` mention it. Places that unpack or index the old tuples (each
 fails loudly once REGISTERS holds dataclasses): fx.py 5, server.py 6,
-conftest.py 3.
+conftest.py 3. A NAK that still reaches the board after the read-only check
+really is a bug (fx.py and ctrl_regs disagree).
 
 **What server.py / conftest.py now expect from fx.py** (branch
 `webapp-dataclass`, Claude's half done 2026-12-06; the user writes fx.py
@@ -147,11 +148,14 @@ on the same branch, and the tests go green when both halves are there):
 - `REGISTERS[name].addr`, `.fmt`, `.read_only` (only `live` and
   `version` are read-only);
 - `LIVE_BITS`, `SETTINGS`, `CONTROL_BITS`, with the same names and
-  contents as the copies that were in server.py (see `git show
-  webapp-spec:webapp/server.py`), and used by fx.py's `show_status` too;
+  contents as the copies that were in server.py at commit `db13cff`
+  (pasted in the task sheet), and used by fx.py's `show_status` too;
 - the format table (unit, decimals) isn't used by the server yet: its
-  names are the user's choice, the server follows. A NAK that still reaches the board then really is a bug
-(fx.py and ctrl_regs disagree).
+  names are the user's choice, the server follows.
+
+**The step-by-step task sheet for the laptop:**
+[fx_dataclass_task.md](fx_dataclass_task.md) (order, exact names, the
+three tables, commands, expected test counts, the xfail, merging).
 
 Q4.3 After a write, read the register back and return it? (The board
 rounds: 8 Hz reads back as 7.9994 Hz, so the slider should show the real
@@ -314,8 +318,9 @@ removed, a stray write to 0x01 on the board: all caught.
      buffer and every later read gets the answer before its own, until a
      restart. Harmless in the one-shot command line, real in a server that
      runs for hours. (Reproduced with the fake FPGA.)
-   - Move `LIVE_BITS` and `SETTINGS` from `webapp/server.py` into fx.py and
-     use them in `show_status` too (written twice today).
+   - Move `LIVE_BITS` and `SETTINGS` into fx.py and use them in
+     `show_status` too (now on branch `webapp-dataclass`: server.py already
+     uses `fx.LIVE_BITS` etc.; see [fx_dataclass_task.md](fx_dataclass_task.md)).
    **Switches added 2026-12-06 (Claude):** `PUT /api/control/{bit}` with
    `{"on": true}` (bits: distortion, soft_clip, tremolo, tone, delay,
    mod_delay, pc_control), the read-modify-write in one locked block on
@@ -326,7 +331,7 @@ removed, a stray write to 0x01 on the board: all caught.
    card (+ soft clip), greyed out under Switches control. `board()` is
    now the one place that opens the lock and turns failures into 503s.
    Tested with the fake FPGA (TestClient, and the page in jsdom).
-   `CONTROL_BITS` is a third table to move into fx.py.
+   `CONTROL_BITS` is a third table to move into fx.py (same task sheet).
    **Second review 2026-12-06** (no high findings), fixed by Claude: switch
    results on their own line (`page-action`) so the refresh doesn't wipe an
    error; a "clipping: soft / hard" line from the live register (under

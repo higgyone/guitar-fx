@@ -49,6 +49,12 @@ class DeadPort:
         """Never reached: write fails first."""
         return b""
 
+    def reset_input_buffer(self) -> None:
+        """Fail too: the device has gone (fx.send_command will call this first)."""
+        import serial
+
+        raise serial.SerialException("ClearCommError failed (PermissionError(13))")
+
 
 class CountingLock:
     """Stands in for server.port_lock and counts how often it is taken."""
@@ -82,6 +88,9 @@ class SilentPort:
     def read(self, size: int) -> bytes:
         """Time out: nothing came back."""
         return b""
+
+    def reset_input_buffer(self) -> None:
+        """Nothing waiting to throw away (fx.send_command will call this first)."""
 
 
 # --- GET /api/registers --------------------------------------------------------

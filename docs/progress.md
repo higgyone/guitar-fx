@@ -71,7 +71,9 @@ every session (either PC); update it at the end.**
   review-agent passes on the code and one on the tests, all fixed; details
   in webapp.md section 8. Try: `pip install -r model\requirements.txt`,
   `.venv\Scripts\python webapp\server.py --fake`, http://127.0.0.1:8000.
-  **Next (laptop, user):** (1) the fx.py changes in webapp.md section 8:
+  **Next (laptop, user): follow [fx_dataclass_task.md](fx_dataclass_task.md)
+  on branch `webapp-dataclass`** (Claude's server half is already there;
+  tests fail until the fx.py half is in, then 37 pass). In short: (1) the fx.py changes in webapp.md section 8:
   `Register` dataclass with `read_only`; units + decimals per format;
   clear the receive buffer in `send_command` (the strict xfail flips);
   move `LIVE_BITS`, `SETTINGS`, `CONTROL_BITS` into fx.py. (2) `python -m
