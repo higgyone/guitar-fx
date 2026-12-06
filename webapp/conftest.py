@@ -77,8 +77,8 @@ def board_port(request: pytest.FixtureRequest) -> Iterator[object | None]:
 
 
 # The registers a test could change on the real board: everything but the
-# read-only ones. TODO: use the read_only flag once REGISTERS has it.
-WRITABLE = [name for name in server.fx.REGISTERS if name not in ("live", "version")]
+# read-only ones.
+WRITABLE = [name for name, register in server.fx.REGISTERS.items() if not register.read_only]
 
 
 def read_writable(port: object) -> dict[str, int]:
@@ -90,7 +90,7 @@ def read_writable(port: object) -> dict[str, int]:
     Returns:
         {name: raw value}.
     """
-    return {name: server.fx.read_reg(port, server.fx.REGISTERS[name][0]) for name in WRITABLE}
+    return {name: server.fx.read_reg(port, server.fx.REGISTERS[name].addr) for name in WRITABLE}
 
 
 def write_back(port: object, saved: dict[str, int]) -> None:
@@ -102,7 +102,7 @@ def write_back(port: object, saved: dict[str, int]) -> None:
     """
     try:
         for name, value in saved.items():
-            server.fx.write_reg(port, server.fx.REGISTERS[name][0], value)
+            server.fx.write_reg(port, server.fx.REGISTERS[name].addr, value)
     except (RuntimeError, OSError) as err:
         print(f"\nCOULDN'T PUT THE PEDAL BACK ({err}). Restore by hand with fx.py:")
         for name, value in saved.items():
@@ -131,7 +131,7 @@ def port_under_test(board_port: object | None) -> Iterator[object]:
     else:
         server.port = board_port
         saved = read_writable(board_port)
-        server.fx.write_reg(board_port, server.fx.REGISTERS["control"][0], 0)
+        server.fx.write_reg(board_port, server.fx.REGISTERS["control"].addr, 0)
         yield board_port
         server.port = board_port  # some tests swap the port; check the real board
         try:

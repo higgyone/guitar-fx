@@ -48,57 +48,9 @@ import fx  # noqa: E402 (must come after the sys.path line above)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-# TODO (user, fx.py): LIVE_BITS and SETTINGS repeat fx.show_status's bit
-# decoding and its list of names (and CONTROL_BITS is only a comment in
-# fx.py's REGISTERS). Move them into fx.py and use them in both
-# places, so they can't drift apart (code review 2026-12-06, item 6).
-
-# The live register (0x10), bit by bit (docs/uart.md, ctrl_regs v4).
-# name: bit number. "on" bits say what is really running, after the
-# switches / PC choice; "sw" bits are the board's switches.
-LIVE_BITS = {
-    "distortion_on": 0,
-    "soft_clip": 1,  # 1 = soft clip, 0 = hard clip
-    "tremolo_on": 2,
-    "tone_on": 3,
-    "sw0": 4,
-    "sw1": 5,
-    "sw2": 6,
-    "pc_control": 7,  # 1 = the PC decides, 0 = the switches decide
-    "sw3": 8,
-    "delay_on": 9,
-    "mod_delay_on": 10,
-}
-
-# The settings shown by /api/status, in signal order (as fx.py status).
-SETTINGS = [
-    "out_gain",
-    "drive_gain",
-    "threshold",
-    "tremolo_depth",
-    "tremolo_rate",
-    "mod_rate",
-    "mod_base",
-    "mod_depth",
-    "mod_feedback",
-    "mod_mix",
-    "delay_time",
-    "delay_feedback",
-    "delay_mix",
-]
-
-# The control register (0x00), bit by bit (docs/uart.md, ctrl_regs v4):
-# what the PC asks for. An effect bit only counts while pc_control is on;
-# delay and mod_delay have no board switch, so they only run under PC control.
-CONTROL_BITS = {
-    "distortion": 0,
-    "soft_clip": 1,  # 1 = soft clip, 0 = hard clip
-    "tremolo": 2,
-    "tone": 3,
-    "delay": 4,
-    "mod_delay": 5,
-    "pc_control": 7,  # 1 = the PC decides, 0 = the board's switches decide
-}
+# The live bits, the settings list and the control bits come from fx.py
+# (fx.LIVE_BITS, fx.SETTINGS, fx.CONTROL_BITS), so fx.py status and the web
+# app can't disagree.
 
 app = FastAPI(title="guitar-fx")
 
@@ -193,8 +145,7 @@ def read_registers(names: list[str]) -> dict[str, int]:
     values = {}
     with board() as p:
         for name in names:
-            reg, _fmt = fx.REGISTERS[name]
-            values[name] = fx.read_reg(p, reg)
+            values[name] = fx.read_reg(p, fx.REGISTERS[name].addr)
     return values
 
 
@@ -203,7 +154,7 @@ def decode_bits(value: int, bits: dict[str, int]) -> dict[str, bool]:
 
     Args:
         value: the raw 16-bit register value.
-        bits: {name: bit number}, e.g. CONTROL_BITS.
+        bits: {name: bit number}, e.g. fx.CONTROL_BITS.
 
     Returns:
         {name: True if that bit is 1}.
@@ -220,10 +171,15 @@ def decode_bits(value: int, bits: dict[str, int]) -> dict[str, bool]:
 
 @app.get("/api/registers")
 def list_registers() -> list[dict]:
-    """List every register: name, number and format (so the page can build itself)."""
+    """List every register: name, number, format, read-only (so the page can build itself)."""
     return [
-        {"name": name, "number": f"0x{reg:02X}", "format": fmt}
-        for name, (reg, fmt) in fx.REGISTERS.items()
+        {
+            "name": name,
+            "number": f"0x{register.addr:02X}",
+            "format": register.fmt,
+            "read_only": register.read_only,
+        }
+        for name, register in fx.REGISTERS.items()
     ]
 
 
@@ -239,7 +195,7 @@ def get_register(name: str) -> dict:
     """
     check_name(name)
     raw = read_registers([name])[name]
-    _reg, fmt = fx.REGISTERS[name]
+    fmt = fx.REGISTERS[name].fmt
     return {"register": name, "raw": raw, "text": fx.from_raw(fmt, raw)}
 
 
@@ -253,17 +209,17 @@ def get_status() -> dict:
          "control": {bit name: true / false}   what the PC asks for,
          "settings": {name: {raw, text}}}.
     """
-    values = read_registers(["version", "live", "control", *SETTINGS])
+    values = read_registers(["version", "live", "control", *fx.SETTINGS])
     settings = {}
-    for name in SETTINGS:
-        _reg, fmt = fx.REGISTERS[name]
+    for name in fx.SETTINGS:
+        fmt = fx.REGISTERS[name].fmt
         settings[name] = {"raw": values[name], "text": fx.from_raw(fmt, values[name])}
     return {
         "version": values["version"],
         "version_expected": fx.EXPECTED_VERSION,
         "version_ok": values["version"] == fx.EXPECTED_VERSION,
-        "live": decode_bits(values["live"], LIVE_BITS),
-        "control": decode_bits(values["control"], CONTROL_BITS),
+        "live": decode_bits(values["live"], fx.LIVE_BITS),
+        "control": decode_bits(values["control"], fx.CONTROL_BITS),
         "settings": settings,
     }
 
@@ -290,30 +246,30 @@ def put_control_bit(bit: str, body: SwitchBody) -> dict:
     can't change control in between and have its change undone.
 
     Args:
-        bit: a key of CONTROL_BITS, e.g. "tremolo" or "pc_control".
+        bit: a key of fx.CONTROL_BITS, e.g. "tremolo" or "pc_control".
         body: {"on": true / false}.
 
     Returns:
         The control register after the write, read back from the board:
         {"control": {bit name: true / false}, "raw": n}.
     """
-    if bit not in CONTROL_BITS:
+    if bit not in fx.CONTROL_BITS:
         raise HTTPException(
             status_code=404,
             detail={
                 "bit": bit,
                 "error": f"there is no control bit called {bit!r}",
-                "hint": f"the control bits are: {', '.join(CONTROL_BITS)}",
+                "hint": f"the control bits are: {', '.join(fx.CONTROL_BITS)}",
             },
         )
-    reg, _fmt = fx.REGISTERS["control"]
-    mask = 1 << CONTROL_BITS[bit]  # e.g. tremolo, bit 2: 0b100
+    reg = fx.REGISTERS["control"].addr
+    mask = 1 << fx.CONTROL_BITS[bit]  # e.g. tremolo, bit 2: 0b100
     with board() as p:
         old = fx.read_reg(p, reg)
         new = old | mask if body.on else old & ~mask  # set or clear just this bit
         fx.write_reg(p, reg, new)
         after = fx.read_reg(p, reg)  # read back (Q4.3): what the board really holds
-    return {"control": decode_bits(after, CONTROL_BITS), "raw": after}
+    return {"control": decode_bits(after, fx.CONTROL_BITS), "raw": after}
 
 
 @app.get("/")
@@ -333,10 +289,9 @@ def check_version() -> None:
     fx.py / ctrl_regs changed on one side only. The server still starts
     (the page shows the warning too), so you can look at what's there.
     """
-    reg, _fmt = fx.REGISTERS["version"]
     try:
         with port_lock:
-            version = fx.read_reg(port, reg)
+            version = fx.read_reg(port, fx.REGISTERS["version"].addr)
     except (RuntimeError, OSError) as err:
         print(f"WARNING: couldn't read the board's version: {err}")
         return

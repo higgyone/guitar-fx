@@ -23,7 +23,7 @@ from fake_fpga import ACK, FakeFpga
 client = TestClient(server.app)
 
 # The control register's bits, from docs/uart.md (ctrl_regs v4). Written out
-# here on purpose, not taken from server.CONTROL_BITS: a test that copied the
+# here on purpose, not taken from fx.CONTROL_BITS: a test that copied the
 # server's table would agree with any mistake in it.
 DOC_CONTROL_BITS = {
     "distortion": 0,
@@ -94,7 +94,14 @@ def test_register_list_has_every_register() -> None:
     names = [r["name"] for r in reply.json()]
     assert names == list(server.fx.REGISTERS)
     delay_time = next(r for r in reply.json() if r["name"] == "delay_time")
-    assert delay_time == {"name": "delay_time", "number": "0x06", "format": "delay"}
+    assert delay_time == {
+        "name": "delay_time",
+        "number": "0x06",
+        "format": "delay",
+        "read_only": False,
+    }
+    read_only = [r["name"] for r in reply.json() if r["read_only"]]
+    assert read_only == ["live", "version"]
 
 
 # --- The page ------------------------------------------------------------------
@@ -227,7 +234,7 @@ def test_status_after_reset(fake: FakeFpga) -> None:
 def test_status_lists_every_setting_in_signal_order() -> None:
     """Every setting is there, in the server's signal order (the page relies on it)."""
     settings = client.get("/api/status").json()["settings"]
-    assert list(settings) == server.SETTINGS
+    assert list(settings) == server.fx.SETTINGS
     assert len(settings) == 13
 
 

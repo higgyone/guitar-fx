@@ -139,7 +139,18 @@ drift apart; a `Register` just names its format. Both as
 `@dataclass(frozen=True)`; `read_only: bool = False` so only `live` and
 `version` mention it. Places that unpack or index the old tuples (each
 fails loudly once REGISTERS holds dataclasses): fx.py 5, server.py 6,
-conftest.py 3. A NAK that still reaches the board then really is a bug
+conftest.py 3.
+
+**What server.py / conftest.py now expect from fx.py** (branch
+`webapp-dataclass`, Claude's half done 2026-12-06; the user writes fx.py
+on the same branch, and the tests go green when both halves are there):
+- `REGISTERS[name].addr`, `.fmt`, `.read_only` (only `live` and
+  `version` are read-only);
+- `LIVE_BITS`, `SETTINGS`, `CONTROL_BITS`, with the same names and
+  contents as the copies that were in server.py (see `git show
+  webapp-spec:webapp/server.py`), and used by fx.py's `show_status` too;
+- the format table (unit, decimals) isn't used by the server yet: its
+  names are the user's choice, the server follows. A NAK that still reaches the board then really is a bug
 (fx.py and ctrl_regs disagree).
 
 Q4.3 After a write, read the register back and return it? (The board
