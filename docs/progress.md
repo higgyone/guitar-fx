@@ -265,15 +265,25 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
   is the only way the store add can overflow), 3000 random samples, reset,
   latency. **10 506 checks pass in GHDL.** Samples can be 6 clocks apart,
   not 5. Ten mutations all fail it.
-- 🔧 `rtl/allpass_filter.vhd`: skeleton (Claude, 2026-12-04). It has the
-  header, the entity (`g_length` 605, `g_addr_bits` 10), the signals and
-  the assert. **Next, for the user:** section 1 (buffer, as in the comb),
-  section 2 (both sums, saturated at 25 bits: `out = bufout - in`,
-  `write = in + shift_right(bufout, 1)`, an arithmetic shift, not a
-  gain_stage; reset as the outer `if`, since it drives `s_wr_en`),
-  section 3 (pointer).
+- ✅ `rtl/allpass_filter.vhd` (user, 2026-12-06; skeleton and comments by
+  Claude). Buffer as in the comb; one `process_sum` with both sums at 25
+  bits, saturated (`bufout - in`, `in + shift_right(bufout, 1)`), reset
+  the outer `if` (it drives `s_wr_en`); pointer. Latency 1, samples at
+  least 3 clocks apart. Slips fixed in review: the write sum and
+  `sample_out_valid <= '1'` were missing at first; comments copied from
+  the comb ("no new store", "both parts are ready") didn't fit.
+- ✅ `sim/allpass_filter_tb.vhd` (Claude): two DUTs (lengths 5 and 605),
+  an in-file model (floor halving done with integers, not a copy of
+  `shift_right`), impulse (-0.5 at once, then 0.5 / 0.25 / 0.125 every
+  605), 40 golden values from `allpass_fixed` (both sums saturate; -5
+  halves to -3, where a gain_stage would give -2), 3000 random samples,
+  resets between samples and mid-sample (edges 0..3; a reset at the valid
+  edge drops the sample), latency. **12 432 checks pass in xsim** (GHDL
+  still to run on the laptop). Eleven mutations all fail it, including
+  round-to-nearest and samples 2 clocks apart. Lesson: zeros can't empty
+  an all-pass buffer (floor-halving a negative stops at -1), so the TB
+  flushes with inputs of -(bufout / 2).
 - **Then:**
-  - `allpass_filter_tb` (Claude) against `allpass_fixed`.
   - A reverb top: 8 combs, the 4 all-passes chained by valid, the dry/wet
     mix, the input `>> 6`, and clamps on feedback and damp.
   - ctrl_regs registers, top, `fx.py`, the PR, and a board test on the

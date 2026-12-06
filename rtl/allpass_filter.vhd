@@ -67,24 +67,99 @@ begin
         report "allpass_filter: g_length must be less than the buffer, 2**g_addr_bits"
         severity failure;
 
--- ---- 1. Buffer --------------------------------------------------------
--- TODO: s_rd_addr, g_length behind s_wr_ptr, and the ram process: write
---   s_wr_data at s_wr_ptr when s_wr_en, read s_ram_rdata from s_rd_addr
---   every clock. The same as comb_filter's section 1.
+    -- ---- 1. Buffer --------------------------------------------------------
 
--- ---- 2. The two sums --------------------------------------------------
--- TODO: process sums. Defaults every clock: sample_out_valid <= '0',
---   s_wr_en <= '0'. On sample_in_valid:
---     sample_out <= saturated s_ram_rdata - sample_in   (bufout - in:
---                   the order matters, the other way flips every output)
---     s_wr_data  <= saturated sample_in + shift_right(s_ram_rdata, 1)
---     sample_out_valid <= '1', s_wr_en <= '1'
---   Each sum at 25 bits (resize both sides first), then the clamp to
---   2**23 - 1 .. -2**23, as comb_filter's write_add. sample_in is only
---   needed on its valid clock, so no s_dry.
+    -- The read address: g_length slots behind the write pointer. The
+    -- subtraction wraps at 2**g_addr_bits by itself, so it is right even
+    -- when s_wr_ptr < g_length.
+    s_rd_addr <= s_wr_ptr - to_unsigned(g_length, g_addr_bits);
 
--- ---- 3. Pointer -------------------------------------------------------
--- TODO: process pointer, as comb_filter's: s_wr_ptr + 1 on s_wr_en
---   (wraps by itself); reset (the outer if) puts it back to 0.
+    -- The block RAM, the same pattern as comb_filter: write on s_wr_en,
+    -- registered read every clock (so s_ram_rdata holds the next sample's
+    -- bufout long before it arrives). No reset: the RAM starts as silence.
+    ram : process (clk) is
+    begin
+
+        if rising_edge(clk) then
+            if (s_wr_en = '1') then
+                s_ram(to_integer(s_wr_ptr)) <= s_wr_data;  -- write
+            end if;
+            s_ram_rdata <= s_ram(to_integer(s_rd_addr));   -- read, every clock
+        end if;
+
+    end process ram;
+
+    -- ---- 2. The two sums --------------------------------------------------
+
+    -- Both sums on the sample's valid clock, from the same bufout (already
+    -- in s_ram_rdata) and sample_in (needed only now, so no s_dry):
+    --   sample_out = bufout - in        (the order matters: in - bufout
+    --                                    would flip every output)
+    --   s_wr_data  = in + bufout / 2    (the feedback, written back)
+    -- Each at 25 bits, so it can't wrap, then saturated to Q1.23 (bufout -
+    -- in can reach 2x full scale, in + bufout / 2 1.5x). sample_out_valid
+    -- and s_wr_en are '1' for one clock; the RAM write and the pointer
+    -- follow on the next edge.
+    -- Reset is the outer if because this process drives s_wr_en: a write
+    -- must not start during reset (comb_filter_tb test 9 found that bug in
+    -- the comb). Clearing sample_out isn't needed, but does no harm.
+    process_sum : process (clk) is
+
+        variable v_sub : signed(24 downto 0); -- bufout - in, 1 bit wider: can't wrap
+        variable v_sum : signed(24 downto 0); -- in + bufout / 2, 1 bit wider: can't wrap
+
+    begin
+
+        if rising_edge(clk) then
+            sample_out_valid <= '0';                                                      -- default: no output
+            s_wr_en          <= '0';                                                      -- default: no write
+            if (reset = '1') then
+                sample_out <= (others => '0');
+            elsif (sample_in_valid = '1') then                                            -- a new sample
+                v_sub := resize(s_ram_rdata, 25) - resize(sample_in, 25);
+                -- / 2 as an arithmetic shift: rounds down, as the model's
+                -- >> 1 (a gain_stage at 0.5 would round to nearest)
+                v_sum := resize(sample_in, 25) + resize(shift_right(s_ram_rdata, 1), 25);
+
+                if (v_sub > to_signed(2 ** 23 - 1, 24)) then                              -- above the Q1.23 max
+                    sample_out <= to_signed(2 ** 23 - 1, 24);
+                elsif (v_sub < to_signed(-2 ** 23, 24)) then                              -- below the Q1.23 min
+                    sample_out <= to_signed(-2 ** 23, 24);
+                else
+                    sample_out <= resize(v_sub, 24);                                      -- fits: back to 24 bits
+                end if;
+
+                if (v_sum > to_signed(2 ** 23 - 1, 24)) then                              -- above the Q1.23 max
+                    s_wr_data <= to_signed(2 ** 23 - 1, 24);
+                elsif (v_sum < to_signed(-2 ** 23, 24)) then                              -- below the Q1.23 min
+                    s_wr_data <= to_signed(-2 ** 23, 24);
+                else
+                    s_wr_data <= resize(v_sum, 24);                                       -- fits: back to 24 bits
+                end if;
+
+                s_wr_en          <= '1';
+                sample_out_valid <= '1';
+            end if;
+        end if;
+
+    end process process_sum;
+
+    -- ---- 3. Pointer -------------------------------------------------------
+
+    -- The write pointer moves on with the write, on the same edge, so the
+    -- RAM process (same edge) still writes at the old address. It wraps at
+    -- 2**g_addr_bits by itself; reset puts it back to 0.
+    pointer : process (clk) is
+    begin
+
+        if rising_edge(clk) then
+            if (reset = '1') then
+                s_wr_ptr <= (others => '0');
+            elsif (s_wr_en = '1') then
+                s_wr_ptr <= s_wr_ptr + 1;      -- wraps at 1024 by itself
+            end if;
+        end if;
+
+    end process pointer;
 
 end architecture rtl;
