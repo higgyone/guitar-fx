@@ -138,6 +138,43 @@ SETTINGS = [
 ]
 
 
+# --- Formats: unit and decimal places (docs/webapp.md Q4.3) -----------------
+# One entry per format name used in REGISTERS. from_raw formats its text from
+# here, and the web app sends the unit and the rounded number from here, so
+# the command line and the page round the same way.
+# Step 3 (docs/fx_dataclass_task.md). Names: Format (unit, decimals) and FORMATS;
+# the web app reads them too.
+
+
+@dataclass(frozen=True)
+class Format:
+    """How one register format is shown: its unit and how many decimal places.
+
+    Attributes:
+        unit: the unit after the number, e.g. "Hz" or "ms"; "" for none.
+        decimals: decimal places to round to; not used by "bits" and "raw",
+            which aren't decimal numbers.
+    """
+
+    unit: str
+    decimals: int
+
+
+# name: Format(unit, decimals). Today's from_raw decimals (commit 1, output
+# unchanged); to be lowered to sensible values in commit 2.
+FORMATS = {
+    "bits": Format("", 0),  # printed in binary, 11 digits: decimals unused
+    "q3_13": Format("", 5),  # out_gain, drive_gain
+    "q0_16": Format("", 5),  # threshold
+    "q1_15": Format("", 5),  # tremolo_depth, delay_mix, mod_mix
+    "rate": Format("Hz", 4),  # tremolo_rate, mod_rate
+    "delay": Format("ms", 3),  # delay_time
+    "feedback": Format("", 5),  # delay_feedback, mod_feedback
+    "mod_ms": Format("ms", 3),  # mod_base, mod_depth
+    "raw": Format("", 0),  # printed as an integer: decimals unused
+}
+
+
 class Port(Protocol):
     """Anything that can send and receive bytes: a pyserial Serial or the fake FPGA."""
 
@@ -519,6 +556,39 @@ def to_raw(fmt: str, text: str) -> int:
     return value
 
 
+def raw_to_number(fmt: str, value: int) -> float:
+    """Convert a register's 16 bits to its number in the format's unit, not rounded.
+
+    The scaling half of from_raw, on its own: the web app needs the number
+    (Q4.3: {"value": 8.0, "unit": "Hz"}), not text.
+
+    Args:
+        fmt: the register's format from REGISTERS; not "bits" or "raw".
+        value: the 16-bit value read back.
+
+    Returns:
+        The value in the format's unit, e.g. 7.9994 for "rate" (Hz).
+
+    Raises:
+        ValueError: for a format with no number ("bits", "raw", or unknown).
+    """
+    if fmt == "q3_13":
+        return q3_13_to_gain(value)
+    if fmt == "q0_16":
+        return q0_16_to_threshold(value)
+    if fmt == "q1_15":
+        return q1_15_to_depth(value)
+    if fmt == "rate":
+        return reg_to_rate(value)
+    if fmt == "delay":
+        return reg_to_delay(value)
+    if fmt == "feedback":
+        return q1_15_to_depth(value)  # same scaling as the depth
+    if fmt == "mod_ms":
+        return reg_to_mod_ms(value)
+    raise ValueError(f"no number for format {fmt!r}")  # bits, raw, or a typo
+
+
 def from_raw(fmt: str, value: int) -> str:
     """Convert a register's 16 bits to text to print.
 
@@ -527,25 +597,22 @@ def from_raw(fmt: str, value: int) -> str:
         value: the 16-bit value read back.
 
     Returns:
-        The value as text: a gain or threshold as a decimal, bits in binary.
+        The value as text: bits in binary, raw as an integer, everything else
+        as a number rounded to FORMATS' decimal places, then its unit if any.
+
+    Raises:
+        ValueError: for a format that isn't in FORMATS (from raw_to_number).
     """
-    if fmt == "q3_13":
-        return f"{q3_13_to_gain(value):.5f}"
-    if fmt == "q0_16":
-        return f"{q0_16_to_threshold(value):.5f}"
-    if fmt == "q1_15":
-        return f"{q1_15_to_depth(value):.5f}"
-    if fmt == "rate":
-        return f"{reg_to_rate(value):.4f} Hz"
-    if fmt == "delay":
-        return f"{reg_to_delay(value):.3f} ms"
-    if fmt == "feedback":
-        return f"{q1_15_to_depth(value):.5f}"  # same scaling as the depth
-    if fmt == "mod_ms":
-        return f"{reg_to_mod_ms(value):.3f} ms"
+    # Not decimal numbers: FORMATS' decimals don't apply.
     if fmt == "bits":
         return f"0b{value:011b}"  # 11 binary digits (bits 0..10): easy to see which are on
-    return str(value)
+    if fmt == "raw":
+        return str(value)
+
+    number = raw_to_number(fmt, value)  # the scaling, e.g. 7.9994 (Hz)
+    shown = FORMATS[fmt]
+    text = f"{number:.{shown.decimals}f}"  # e.g. .4f for "rate"
+    return f"{text} {shown.unit}" if shown.unit else text
 
 
 def show_status(port: Port) -> None:
