@@ -187,6 +187,10 @@ class Port(Protocol):
         """Receive up to size bytes; fewer (maybe none) if the timeout runs out."""
         ...
 
+    def reset_input_buffer(self) -> None:
+        """Throw away any received bytes not read yet (e.g. a reply that came too late)."""
+        ...
+
 
 # --- Step 1: conversions -----------------------------------------------------
 
@@ -472,6 +476,11 @@ def send_command(port: Port, byte1: int, value: int) -> bytes:
     """
     packet = bytes([byte1, (value >> 8) & 0xFF, value & 0xFF])  # value high byte, value low byte
     for _attempt in range(TRIES):
+        # Throw away anything already waiting: a reply that came after an
+        # earlier read gave up (even this command's last try) would
+        # otherwise be taken as this answer, and every later read would be
+        # one reply behind. Before every try, not once per command.
+        port.reset_input_buffer()
         port.write(packet)
         reply = port.read(1)  # one byte, or b"" if nothing came in time
         if not reply:  # b"": nothing within the timeout

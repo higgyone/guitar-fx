@@ -80,6 +80,14 @@ class FakeFpga:
         """
         self._tx += data
 
+    def reset_input_buffer(self) -> None:
+        """Throw away the reply bytes waiting, as pyserial's reset_input_buffer does.
+
+        Only the replies (the PC's input); a half-received command stays, as
+        it would in the FPGA.
+        """
+        self._tx.clear()
+
     def _live(self) -> int:
         """Register 0x10: effects (0..3), SW0..SW2 (4..6), PC (7), SW3 (8), delay (9), mod (10).
 

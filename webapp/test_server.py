@@ -369,20 +369,11 @@ def test_bad_body_is_422(body: dict) -> None:
 # --- Known bug, for the user to fix in fx.py -----------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="fx.send_command doesn't clear the receive buffer yet (docs/webapp.md section 8)",
-)
 def test_late_reply_does_not_shift_later_reads(fake: FakeFpga) -> None:
     """A reply that arrived after fx.py stopped waiting must not be taken as the next answer.
 
-    Expected to FAIL until send_command clears the receive buffer first.
-    strict=True: when your fix makes it pass, pytest reports it ("XPASS")
-    as a failure, to remind you to delete this xfail marker.
-    raises=AssertionError: only a wrong value counts as the expected
-    failure. A half-done fix that crashes (e.g. FakeFpga missing
-    reset_input_buffer) fails the run, so it can't hide here.
+    send_command clears the receive buffer before each try, so the stray
+    reply is thrown away and the read gets its own answer.
     """
     fake.inject_late_reply(bytes([ACK, 0x12, 0x34]))  # a late reply left in the buffer
     reply = client.get("/api/registers/version")
