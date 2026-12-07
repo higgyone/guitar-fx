@@ -71,19 +71,31 @@ every session (either PC); update it at the end.**
   review-agent passes on the code and one on the tests, all fixed; details
   in webapp.md section 8. Try: `pip install -r model\requirements.txt`,
   `.venv\Scripts\python webapp\server.py --fake`, http://127.0.0.1:8000.
-  **Next (laptop, user): follow [fx_dataclass_task.md](fx_dataclass_task.md)
-  on branch `webapp-dataclass`** (Claude's server half is already there;
-  tests fail until the fx.py half is in, then 37 pass). In short: (1) the fx.py changes in webapp.md section 8:
-  `Register` dataclass with `read_only`; units + decimals per format;
-  clear the receive buffer in `send_command` (the strict xfail flips);
-  move `LIVE_BITS`, `SETTINGS`, `CONTROL_BITS` into fx.py. (2) `python -m
-  serial.tools.list_ports -v` with the Arty plugged in: its VID / PID
-  (Q3.2). (3) Then Claude: `PUT /api/registers/{name}` and the sliders.
+  **Done 2026-12-07 (laptop): [fx_dataclass_task.md](fx_dataclass_task.md)
+  on branch `webapp-dataclass`** (user, with Claude doing the boilerplate
+  on request): step 1 `Register(addr, fmt, read_only)`, `write` refuses
+  `live` / `version` before sending; step 2 `LIVE_BITS`, `CONTROL_BITS`,
+  `SETTINGS` in fx.py, `show_status` reads the live bits by name
+  (`is_set` / `on`) and loops over `SETTINGS` (output checked unchanged);
+  step 3 `Format(unit, decimals)` + `FORMATS` and `raw_to_number` (the
+  scaling alone, for the server), `from_raw` built from them, sensible
+  decimals (`5.00 Hz`, `250.0 ms`, `1.00 ms`, `0.50`, gains / threshold 4
+  places); step 4 `send_command` clears the receive buffer before every
+  try (`reset_input_buffer` in `Port` and `FakeFpga`), the late-reply
+  test no longer xfail. Code review after: fx.py catches a pulled cable
+  (`OSError`) too, the self-test checks every format has a `FORMATS`
+  entry, comments put back on `CONTROL_BITS`; a late reply can still give
+  one wrong answer (comment says so). **37 tests pass**; Python checks
+  green. **Next:** (1) merge `webapp-dataclass` into `webapp-spec`. (2)
+  `python -m serial.tools.list_ports -v` with the Arty plugged in: its
+  VID / PID (Q3.2). (3) Then Claude: `PUT /api/registers/{name}` and the
+  sliders (value = `round(raw_to_number(...), FORMATS[fmt].decimals)`,
+  unit from `FORMATS`).
   **Bump `fx.EXPECTED_VERSION` with every ctrl_regs version.**
   **End of session 2026-12-06 (phone):** Q5.1 (home-network security)
   decided in webapp.md; only Q3.2 (USB IDs, needs the board) is open. Two
-  branches: `webapp-spec` (green) and `webapp-dataclass` (red until the
-  fx.py half is done; then merge it into `webapp-spec`). Reverb questions
+  branches: `webapp-spec` and `webapp-dataclass` (fx.py half done
+  2026-12-07, see above; merge it into `webapp-spec`). Reverb questions
   waiting (thread, 2026-12-06): worst case of `bufout - in`, `shift_right`
   vs a 0.5 gain_stage on -3, the block RAM budget for 8 combs + 4
   all-passes, and comb_filter's reset question (in the reverb section on

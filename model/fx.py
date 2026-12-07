@@ -107,15 +107,16 @@ LIVE_BITS = {
 # The control register (0x00, written by the PC), bit by bit: name -> bit
 # number. What the PC asks for; the board only follows it while pc_control
 # is 1. Not the live layout (delay is bit 4 here, bit 9 there). No bit 6.
+# delay and mod_delay have no board switch, so they only run under PC control.
 # Used by the web app (PUT /api/control/{bit}).
 CONTROL_BITS = {
     "distortion": 0,
     "soft_clip": 1,  # 1 = soft clip, 0 = hard clip
     "tremolo": 2,
     "tone": 3,
-    "delay": 4,
-    "mod_delay": 5,
-    "pc_control": 7,
+    "delay": 4,  # PC only: no switch
+    "mod_delay": 5,  # PC only: no switch
+    "pc_control": 7,  # 1 = the PC decides, 0 = the board's switches decide
 }
 
 # The settings, in signal order (gain, tremolo, mod delay, delay): the order
@@ -142,8 +143,8 @@ SETTINGS = [
 # One entry per format name used in REGISTERS. from_raw formats its text from
 # here, and the web app sends the unit and the rounded number from here, so
 # the command line and the page round the same way.
-# Step 3 (docs/fx_dataclass_task.md). Names: Format (unit, decimals) and FORMATS;
-# the web app reads them too.
+# A new format needs an entry here and a branch in raw_to_number; the
+# self-test checks every REGISTERS format is here.
 
 
 @dataclass(frozen=True)
@@ -165,8 +166,8 @@ class Format:
 # value is still there for debugging.
 FORMATS = {
     "bits": Format("", 0),  # printed in binary, 11 digits: decimals unused
-    "q3_13": Format("", 3),  # out_gain, drive_gain: 0.031 (out_gain is often small)
-    "q0_16": Format("", 3),  # threshold: 0.125
+    "q3_13": Format("", 4),  # out_gain, drive_gain: 0.0312 (out_gain is small: -60 dB is 0.0010)
+    "q0_16": Format("", 4),  # threshold: 0.1250 (low thresholds go below 0.001)
     "q1_15": Format("", 2),  # tremolo_depth, delay_mix, mod_mix: 0.50
     "rate": Format("Hz", 2),  # tremolo_rate, mod_rate: 5.00 Hz (a step is ~0.003 Hz)
     "delay": Format("ms", 1),  # delay_time: 250.0 ms (a sample is ~0.021 ms)
@@ -480,6 +481,9 @@ def send_command(port: Port, byte1: int, value: int) -> bytes:
         # earlier read gave up (even this command's last try) would
         # otherwise be taken as this answer, and every later read would be
         # one reply behind. Before every try, not once per command.
+        # It narrows the problem, it doesn't close it: a late reply that
+        # lands after this line and before read(1) is still taken, but only
+        # for this one answer (the next command clears it again).
         port.reset_input_buffer()
         port.write(packet)
         reply = port.read(1)  # one byte, or b"" if nothing came in time
@@ -711,6 +715,8 @@ def main() -> None:
             show_status(port)
     except (RuntimeError, ValueError) as err:
         raise SystemExit(f"error: {err}") from err
+    except OSError as err:  # pyserial's SerialException: the port itself failed (cable pulled)
+        raise SystemExit(f"error: the COM port stopped working: {err}") from err
 
 
 def self_test() -> None:
@@ -750,7 +756,9 @@ def self_test() -> None:
     # Step 4: helpers.
     assert to_raw("q3_13", "0.5") == 0x1000
     assert to_raw("bits", "0x85") == 0x85
-    assert from_raw("q0_16", 0x2000) == "0.125"
+    assert from_raw("q0_16", 0x2000) == "0.1250"
+    # Every format in REGISTERS has an entry in FORMATS (else from_raw: KeyError).
+    assert {register.fmt for register in REGISTERS.values()} <= set(FORMATS)
     print("to_raw / from_raw ok")
 
     # Stage 2: tremolo depth and rate.

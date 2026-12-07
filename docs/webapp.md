@@ -169,11 +169,14 @@ and the raw register for debugging, e.g.
 {"register": "tremolo_rate", "value": 8.0, "unit": "Hz", "raw": 1789}
 ```
 
-(Raw value illustrative.) Note: `fx.py`'s `from_raw` returns text with
-the unit glued on (`"7.9994 Hz"`), fine for printing but not for a
-slider, so the server needs the number and the unit separately. Decide
-when coding: one table of formats (unit + decimal places) shared by
-`from_raw` and the server, so the two can't drift apart.
+(Raw value illustrative.) **Done 2026-12-07 (fx.py, branch
+`webapp-dataclass`):** one table of formats shared by `from_raw` and the
+server, so the two can't drift apart. `fx.FORMATS` maps each format name
+to `fx.Format(unit, decimals)` (rate 2 places, delay 1, mod_ms 2, depth /
+mix / feedback 2, gains and threshold 4); `fx.raw_to_number(fmt, raw)`
+gives the unrounded number (the scaling alone). `from_raw` is built from
+the two, so the command line now prints `"8.00 Hz"`. The server's reply:
+`round(raw_to_number(...), FORMATS[fmt].decimals)` and `FORMATS[fmt].unit`.
 
 Q4.4 The `control` register is bits. Send the whole 16-bit value, or one
 endpoint per effect (on / off) that does the read-modify-write on the
@@ -320,7 +323,7 @@ removed, a stray write to 0x01 on the board: all caught.
    `webapp/static/index.html` + `app.js` (read-only cards, 1 s refresh);
    Pico CSS 2.1.1 (MIT) copied into `webapp/static/` so it works offline.
    Values are still fx.py's text; numbers + units come with Q4.3's format
-   table.
+   table (now in fx.py: `FORMATS`, `raw_to_number`, 2026-12-07).
    **Code review 2026-12-06** (a review agent): fixed by Claude in the
    server / page: a pulled cable (pyserial `SerialException`) now gives a
    verbose 503, not a bare 500; `/api/status` holds the lock once for all
@@ -331,6 +334,9 @@ removed, a stray write to 0x01 on the board: all caught.
    ids prefixed (`page-`, `live-`, `setting-`); a comment on why the
    endpoints are plain `def`. **For the user, in fx.py (with the
    `Register` dataclass):**
+   **All done 2026-12-07 on `webapp-dataclass`** (see progress.md), plus a
+   review pass: a pulled cable now gives `error:` in fx.py too, and the
+   self-test checks every format has a `FORMATS` entry.
    - `send_command`: clear the receive buffer before each command
      (`port.reset_input_buffer()`, and the same method on `FakeFpga`). A
      reply that arrives after the 0.1 s timeout otherwise stays in the

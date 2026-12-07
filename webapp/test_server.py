@@ -366,7 +366,7 @@ def test_bad_body_is_422(body: dict) -> None:
     assert client.put("/api/control/tone", json=body).status_code == 422
 
 
-# --- Known bug, for the user to fix in fx.py -----------------------------------
+# --- Late replies (fx.send_command clears the receive buffer) -----------------
 
 
 def test_late_reply_does_not_shift_later_reads(fake: FakeFpga) -> None:
