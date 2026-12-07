@@ -30,6 +30,25 @@ import sys
 from dataclasses import dataclass
 from typing import Protocol
 
+# --- Protocol constants ------------------------------------------------------
+
+ACK = 0x06  # done
+NAK = 0x15  # unknown register / read-only: don't resend
+CAN = 0x18  # command broken: resend
+READ_FLAG = 0x80  # byte 1 bit 7: this command is a read
+
+BAUD = 115200
+REPLY_TIMEOUT_S = 0.1  # wait this long for a reply before resending
+TRIES = 3  # attempts per command
+SAMPLE_RATE = 48000  # Hz: the LFO phase steps and the delay times are worked out for this
+DELAY_MAX = 0x7FFF  # samples: the longest delay (15 bits, about 682.6 ms)
+MOD_FRAC = 32  # mod delay base / depth are UQ11.5: samples x 2**5
+EXPECTED_VERSION = 4  # ctrl_regs version (register 0x7F) this map is for: bump together
+
+# --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
+# name: Register(register number, format, read_only).
+# Formats: "bits", "q3_13", "q0_16", "q1_15", "rate", "delay", "feedback", "mod_ms", "raw".
+
 
 @dataclass(frozen=True)
 class Register:
@@ -47,43 +66,24 @@ class Register:
     read_only: bool = False
 
 
-# --- Protocol constants ------------------------------------------------------
-
-ACK = 0x06  # done
-NAK = 0x15  # unknown register / read-only: don't resend
-CAN = 0x18  # command broken: resend
-READ_FLAG = 0x80  # byte 1 bit 7: this command is a read
-
-BAUD = 115200
-REPLY_TIMEOUT_S = 0.1  # wait this long for a reply before resending
-TRIES = 3  # attempts per command
-SAMPLE_RATE = 48000  # Hz: the LFO phase steps and the delay times are worked out for this
-DELAY_MAX = 0x7FFF  # samples: the longest delay (15 bits, about 682.6 ms)
-MOD_FRAC = 32  # mod delay base / depth are UQ11.5: samples x 2**5
-EXPECTED_VERSION = 4  # ctrl_regs version (register 0x7F) this map is for: bump together
-
-# --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
-# name: (register number, format).
-# Formats: "bits", "q3_13", "q0_16", "q1_15", "rate", "delay", "feedback", "mod_ms", "raw".
-
 REGISTERS = {
     # control: bit 0 distortion, 1 soft, 2 tremolo, 3 tone, 4 delay, 5 mod delay, 7 PC
-    "control": (0x00, "bits"),
-    "out_gain": (0x01, "q3_13"),
-    "drive_gain": (0x02, "q3_13"),
-    "threshold": (0x03, "q0_16"),
-    "tremolo_depth": (0x04, "q1_15"),  # 0.0 .. 1.0
-    "tremolo_rate": (0x05, "rate"),  # Hz; register = phase step / 256
-    "delay_time": (0x06, "delay"),  # ms; register = samples, 1 .. 0x7FFF
-    "delay_feedback": (0x07, "feedback"),  # 0.0 .. below 1.0 (Q1.15)
-    "delay_mix": (0x08, "q1_15"),  # 0.0 dry .. 1.0 echo only: the depth's format
-    "mod_rate": (0x09, "rate"),  # Hz: the tremolo rate's format
-    "mod_base": (0x0A, "mod_ms"),  # ms; register = samples x 32 (UQ11.5)
-    "mod_depth": (0x0B, "mod_ms"),  # ms; the sweep above the base, same format
-    "mod_feedback": (0x0C, "feedback"),  # 0.0 .. below 1.0: the delay feedback's format
-    "mod_mix": (0x0D, "q1_15"),  # 0.0 dry .. 1.0 wet only
-    "live": (0x10, "bits"),  # read only
-    "version": (0x7F, "raw"),  # read only
+    "control": Register(0x00, "bits"),
+    "out_gain": Register(0x01, "q3_13"),
+    "drive_gain": Register(0x02, "q3_13"),
+    "threshold": Register(0x03, "q0_16"),
+    "tremolo_depth": Register(0x04, "q1_15"),  # 0.0 .. 1.0
+    "tremolo_rate": Register(0x05, "rate"),  # Hz; register = phase step / 256
+    "delay_time": Register(0x06, "delay"),  # ms; register = samples, 1 .. 0x7FFF
+    "delay_feedback": Register(0x07, "feedback"),  # 0.0 .. below 1.0 (Q1.15)
+    "delay_mix": Register(0x08, "q1_15"),  # 0.0 dry .. 1.0 echo only: the depth's format
+    "mod_rate": Register(0x09, "rate"),  # Hz: the tremolo rate's format
+    "mod_base": Register(0x0A, "mod_ms"),  # ms; register = samples x 32 (UQ11.5)
+    "mod_depth": Register(0x0B, "mod_ms"),  # ms; the sweep above the base, same format
+    "mod_feedback": Register(0x0C, "feedback"),  # 0.0 .. below 1.0: the delay feedback's format
+    "mod_mix": Register(0x0D, "q1_15"),  # 0.0 dry .. 1.0 wet only
+    "live": Register(0x10, "bits", read_only=True),  # what is really running (switches or PC)
+    "version": Register(0x7F, "raw", read_only=True),  # ctrl_regs version, fixed in the bitstream
 }
 
 
@@ -508,8 +508,8 @@ def show_status(port: Port) -> None:
     Args:
         port: where to send.
     """
-    version = read_reg(port, REGISTERS["version"][0])
-    live = read_reg(port, REGISTERS["live"][0])
+    version = read_reg(port, REGISTERS["version"].addr)
+    live = read_reg(port, REGISTERS["live"].addr)
 
     def on(bit: int) -> str:
         """Return "on" or "off" for one bit of the live state."""
@@ -540,8 +540,8 @@ def show_status(port: Port) -> None:
         "delay_feedback",
         "delay_mix",
     ):
-        reg, fmt = REGISTERS[name]
-        print(f"{name + ':':<16} {from_raw(fmt, read_reg(port, reg))}")
+        register = REGISTERS[name]
+        print(f"{name + ':':<16} {from_raw(register.fmt, read_reg(port, register.addr))}")
 
 
 def main() -> None:
@@ -582,12 +582,14 @@ def main() -> None:
 
     try:
         if args.cmd == "write":
-            reg, fmt = REGISTERS[args.name]
-            write_reg(port, reg, to_raw(fmt, args.value))
+            register = REGISTERS[args.name]
+            if register.read_only:
+                raise ValueError(f"{args.name} is read-only: use read {args.name}")
+            write_reg(port, register.addr, to_raw(register.fmt, args.value))
             print("ok")
         elif args.cmd == "read":
-            reg, fmt = REGISTERS[args.name]
-            print(f"{args.name} = {from_raw(fmt, read_reg(port, reg))}")
+            register = REGISTERS[args.name]
+            print(f"{args.name} = {from_raw(register.fmt, read_reg(port, register.addr))}")
         else:
             show_status(port)
     except (RuntimeError, ValueError) as err:
