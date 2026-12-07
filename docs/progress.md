@@ -96,6 +96,11 @@ every session (either PC); update it at the end.**
   -v` with the Arty plugged in: its VID / PID (Q3.2). (2) On the board:
   `pytest webapp -v --board COMx`, and try the sliders by ear.
   **Bump `fx.EXPECTED_VERSION` with every ctrl_regs version.**
+  **End of session 2026-12-07 (laptop):** number boxes show the label's
+  decimal places (3.00, not 3); all web app work committed and pushed on
+  `webapp-spec` (38 commits ahead of `main`; PR to `main` after the board
+  test). Next on the laptop: reverb `allpass_filter` sections 1-3 (user,
+  branch `effect-reverb`), then `allpass_filter_tb` (Claude).
   **End of session 2026-12-06 (phone):** Q5.1 (home-network security)
   decided in webapp.md; only Q3.2 (USB IDs, needs the board) is open. Two
   branches: `webapp-spec` and `webapp-dataclass` (fx.py half done
