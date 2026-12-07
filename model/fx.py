@@ -86,6 +86,57 @@ REGISTERS = {
     "version": Register(0x7F, "raw", read_only=True),  # ctrl_regs version, fixed in the bitstream
 }
 
+# The live register (0x10, read only), bit by bit: name -> bit number.
+# "_on" bits say what is really running, after the switches / PC choice;
+# "sw" bits are the board's switches. Used by show_status and the web app.
+# sw3 is bit 8: added after bits 0..7 were taken.
+LIVE_BITS = {
+    "distortion_on": 0,
+    "soft_clip": 1,  # 1 = soft clip, 0 = hard clip
+    "tremolo_on": 2,
+    "tone_on": 3,
+    "sw0": 4,
+    "sw1": 5,
+    "sw2": 6,
+    "pc_control": 7,  # 1 = the PC decides, 0 = the switches decide
+    "sw3": 8,
+    "delay_on": 9,
+    "mod_delay_on": 10,
+}
+
+# The control register (0x00, written by the PC), bit by bit: name -> bit
+# number. What the PC asks for; the board only follows it while pc_control
+# is 1. Not the live layout (delay is bit 4 here, bit 9 there). No bit 6.
+# Used by the web app (PUT /api/control/{bit}).
+CONTROL_BITS = {
+    "distortion": 0,
+    "soft_clip": 1,  # 1 = soft clip, 0 = hard clip
+    "tremolo": 2,
+    "tone": 3,
+    "delay": 4,
+    "mod_delay": 5,
+    "pc_control": 7,
+}
+
+# The settings, in signal order (gain, tremolo, mod delay, delay): the order
+# fx.py status and the web page show them in. A list, not a tuple: a test
+# compares it with == to a list.
+SETTINGS = [
+    "out_gain",
+    "drive_gain",
+    "threshold",
+    "tremolo_depth",
+    "tremolo_rate",
+    "mod_rate",
+    "mod_base",
+    "mod_depth",
+    "mod_feedback",
+    "mod_mix",
+    "delay_time",
+    "delay_feedback",
+    "delay_mix",
+]
+
 
 class Port(Protocol):
     """Anything that can send and receive bytes: a pyserial Serial or the fake FPGA."""
@@ -500,10 +551,8 @@ def from_raw(fmt: str, value: int) -> str:
 def show_status(port: Port) -> None:
     """Print what the pedal is doing: version, live state and the settings.
 
-    Reads 0x7F (version) and 0x10 (live state: bits 0..3 effects actually
-    on, bits 4..6 switches SW0..SW2, bit 7 PC control, bit 8 switch SW3,
-    bit 9 delay actually on, bit 10 mod delay actually on), then the
-    settings.
+    Reads 0x7F (version) and 0x10 (live state, decoded bit by bit with
+    LIVE_BITS), then every register in SETTINGS, in that order.
 
     Args:
         port: where to send.
@@ -511,35 +560,26 @@ def show_status(port: Port) -> None:
     version = read_reg(port, REGISTERS["version"].addr)
     live = read_reg(port, REGISTERS["live"].addr)
 
-    def on(bit: int) -> str:
-        """Return "on" or "off" for one bit of the live state."""
-        return "on" if live & (1 << bit) else "off"
+    def is_set(name: str) -> bool:
+        """Return True if the live bit called name (a key of LIVE_BITS) is 1."""
+        bit = LIVE_BITS[name]  # e.g. "tremolo_on" -> 2
+        return bool(live & (1 << bit))  # live & 0b100 is 0 or 4: bool makes it False / True
+
+    def on(name: str) -> str:
+        """Return "on" or "off" for one live bit, by name (a key of LIVE_BITS)."""
+        return "on" if is_set(name) else "off"
 
     print(f"guitar-fx version {version}")
-    print(f"control:    {'PC' if live & 0x80 else 'switches'}")
-    kind = "soft" if live & 0x02 else "hard"
-    print(f"distortion: {on(0)} ({kind} clip)")
-    print(f"tremolo:    {on(2)}")
-    print(f"tone:       {on(3)}")
-    print(f"mod delay:  {on(10)} (PC only)")
-    print(f"delay:      {on(9)} (PC only)")
-    sw = [(live >> b) & 1 for b in (4, 5, 6, 8)]
+    print(f"control:    {'PC' if is_set('pc_control') else 'switches'}")
+    kind = "soft" if is_set("soft_clip") else "hard"
+    print(f"distortion: {on('distortion_on')} ({kind} clip)")
+    print(f"tremolo:    {on('tremolo_on')}")
+    print(f"tone:       {on('tone_on')}")
+    print(f"mod delay:  {on('mod_delay_on')} (PC only)")
+    print(f"delay:      {on('delay_on')} (PC only)")
+    sw = [int(is_set(name)) for name in ("sw0", "sw1", "sw2", "sw3")]  # 0 / 1, not False / True
     print(f"switches:   SW0 {sw[0]}  SW1 {sw[1]}  SW2 {sw[2]}  SW3 {sw[3]}")
-    for name in (
-        "out_gain",
-        "drive_gain",
-        "threshold",
-        "tremolo_depth",
-        "tremolo_rate",
-        "mod_rate",
-        "mod_base",
-        "mod_depth",
-        "mod_feedback",
-        "mod_mix",
-        "delay_time",
-        "delay_feedback",
-        "delay_mix",
-    ):
+    for name in SETTINGS:
         register = REGISTERS[name]
         print(f"{name + ':':<16} {from_raw(register.fmt, read_reg(port, register.addr))}")
 
