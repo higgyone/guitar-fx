@@ -108,9 +108,29 @@ def test_register_list_has_every_register() -> None:
         "number": "0x06",
         "format": "delay",
         "read_only": False,
+        "unit": "ms",
+        "decimals": 1,
+        "slider": {"min": 1.0, "max": 680.0, "step": 1.0},
     }
     read_only = [r["name"] for r in reply.json() if r["read_only"]]
     assert read_only == ["live", "version"]
+
+
+def test_every_setting_has_a_slider_and_nothing_else_does() -> None:
+    """The page builds a slider for each setting in fx.SETTINGS, and only those."""
+    with_slider = [r["name"] for r in client.get("/api/registers").json() if r["slider"]]
+    assert sorted(with_slider) == sorted(server.fx.SETTINGS)  # the list is in REGISTERS order
+
+
+@pytest.mark.parametrize("name", list(server.SLIDERS))
+def test_slider_ends_are_accepted_by_fx(name: str) -> None:
+    """Both ends of every slider convert without fx.py refusing them (else the page sends a 400)."""
+    low, high, step = server.SLIDERS[name]
+    assert low < high
+    assert 0 < step <= high - low
+    fmt = server.fx.REGISTERS[name].fmt
+    server.fx.to_raw(fmt, str(low))  # raises ValueError if out of range
+    server.fx.to_raw(fmt, str(high))
 
 
 # --- The page ------------------------------------------------------------------
@@ -129,11 +149,13 @@ def test_page_and_its_files_are_served() -> None:
 
 
 def test_read_one_register() -> None:
-    """A register reads back as a raw value and fx.py's text, in ms for a delay."""
+    """A register reads back as a number + unit, fx.py's text and the raw value."""
     reply = client.get("/api/registers/delay_time")
     assert reply.status_code == 200
-    assert 1 <= reply.json()["raw"] <= 0x7FFF
-    assert reply.json()["text"].endswith(" ms")
+    body = reply.json()
+    assert 1 <= body["raw"] <= 0x7FFF
+    assert body["unit"] == "ms"
+    assert body["text"] == f"{body['value']:.1f} ms"  # the number and the text agree
 
 
 def test_read_one_register_reads_the_right_one(fake: FakeFpga) -> None:
@@ -236,8 +258,10 @@ def test_status_after_reset(fake: FakeFpga) -> None:
     status = reply.json()
     assert status["live"]["pc_control"] is False
     assert not any(status["control"].values())
-    assert status["settings"]["tremolo_rate"]["text"] == "5.00 Hz"  # fx.FORMATS: rate to 2 places
+    rate = status["settings"]["tremolo_rate"]  # 1748 is 5.0011 Hz, rounded to 5.0
+    assert rate == {"value": 5.0, "unit": "Hz", "text": "5.00 Hz", "raw": 1748}
     assert status["settings"]["delay_time"]["raw"] == 12000  # 250 ms
+    assert status["settings"]["out_gain"]["value"] == 0.0312  # 0.03125 to fx.FORMATS' 4 places
 
 
 def test_status_lists_every_setting_in_signal_order() -> None:
@@ -364,6 +388,145 @@ def test_unknown_control_bit_is_404(fake: FakeFpga) -> None:
 def test_bad_body_is_422(body: dict) -> None:
     """Only a real JSON true / false is accepted (StrictBool); FastAPI sends the 422."""
     assert client.put("/api/control/tone", json=body).status_code == 422
+
+
+# --- PUT /api/registers/{name} -------------------------------------------------
+# Tests that change a setting carry @pytest.mark.writes_settings: on the
+# board, conftest then doesn't count the change as a mistake (it still puts
+# every setting back afterwards).
+
+
+@pytest.mark.writes_settings
+def test_set_a_register_and_read_it_back() -> None:
+    """8 Hz is stored as 7.9994 Hz; the reply shows what the board holds, rounded (Q4.3)."""
+    reply = client.put("/api/registers/tremolo_rate", json={"value": "8"})
+    assert reply.status_code == 200
+    body = reply.json()
+    assert body["register"] == "tremolo_rate"
+    assert body["value"] == 8.0
+    assert body["unit"] == "Hz"
+    assert body["text"] == "8.00 Hz"
+    assert body["raw"] == server.fx.rate_to_reg(8.0)
+    assert client.get("/api/registers/tremolo_rate").json()["raw"] == body["raw"]  # it stuck
+
+
+@pytest.mark.writes_settings
+@pytest.mark.parametrize("value", ["300", 300, 300.0])
+def test_value_can_be_text_or_a_number(value: object) -> None:
+    """{"value": "300"}, 300 and 300.0 all set the delay to 300 ms."""
+    reply = client.put("/api/registers/delay_time", json={"value": value})
+    assert reply.status_code == 200
+    assert reply.json()["value"] == 300.0
+
+
+@pytest.mark.writes_settings
+def test_set_control_as_a_whole() -> None:
+    """The control register is "bits": value is the raw number (0x84 = PC + tremolo), no unit."""
+    reply = client.put("/api/registers/control", json={"value": "0x84"})
+    assert reply.json()["value"] == 0x84
+    assert reply.json()["unit"] == ""
+    assert client.get("/api/status").json()["control"]["tremolo"] is True
+
+
+@pytest.mark.parametrize("name", ["version", "live"])
+def test_read_only_register_is_405_and_never_reaches_the_board(fake: FakeFpga, name: str) -> None:
+    """A read-only register is refused by the server (not NAKed by the board), with Allow: GET."""
+    reply = client.put(f"/api/registers/{name}", json={"value": "1"})
+    assert reply.status_code == 405
+    assert reply.headers["allow"] == "GET"
+    assert "read-only" in reply.json()["detail"]["error"]
+    assert fake.commands == 0
+
+
+def test_unknown_register_put_is_404(fake: FakeFpga) -> None:
+    """An unknown name is refused before the board, as for GET."""
+    reply = client.put("/api/registers/reverb_size", json={"value": "1"})
+    assert reply.status_code == 404
+    assert fake.commands == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("delay_feedback", "1.0"),
+        ("delay_time", "0"),
+        ("tremolo_depth", "1.5"),
+        ("delay_mix", "loud"),
+        ("delay_time", "inf"),  # round(inf) raised OverflowError: a bare 500 before
+        ("out_gain", "nan"),
+        ("tremolo_rate", "1e400"),  # a float too big: inf
+    ],
+)
+def test_bad_value_is_400_with_fx_message(fake: FakeFpga, name: str, value: str) -> None:
+    """fx.py's conversion refuses it: 400, fx.py's own message, the page's range, nothing sent."""
+    reply = client.put(f"/api/registers/{name}", json={"value": value})
+    assert reply.status_code == 400
+    detail = reply.json()["detail"]
+    assert detail["register"] == name
+    assert detail["value"] == value
+    with pytest.raises(ValueError) as fx_error:
+        server.fx.to_raw(server.fx.REGISTERS[name].fmt, value)
+    assert detail["error"] == str(fx_error.value)  # not reworded
+    assert "range" in detail["hint"]
+    assert fake.commands == 0
+
+
+def test_bad_control_value_hint_says_what_it_takes(fake: FakeFpga) -> None:
+    """The control register has no slider: its 400 hint says what a bits register takes."""
+    reply = client.put("/api/registers/control", json={"value": "on"})
+    assert reply.status_code == 400
+    assert "0x" in reply.json()["detail"]["hint"]
+    assert fake.commands == 0
+
+
+@pytest.mark.writes_settings
+def test_whole_number_float_works_for_control() -> None:
+    """A JSON 132.0 is the whole number 132, also for a bits register (int() can't read "132.0")."""
+    reply = client.put("/api/registers/control", json={"value": 132.0})
+    assert reply.status_code == 200
+    assert reply.json()["raw"] == 132
+
+
+@pytest.mark.parametrize(
+    "body", [{"value": True}, {"value": None}, {"value": [1]}, {"valu": "1"}, {}]
+)
+def test_bad_put_body_is_422(fake: FakeFpga, body: dict) -> None:
+    """Only text or a number is accepted (strict: true is not 1); FastAPI sends the 422."""
+    assert client.put("/api/registers/delay_mix", json=body).status_code == 422
+    assert fake.commands == 0
+
+
+def test_put_reply_is_what_the_board_holds(fake: FakeFpga) -> None:
+    """The board ACKs but keeps its old value: the reply says so (read back, not echoed)."""
+    fake.ignore_next_write()
+    reply = client.put("/api/registers/delay_mix", json={"value": "0.9"})
+    assert reply.status_code == 200
+    assert reply.json()["value"] == 0.5  # the fake's default, unchanged
+
+
+def test_put_nak_is_503_and_releases_the_lock(fake: FakeFpga) -> None:
+    """The write gets a NAK: 503 with fx.py's message, the lock is free, nothing changed."""
+    fake.nak_next_write()
+    reply = client.put("/api/registers/delay_mix", json={"value": "0.9"})
+    assert reply.status_code == 503
+    assert "NAK" in reply.json()["detail"]["error"]
+    assert fake.regs[0x08] == 16384
+    assert not server.port_lock.locked()
+
+
+def test_put_to_a_silent_board_is_503() -> None:
+    """Nothing answers: 503, as for reads."""
+    server.port = SilentPort()
+    assert client.put("/api/registers/delay_mix", json={"value": "0.9"}).status_code == 503
+
+
+@pytest.mark.writes_settings
+def test_put_takes_the_lock_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The write and its read-back are one turn of the lock: nothing can land between them."""
+    lock = CountingLock()
+    monkeypatch.setattr(server, "port_lock", lock)
+    assert client.put("/api/registers/delay_mix", json={"value": "0.9"}).status_code == 200
+    assert lock.times_taken == 1
 
 
 # --- Late replies (fx.send_command clears the receive buffer) -----------------

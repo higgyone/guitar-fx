@@ -86,11 +86,15 @@ every session (either PC); update it at the end.**
   (`OSError`) too, the self-test checks every format has a `FORMATS`
   entry, comments put back on `CONTROL_BITS`; a late reply can still give
   one wrong answer (comment says so). **37 tests pass**; Python checks
-  green. **Next:** (1) merge `webapp-dataclass` into `webapp-spec`. (2)
-  `python -m serial.tools.list_ports -v` with the Arty plugged in: its
-  VID / PID (Q3.2). (3) Then Claude: `PUT /api/registers/{name}` and the
-  sliders (value = `round(raw_to_number(...), FORMATS[fmt].decimals)`,
-  unit from `FORMATS`).
+  green. Merged into `webapp-spec` (fast-forward) and the branch deleted.
+  **Sliders done 2026-12-07 (Claude, laptop, fake FPGA):**
+  `PUT /api/registers/{name}`, value + unit in every reply, a slider +
+  number box + read-back label per setting; 77 tests pass; tried in the
+  browser (number box, drag, a refused value). Code review: 5 findings,
+  all fixed (incl. `fx.to_raw` now refuses `inf` / `nan`). Details in
+  webapp.md section 8. **Next:** (1) `python -m serial.tools.list_ports
+  -v` with the Arty plugged in: its VID / PID (Q3.2). (2) On the board:
+  `pytest webapp -v --board COMx`, and try the sliders by ear.
   **Bump `fx.EXPECTED_VERSION` with every ctrl_regs version.**
   **End of session 2026-12-06 (phone):** Q5.1 (home-network security)
   decided in webapp.md; only Q3.2 (USB IDs, needs the board) is open. Two

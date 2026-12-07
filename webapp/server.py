@@ -11,15 +11,17 @@ Run (repo root, PowerShell):
 then open http://127.0.0.1:8000 in a browser. http://127.0.0.1:8000/docs
 lists every endpoint and lets you try them by hand.
 
-Endpoints so far (docs/webapp.md section 4):
-    GET /api/registers          the register list (name, number, format)
+Endpoints (docs/webapp.md section 4):
+    GET /api/registers          the register list (name, number, format, read-only, slider range)
     GET /api/registers/{name}   one register, read from the board
+    PUT /api/registers/{name}   set one register: {"value": "8"}; replies with the read-back
     GET /api/status             what the pedal is doing: version, live bits, every setting
     PUT /api/control/{bit}      turn one effect (or PC control) on / off: {"on": true}
 
+Values go out as a number + unit, rounded to fx.FORMATS' decimal places
+(Q4.3), with fx.py's text and the raw register next to them.
+
 Still to do (docs/webapp.md section 8):
-    - PUT /api/registers/{name} (needs the Register dataclass with read_only in fx.py)
-    - values as numbers + units, rounded (Q4.3), instead of fx.py's text
     - find the Arty's COM port by its USB IDs (Q3.2), --port as the override
 
 Plumbing, not DSP: written by Claude (CLAUDE.md allows non-DSP tooling).
@@ -36,7 +38,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, StrictBool, StrictFloat, StrictInt, StrictStr
 
 # fx.py and fake_fpga.py live in model/, which isn't a Python package: put
 # that folder on the import path so "import fx" finds them, the same way
@@ -51,6 +53,28 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 # The live bits, the settings list and the control bits come from fx.py
 # (fx.LIVE_BITS, fx.SETTINGS, fx.CONTROL_BITS), so fx.py status and the web
 # app can't disagree.
+
+# The page's slider for each setting, in the setting's unit: (min, max,
+# step). Only the page uses these: they are what a hand on a slider
+# needs, not the register's limits (fx.py's conversions check those, and
+# the number box next to each slider can type anything they accept).
+# Every end must be accepted by fx.to_raw (a test checks it). Same order
+# as fx.SETTINGS.
+SLIDERS = {
+    "out_gain": (0.0, 1.0, 0.001),  # small on purpose: the output is often turned well down
+    "drive_gain": (0.0, 3.99, 0.01),  # Q3.13 tops out just under 4.0
+    "threshold": (0.0, 0.99, 0.001),  # just under 1.0
+    "tremolo_depth": (0.0, 1.0, 0.01),
+    "tremolo_rate": (0.1, 20.0, 0.05),  # Hz; the register goes to ~187 Hz, past any tremolo
+    "mod_rate": (0.05, 5.0, 0.01),  # Hz: chorus sweeps are slow
+    "mod_base": (0.0, 30.0, 0.05),  # ms: flanger under ~5, chorus ~10 .. 30
+    "mod_depth": (0.0, 10.0, 0.05),  # ms of sweep above the base
+    "mod_feedback": (0.0, 0.95, 0.01),  # must stay below 1.0 (it would never die away)
+    "mod_mix": (0.0, 1.0, 0.01),
+    "delay_time": (1.0, 680.0, 1.0),  # ms; the buffer holds 682.6 ms
+    "delay_feedback": (0.0, 0.95, 0.01),
+    "delay_mix": (0.0, 1.0, 0.01),
+}
 
 app = FastAPI(title="guitar-fx")
 
@@ -149,6 +173,26 @@ def read_registers(names: list[str]) -> dict[str, int]:
     return values
 
 
+def shown(name: str, raw: int) -> dict:
+    """Everything the page shows for one register value (Q4.3).
+
+    Args:
+        name: a key of fx.REGISTERS.
+        raw: the 16-bit value read from the board.
+
+    Returns:
+        {"value": number in the unit, rounded to fx.FORMATS' places,
+         "unit": "Hz" / "ms" / "", "text": fx.py's text, "raw": raw}.
+        "bits" and "raw" registers aren't scaled: value is the raw number.
+    """
+    fmt = fx.REGISTERS[name].fmt
+    if fmt in ("bits", "raw"):
+        value: float = raw
+    else:
+        value = round(fx.raw_to_number(fmt, raw), fx.FORMATS[fmt].decimals)
+    return {"value": value, "unit": fx.FORMATS[fmt].unit, "text": fx.from_raw(fmt, raw), "raw": raw}
+
+
 def decode_bits(value: int, bits: dict[str, int]) -> dict[str, bool]:
     """Split a register into named on / off bits.
 
@@ -171,16 +215,32 @@ def decode_bits(value: int, bits: dict[str, int]) -> dict[str, bool]:
 
 @app.get("/api/registers")
 def list_registers() -> list[dict]:
-    """List every register: name, number, format, read-only (so the page can build itself)."""
-    return [
-        {
-            "name": name,
-            "number": f"0x{register.addr:02X}",
-            "format": register.fmt,
-            "read_only": register.read_only,
-        }
-        for name, register in fx.REGISTERS.items()
-    ]
+    """List every register, so the page can build itself.
+
+    Returns:
+        One entry per register: name, number, format, read_only, unit,
+        decimals (fx.FORMATS' places, so the page's number box shows 3.00,
+        not 3, as the label does), and slider ({"min", "max", "step"} in the
+        unit; null if the page has no slider for it).
+    """
+    registers = []
+    for name, register in fx.REGISTERS.items():
+        slider = None
+        if name in SLIDERS:
+            low, high, step = SLIDERS[name]
+            slider = {"min": low, "max": high, "step": step}
+        registers.append(
+            {
+                "name": name,
+                "number": f"0x{register.addr:02X}",
+                "format": register.fmt,
+                "read_only": register.read_only,
+                "unit": fx.FORMATS[register.fmt].unit,
+                "decimals": fx.FORMATS[register.fmt].decimals,  # the page's box shows this many
+                "slider": slider,
+            }
+        )
+    return registers
 
 
 @app.get("/api/registers/{name}")
@@ -191,12 +251,83 @@ def get_register(name: str) -> dict:
         name: the register, e.g. "tremolo_rate".
 
     Returns:
-        The register's name, raw value and fx.py's text for it.
+        {"register": name, "value", "unit", "text", "raw"} (see shown()).
     """
     check_name(name)
     raw = read_registers([name])[name]
-    fmt = fx.REGISTERS[name].fmt
-    return {"register": name, "raw": raw, "text": fx.from_raw(fmt, raw)}
+    return {"register": name, **shown(name, raw)}
+
+
+class ValueBody(BaseModel):
+    """The body of PUT /api/registers/{name}: {"value": "8"} or {"value": 8}.
+
+    The value goes to fx.to_raw as text, as if typed on the fx.py command
+    line, so the page and the command line accept and refuse the same
+    things with the same messages. A JSON number is turned into text first.
+    Strict types: true / false and null are refused (422), not taken as 1 / 0.
+    """
+
+    value: StrictStr | StrictInt | StrictFloat
+
+
+@app.put("/api/registers/{name}")
+def put_register(name: str, body: ValueBody) -> dict:
+    """Set one register, then read it back (Q4.3).
+
+    Checks, in order, all before the board: the name (404), read-only (405),
+    the value through fx.py's conversion (400, with fx.py's own message).
+    Then the write and the read-back in one "with board()" (503 if the
+    board fails), so nothing else lands between them.
+
+    Args:
+        name: the register, e.g. "tremolo_rate".
+        body: {"value": "8"}, in the register's unit (Hz for a rate).
+
+    Returns:
+        {"register": name, "value", "unit", "text", "raw"}: what the board
+        holds after the write, which can differ a little from what was sent
+        (8 Hz is stored as 7.9994 Hz, shown rounded as 8.0).
+    """
+    check_name(name)
+    register = fx.REGISTERS[name]
+    if register.read_only:
+        raise HTTPException(
+            status_code=405,
+            headers={"Allow": "GET"},  # HTTP says a 405 lists what does work
+            detail={
+                "register": name,
+                "error": f"{name} is read-only: the board only reports it",
+                "hint": f"GET /api/registers/{name} reads it",
+            },
+        )
+    value = body.value
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)  # 132.0 -> "132": a "bits" register reads text with int()
+    text = str(value)
+    try:
+        raw = fx.to_raw(register.fmt, text)
+    except ValueError as err:
+        if register.fmt in ("bits", "raw"):
+            hint = "a whole number 0 .. 65535: decimal, 0x.. hex or 0b.. binary (e.g. 0x85)"
+        else:
+            hint = "GET /api/registers lists each setting's slider range"
+        if name in SLIDERS:
+            low, high, _step = SLIDERS[name]
+            unit = fx.FORMATS[register.fmt].unit
+            hint = f"the page's range is {low} .. {high} {unit}".rstrip()
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "register": name,
+                "value": text,
+                "error": str(err),  # fx.py's own message, not reworded
+                "hint": hint,
+            },
+        ) from err
+    with board() as p:
+        fx.write_reg(p, register.addr, raw)
+        after = fx.read_reg(p, register.addr)  # what the board really holds
+    return {"register": name, **shown(name, after)}
 
 
 @app.get("/api/status")
@@ -207,13 +338,10 @@ def get_status() -> dict:
         {"version": n, "version_expected": n, "version_ok": true / false,
          "live": {bit name: true / false}      what is really running,
          "control": {bit name: true / false}   what the PC asks for,
-         "settings": {name: {raw, text}}}.
+         "settings": {name: {value, unit, text, raw}}}   (see shown()).
     """
     values = read_registers(["version", "live", "control", *fx.SETTINGS])
-    settings = {}
-    for name in fx.SETTINGS:
-        fmt = fx.REGISTERS[name].fmt
-        settings[name] = {"raw": values[name], "text": fx.from_raw(fmt, values[name])}
+    settings = {name: shown(name, values[name]) for name in fx.SETTINGS}
     return {
         "version": values["version"],
         "version_expected": fx.EXPECTED_VERSION,

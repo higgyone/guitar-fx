@@ -5,8 +5,8 @@
   so the page works with no internet. Pico styles plain HTML elements
   (cards are <article>, switches are <input type="checkbox" role="switch">),
   so the HTML needs almost no classes.
-  Switches write with PUT /api/control/{bit}; sliders come with
-  PUT /api/registers/{name}.
+  Switches write with PUT /api/control/{bit}; sliders and number boxes
+  with PUT /api/registers/{name}.
 -->
 <html lang="en" data-theme="dark">
 <head>
@@ -33,7 +33,7 @@
                 that is all off, so the pedal goes clean). Off: the board's switches
                 decide, and delay / chorus can't run (they have no board switch).
             </small>
-            <!-- The result of the last switch click; the refresh doesn't overwrite it. -->
+            <!-- The result of the last switch or setting change; the refresh doesn't overwrite it. -->
             <p id="page-action"></p>
         </header>
 

@@ -35,6 +35,19 @@ import server  # noqa: E402 (must come after the sys.path line above)
 from fake_fpga import FakeFpga  # noqa: E402 (model/ is on the path once server is imported)
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    """Register the writes_settings marker (so pytest doesn't warn it is unknown).
+
+    Args:
+        config: pytest's configuration.
+    """
+    config.addinivalue_line(
+        "markers",
+        "writes_settings: the test changes settings on purpose (on the board, "
+        "the changed-settings check is skipped; they are still put back)",
+    )
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     """Add --board COMx to pytest's command line.
 
@@ -111,15 +124,17 @@ def write_back(port: object, saved: dict[str, int]) -> None:
 
 
 @pytest.fixture(autouse=True)
-def port_under_test(board_port: object | None) -> Iterator[object]:
+def port_under_test(board_port: object | None, request: pytest.FixtureRequest) -> Iterator[object]:
     """Give each test the port to use: a fresh fake FPGA, or the real board.
 
     Real board: save every writable register, clear control (switches in
     charge, nothing on: the same start as a fresh fake). After the test,
-    check no setting other than control changed, then write them all back.
+    check no setting other than control changed (unless the test is marked
+    writes_settings), then write them all back.
 
     Args:
         board_port: the board's open port, or None for the fake.
+        request: pytest's view of this test (gives its markers).
 
     Yields:
         The port the server is using for this test.
@@ -139,7 +154,8 @@ def port_under_test(board_port: object | None) -> Iterator[object]:
             changed = [n for n in WRITABLE if n != "control" and after[n] != saved[n]]
         finally:
             write_back(board_port, saved)
-        assert not changed, f"the test changed these settings on the board: {changed}"
+        if request.node.get_closest_marker("writes_settings") is None:
+            assert not changed, f"the test changed these settings on the board: {changed}"
     server.port = None
     assert not server.port_lock.locked(), "a test left the port lock held"
 

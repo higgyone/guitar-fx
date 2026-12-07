@@ -2,8 +2,14 @@
 //
 // Asks the server for /api/status about once a second (Q6.3) and shows it,
 // one card per effect in signal order (Q6.1). The switches (each effect on /
-// off, and PC control at the top) write with PUT /api/control/{bit}. The
-// sliders come with PUT /api/registers/{name}.
+// off, and PC control at the top) write with PUT /api/control/{bit}.
+//
+// Each setting has a slider, a number box and a read-back label. Both write
+// with PUT /api/registers/{name}: the slider on every move (Q6.2, the
+// "input" event), the number box when you press Enter or leave it. The
+// reply (what the board really holds, rounded by the server) only goes in
+// the label (Q6.5); the slider and the box move only from the status
+// refresh, and not while you are using them.
 //
 // Each card shows two things for an effect, which can differ:
 //   the switch = what the PC asks for (the control register);
@@ -45,8 +51,24 @@ const REFRESH_MS = 1000; // wait this long after one status reply before asking 
 // out, while the values show "?".
 
 // Element ids are prefixed so names can't clash: "live-tremolo_on" for a
-// live bit, "setting-delay_time" for a setting, "switch-tremolo" for a
-// switch, "page-..." for the header.
+// live bit, "setting-delay_time" for a setting's read-back label,
+// "slider-..." and "box-..." for its slider and number box, "switch-tremolo"
+// for a switch, "page-..." for the header.
+
+// Each setting's slider range, unit and decimal places, from GET
+// /api/registers (filled in by loadRegisters before the cards are built):
+// {name: {slider, unit, decimals}}.
+const REGISTERS = {};
+
+// Per setting: is a PUT on its way, and the newest value waiting to go
+// after it. A slider fires dozens of "input" events a second; sending one at
+// a time and only the newest of those that piled up keeps the writes in
+// order and skips the in-between values (docs/webapp.md Q5.2, Q6.2).
+// lastReply: when its last PUT reply came back (performance.now()), so a
+// status asked for before that can't put the old value back (it may have
+// read the board before the write).
+// {name: {inFlight, waiting: "text" or null, dragging, lastReply: ms}}
+const SENDING = {};
 
 // Make one element with some text in it. textContent (not innerHTML) puts
 // the text in as plain text, so nothing in it can be taken as HTML.
@@ -102,12 +124,137 @@ function buildCards() {
         }
 
         for (const name of effect.settings) {
-            const line = makeElement("p", `${name}: `);
-            line.appendChild(makeElement("strong", "?", `setting-${name}`));
-            article.appendChild(line);
+            article.appendChild(makeSetting(name));
         }
         cards.appendChild(article);
     }
+
+    // A release anywhere on the page ends any slider drag.
+    window.addEventListener("pointerup", () => {
+        for (const state of Object.values(SENDING)) {
+            state.dragging = false;
+        }
+    });
+}
+
+// Make one setting: its name and read-back label on one line, then the
+// slider and the number box. Both start greyed out until the first status.
+function makeSetting(name) {
+    const info = REGISTERS[name];
+    const unit = info.unit ? ` (${info.unit})` : "";
+    SENDING[name] = { inFlight: false, waiting: null, dragging: false, lastReply: 0 };
+
+    const block = document.createElement("div");
+    const line = makeElement("label", `${name}${unit}: `);
+    line.appendChild(makeElement("strong", "?", `setting-${name}`));
+    block.appendChild(line);
+
+    const row = document.createElement("div");
+    row.setAttribute("role", "group"); // Pico puts a group's children side by side
+
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.id = `slider-${name}`;
+    slider.min = info.slider.min;
+    slider.max = info.slider.max;
+    slider.step = info.slider.step;
+    slider.disabled = true;
+    slider.setAttribute("aria-label", name);
+
+    const box = document.createElement("input");
+    box.type = "number";
+    box.id = `box-${name}`;
+    box.step = "any"; // the number box takes anything fx.py accepts, not just slider steps
+    box.disabled = true;
+    box.setAttribute("aria-label", `${name} value`);
+
+    // Slider: send on every move, and copy the value into the box as you go.
+    // dragging: set on press; cleared on "change" (fires on release) and by
+    // the one page-wide pointerup listener in buildCards (the pointer can
+    // leave the slider while dragging).
+    slider.addEventListener("pointerdown", () => (SENDING[name].dragging = true));
+    slider.addEventListener("change", () => (SENDING[name].dragging = false));
+    slider.addEventListener("input", () => {
+        box.value = fixed(name, slider.value);
+        sendSetting(name, slider.value);
+    });
+    // Number box: "change" fires on Enter or when the box loses focus.
+    box.addEventListener("change", () => {
+        if (box.value !== "") {
+            sendSetting(name, box.value);
+        }
+    });
+
+    row.appendChild(slider);
+    row.appendChild(box);
+    block.appendChild(row);
+    return block;
+}
+
+// A setting's value as text with its format's decimal places (fx.FORMATS),
+// so the number box matches the label: 3.00, not 3, for a 2-place format.
+function fixed(name, value) {
+    return Number(value).toFixed(REGISTERS[name].decimals);
+}
+
+// Is this setting being used right now? Then the status refresh leaves its
+// slider and box alone, so it can't pull them back under your hand.
+function settingBusy(name) {
+    const state = SENDING[name];
+    const box = document.getElementById(`box-${name}`);
+    return state.dragging || state.inFlight || state.waiting !== null || document.activeElement === box;
+}
+
+// Send one setting: PUT /api/registers/{name} with {"value": "text"}.
+// Only one PUT per setting at a time: a value that comes while one is on its
+// way waits, and replaces any value already waiting (only the newest goes).
+async function sendSetting(name, text) {
+    const state = SENDING[name];
+    if (state.inFlight) {
+        state.waiting = text;
+        return;
+    }
+    state.inFlight = true;
+    const result = await askServer(`/api/registers/${name}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: text }),
+    });
+    state.inFlight = false;
+    state.lastReply = performance.now();
+
+    const action = document.getElementById("page-action");
+    if (result.ok) {
+        // The read-back goes in the label only (Q6.5), never the slider.
+        document.getElementById(`setting-${name}`).textContent = result.body.text;
+        action.textContent = `Last change: ${name} ${result.body.text}`;
+    } else {
+        action.textContent = `Last change FAILED: ${name} = ${text}: ${result.error}`;
+    }
+
+    if (state.waiting !== null) {
+        const next = state.waiting;
+        state.waiting = null;
+        sendSetting(name, next);
+    }
+}
+
+// Put a setting's value from the status on the page: the label, slider and
+// box, unless someone is using the setting, or its last PUT reply came back
+// after this status was asked for (askedAt): then the status may hold the
+// value from before the write, and would pull everything back for a second.
+// The next refresh brings it.
+function showSetting(name, setting, askedAt) {
+    const slider = document.getElementById(`slider-${name}`);
+    const box = document.getElementById(`box-${name}`);
+    slider.disabled = false;
+    box.disabled = false;
+    if (settingBusy(name) || SENDING[name].lastReply > askedAt) {
+        return;
+    }
+    document.getElementById(`setting-${name}`).textContent = setting.text;
+    slider.value = setting.value; // a value past the slider's ends sits at the end
+    box.value = fixed(name, setting.value);
 }
 
 // Set every switch from the control register (what the PC asks for).
@@ -125,7 +272,8 @@ function showSwitches(control) {
 }
 
 // Put one status reply on the page.
-function showStatus(status) {
+// askedAt: when this status was asked for (performance.now()).
+function showStatus(status, askedAt) {
     document.getElementById("page-version").textContent = status.version;
     // The board and fx.py must agree on the register map (version 0x7F).
     const warning = document.getElementById("page-version-warning");
@@ -144,7 +292,7 @@ function showStatus(status) {
             document.getElementById(`live-${effect.liveBit}`).textContent = ` running: ${running}`;
         }
         for (const name of effect.settings) {
-            document.getElementById(`setting-${name}`).textContent = status.settings[name].text;
+            showSetting(name, status.settings[name], askedAt);
         }
     }
     const clipping = status.live.soft_clip ? "soft" : "hard";
@@ -165,6 +313,8 @@ function clearValues() {
         }
         for (const name of effect.settings) {
             document.getElementById(`setting-${name}`).textContent = "?";
+            document.getElementById(`slider-${name}`).disabled = true;
+            document.getElementById(`box-${name}`).disabled = true;
         }
     }
     document.getElementById("live-soft_clip").textContent = "clipping: ?";
@@ -193,7 +343,14 @@ async function askServer(url, options) {
     }
 
     if (!reply.ok) {
-        return { ok: false, error: `error ${reply.status}: ${JSON.stringify(body.detail)}` };
+        // Our own errors have "error" and "hint" (Q4.2): show those as words.
+        // FastAPI's 422 (a list) or anything else: show it as it came.
+        const detail = body.detail;
+        if (detail && typeof detail.error === "string") {
+            const hint = detail.hint ? ` (${detail.hint})` : "";
+            return { ok: false, error: `error ${reply.status}: ${detail.error}${hint}` };
+        }
+        return { ok: false, error: `error ${reply.status}: ${JSON.stringify(detail)}` };
     }
     return { ok: true, body: body };
 }
@@ -229,9 +386,10 @@ async function setControlBit(bit, input) {
 // This line ("page-message") is about the connection only.
 async function refreshOnce() {
     const message = document.getElementById("page-message");
+    const askedAt = performance.now();
     const result = await askServer("/api/status");
     if (result.ok) {
-        showStatus(result.body);
+        showStatus(result.body, askedAt);
         message.textContent = "connected";
     } else {
         clearValues();
@@ -247,5 +405,31 @@ async function refreshForever() {
     setTimeout(refreshForever, REFRESH_MS);
 }
 
-buildCards();
-refreshForever();
+// Get the slider ranges and units (GET /api/registers) once at the start;
+// try again every few seconds until the server answers, since the cards
+// can't be built without them.
+async function loadRegisters() {
+    const result = await askServer("/api/registers");
+    if (!result.ok) {
+        document.getElementById("page-message").textContent = result.error;
+        return false;
+    }
+    for (const register of result.body) {
+        REGISTERS[register.name] = {
+            slider: register.slider,
+            unit: register.unit,
+            decimals: register.decimals,
+        };
+    }
+    return true;
+}
+
+async function start() {
+    while (!(await loadRegisters())) {
+        await new Promise((resolve) => setTimeout(resolve, 3 * REFRESH_MS));
+    }
+    buildCards();
+    refreshForever();
+}
+
+start();

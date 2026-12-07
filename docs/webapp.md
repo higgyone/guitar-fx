@@ -367,6 +367,27 @@ removed, a stray write to 0x01 on the board: all caught.
    error.
 4. `PUT /api/registers/{name}` + errors + tests.
 5. The page: one effect card first (tremolo), then the rest.
+   **4 and 5 done 2026-12-07 (Claude):** `PUT /api/registers/{name}` with
+   `{"value": "8"}` (text or a JSON number; true / null → 422): 404, 405
+   (read-only, `Allow: GET`), 400 (fx.py's own message + the slider
+   range), all before the board; write + read-back in one lock; reply
+   `{register, value, unit, text, raw}`. `/api/status` and
+   `GET /api/registers/{name}` carry the same `value` / `unit` / `text` /
+   `raw`. `/api/registers` gives each setting's `unit` and `slider`
+   (`server.SLIDERS`: min / max / step per setting, page-only; a test
+   checks fx.py accepts both ends). The page: each setting has a slider
+   (sends on `input`), a number box (sends on Enter / leaving it) and the
+   read-back label (Q6.5); one PUT per setting at a time, only the newest
+   waiting value goes next; the status refresh doesn't move a slider or
+   box being used. Tests: 77 (marker `writes_settings` lets the board
+   run keep a test's setting changes; they are still put back).
+   **Code review 2026-12-07, all fixed:** a status asked for before a
+   setting's last PUT reply is ignored for that setting (it could hold the
+   value from before the write and snap the slider back); `fx.to_raw`
+   refuses `inf` / `nan` / `1e400` with a ValueError (round(inf) raised
+   OverflowError: a 500 on the server, a traceback in fx.py); a JSON
+   `132.0` counts as 132 for control; control's 400 hint says what it
+   takes; one page-wide pointerup listener.
 6. On the board.
 7. Later: WebSocket for live state, presets.
 

@@ -26,6 +26,7 @@ arguments: self-test.
 """
 
 import argparse
+import math
 import sys
 from dataclasses import dataclass
 from typing import Protocol
@@ -548,8 +549,15 @@ def to_raw(fmt: str, text: str) -> int:
         The 16-bit value to write.
 
     Raises:
-        ValueError: the value does not fit the format.
+        ValueError: the value does not fit the format, or isn't a finite
+            number ("inf", "nan", "1e400").
     """
+    if fmt not in ("bits", "raw"):
+        # float() accepts "inf" and "nan"; the conversions' round() would then
+        # raise OverflowError (not ValueError), which callers don't catch.
+        number = float(text)
+        if not math.isfinite(number):
+            raise ValueError(f"{text} is not a finite number")
     if fmt == "q3_13":
         return gain_to_q3_13(float(text))
     if fmt == "q0_16":
