@@ -236,7 +236,7 @@ def test_status_after_reset(fake: FakeFpga) -> None:
     status = reply.json()
     assert status["live"]["pc_control"] is False
     assert not any(status["control"].values())
-    assert status["settings"]["tremolo_rate"]["text"] == "5.0011 Hz"
+    assert status["settings"]["tremolo_rate"]["text"] == "5.00 Hz"  # fx.FORMATS: rate to 2 places
     assert status["settings"]["delay_time"]["raw"] == 12000  # 250 ms
 
 

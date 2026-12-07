@@ -160,17 +160,18 @@ class Format:
     decimals: int
 
 
-# name: Format(unit, decimals). Today's from_raw decimals (commit 1, output
-# unchanged); to be lowered to sensible values in commit 2.
+# name: Format(unit, decimals). Decimals are what can be set or heard, not
+# the register's full precision (Q4.3: 8.00 Hz, not 7.9994 Hz); the raw
+# value is still there for debugging.
 FORMATS = {
     "bits": Format("", 0),  # printed in binary, 11 digits: decimals unused
-    "q3_13": Format("", 5),  # out_gain, drive_gain
-    "q0_16": Format("", 5),  # threshold
-    "q1_15": Format("", 5),  # tremolo_depth, delay_mix, mod_mix
-    "rate": Format("Hz", 4),  # tremolo_rate, mod_rate
-    "delay": Format("ms", 3),  # delay_time
-    "feedback": Format("", 5),  # delay_feedback, mod_feedback
-    "mod_ms": Format("ms", 3),  # mod_base, mod_depth
+    "q3_13": Format("", 3),  # out_gain, drive_gain: 0.031 (out_gain is often small)
+    "q0_16": Format("", 3),  # threshold: 0.125
+    "q1_15": Format("", 2),  # tremolo_depth, delay_mix, mod_mix: 0.50
+    "rate": Format("Hz", 2),  # tremolo_rate, mod_rate: 5.00 Hz (a step is ~0.003 Hz)
+    "delay": Format("ms", 1),  # delay_time: 250.0 ms (a sample is ~0.021 ms)
+    "feedback": Format("", 2),  # delay_feedback, mod_feedback: 0.50
+    "mod_ms": Format("ms", 2),  # mod_base, mod_depth: 1.00 ms (flanger bases go below 1 ms)
     "raw": Format("", 0),  # printed as an integer: decimals unused
 }
 
@@ -740,7 +741,7 @@ def self_test() -> None:
     # Step 4: helpers.
     assert to_raw("q3_13", "0.5") == 0x1000
     assert to_raw("bits", "0x85") == 0x85
-    assert from_raw("q0_16", 0x2000) == "0.12500"
+    assert from_raw("q0_16", 0x2000) == "0.125"
     print("to_raw / from_raw ok")
 
     # Stage 2: tremolo depth and rate.
@@ -767,7 +768,7 @@ def self_test() -> None:
     assert read_reg(fake, 0x04) == 0x4000  # default depth 0.5
     assert read_reg(fake, 0x05) == 1748  # default rate 5 Hz
     write_reg(fake, 0x05, to_raw("rate", "6.5"))
-    assert from_raw("rate", read_reg(fake, 0x05)) == "6.5002 Hz"
+    assert from_raw("rate", read_reg(fake, 0x05)) == "6.50 Hz"
     fake.switches = 0b1000  # SW3 up
     assert read_reg(fake, 0x10) == 0x108  # tone on (bit 3), SW3 (bit 8)
     write_reg(fake, 0x00, 0x82)  # PC control, soft clip only
@@ -805,7 +806,7 @@ def self_test() -> None:
     write_reg(fake, 0x00, 0x90)  # PC control + delay
     assert read_reg(fake, 0x10) == 0x280  # delay on (bit 9), PC (bit 7); bits 4..6 = SW0..SW2, off
     write_reg(fake, 0x06, to_raw("delay", "300"))
-    assert from_raw("delay", read_reg(fake, 0x06)) == "300.000 ms"
+    assert from_raw("delay", read_reg(fake, 0x06)) == "300.0 ms"
     print("delay time / feedback / mix ok")
 
     # Stage 4: the mod delay (chorus / flanger).
@@ -834,7 +835,7 @@ def self_test() -> None:
     write_reg(fake, 0x00, 0xA0)  # PC control + mod delay
     assert read_reg(fake, 0x10) == 0x480  # mod delay on (bit 10), PC (bit 7)
     write_reg(fake, 0x0A, to_raw("mod_ms", "15"))
-    assert from_raw("mod_ms", read_reg(fake, 0x0A)) == "15.000 ms"
+    assert from_raw("mod_ms", read_reg(fake, 0x0A)) == "15.00 ms"
     print("mod delay base / depth / rate / feedback / mix ok")
 
 
