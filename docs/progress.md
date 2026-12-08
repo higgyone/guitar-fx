@@ -278,16 +278,43 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
   605), 40 golden values from `allpass_fixed` (both sums saturate; -5
   halves to -3, where a gain_stage would give -2), 3000 random samples,
   resets between samples and mid-sample (edges 0..3; a reset at the valid
-  edge drops the sample), latency. **12 432 checks pass in xsim** (GHDL
-  still to run on the laptop). Eleven mutations all fail it, including
+  edge drops the sample), latency. **12 432 checks pass in xsim and in
+  GHDL (laptop, 2026-12-08).** Eleven mutations all fail it, including
   round-to-nearest and samples 2 clocks apart. Lesson: zeros can't empty
   an all-pass buffer (floor-halving a negative stops at -1), so the TB
   flushes with inputs of -(bufout / 2).
-- **Then:**
-  - A reverb top: 8 combs, the 4 all-passes chained by valid, the dry/wet
-    mix, the input `>> 6`, and clamps on feedback and damp.
-  - ctrl_regs registers, top, `fx.py`, the PR, and a board test on the
-    Vivado PC.
+- ✅ `rtl/reverb_stage.vhd` (user, 2026-12-06 .. 08; skeleton and
+  comments by Claude). Section 1: the input (`s_dry` held, `>> 6` to the
+  combs); 2: clamps (feedback 0..0.98, damp 0..0.4, mix 0..1.0, dry gain
+  1 - mix); 3: 8 `comb_filter`s by `for ... generate`; 4: `comb_sum`, the
+  8 outputs added at 27 bits in a `for` loop over a variable, saturated
+  once (as the model); 5: 4 `allpass_filter`s by `for ... generate`,
+  chained `s_ap_sample(i)` -> `(i + 1)`; 6: the mix (two gain_stages,
+  `mix_add`). Latency 9; samples at least 7 clocks apart. New VHDL: the
+  two kinds of `for` (generate: copies of hardware; loop in a process: one
+  chain of adders), variables (`:=` updates at once), `open`. Slips fixed
+  in review: section 4 drove `sample_out_valid` (the output port, also
+  driven by `mix_add`) instead of `s_ap_valid(0)`, wrote the sum one clock
+  after its valid, and put 24-bit values in the 27-bit variable; section 6
+  copied `mod_delay_stage`'s feedback loop (`feedback_gain`, `write_add`)
+  as well as its mix. GHDL is on the laptop now: `ghdl -a --std=08` checks
+  the grammar before a review.
+- ✅ `sim/reverb_stage_tb.vhd` (Claude, 2026-12-08): the real reverb, an
+  in-file model of all 12 filters + mix; samples 7..14 clocks apart, so
+  two can be in the pipeline: a queue of expected outputs, checked every
+  clock (value, due clock, nothing extra). Impulse (65536 at 1215 and 1293,
+  0 elsewhere before), 40 golden values from `reverb_fixed`, mix 0 = the
+  input, saturation (a square wave then DC: comb sum 500 times, mix sum
+  144), clamps (each setting too big and negative, long enough for the
+  comb feedback to come round), 3000 random samples with random settings
+  and two resets, resets mid-sample at edges 0..10 held 1..3 (the model
+  works out from the RTL which blocks still act: e.g. a reset at edge 1
+  alone lets the comb outputs through but zeroes the all-pass pointers
+  before they read). **38 824 checks pass in GHDL.** 15 mutations all fail
+  it, including samples 6 clocks apart. Lesson: swapping the all-pass
+  order changes only rounding (they are linear), caught by 1 LSB.
+- **Then:** ctrl_regs registers (feedback, damp, mix), top, `fx.py`, the
+  PR, and a board test on the Vivado PC.
 - ✅ **Reset question answered (2026-12-06, commit `9e602b6`).** `output`
   and `write_add` had no reset branch. New test 9 in `comb_filter_tb`
   (reset mid-sample at every update edge 0..5, held 1..3 clocks) found a
@@ -300,8 +327,8 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
   don't need one.** In `allpass_filter`, `sums` drives `s_wr_en`, so it
   needs the reset branch. Lessons: a valid that is set during reset can
   still take effect after reset ends; an empty `if` branch is legal VHDL,
-  but `null;` shows it is empty on purpose. **12 234 checks pass in xsim;
-  GHDL run still to do (laptop).**
+  but `null;` shows it is empty on purpose. **12 234 checks pass in xsim
+  and in GHDL (laptop, 2026-12-08).**
 
 ## Effect #7: chorus / flanger — on the board (2026-12-04, branch `effect-chorus`)
 
