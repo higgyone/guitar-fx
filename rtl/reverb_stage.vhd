@@ -173,39 +173,166 @@ begin
     -- Q.15), so the two gains always add up to 1.0.
     s_dry_gain <= to_signed(32768, 18) - s_mix;
 
--- ---- 3. The 8 combs ---------------------------------------------------
--- TODO: a for-generate, one comb_filter per length (new VHDL: see below).
---   combs : for i in c_comb_lengths'range generate
---       comb : entity work.comb_filter
---           generic map (g_length => c_comb_lengths(i), g_addr_bits => 11)
---           port map (... sample_in => s_comb_in, ... feedback => s_feedback,
---                     damp => s_damp, sample_out => s_comb_out(i),
---                     sample_out_valid => s_comb_valid(i));
---   end generate combs;
---   The loop runs when the design is built, not while it runs: it makes 8
---   separate comb_filters, each with its own length, buffer and DSPs, all
---   working at once. i is a constant inside each copy.
+    -- ---- 3. The 8 combs ---------------------------------------------------
 
--- ---- 4. Comb sum ------------------------------------------------------
--- TODO: process comb_sum. On s_comb_valid(0): add the 8 outputs at 27
---   bits (8 x full scale needs 3 more bits than 24: resize each one, and
---   use a for loop over the 8 inside the process), saturate to Q1.23 into
---   s_ap_sample(0), s_ap_valid(0) '1' for one clock (default '0').
---   Same reset question as section 1.
+    -- One comb_filter per length, all in parallel: the same input, feedback
+    -- and damping, each its own delay (c_comb_lengths(i)) and its own output
+    -- s_comb_out(i). The for-generate runs when the design is built, not
+    -- while it runs: it makes 8 separate combs (combs(0).comb ..
+    -- combs(7).comb), each with its own buffer and DSPs; i is a constant in
+    -- each copy. 11 address bits: a 2048-sample buffer fits the longest
+    -- (1760).
 
--- ---- 5. The 4 all-passes ----------------------------------------------
--- TODO: a for-generate, as section 3, over c_allpass_lengths, with
---   g_addr_bits => 10. All-pass i reads s_ap_sample(i) / s_ap_valid(i)
---   and writes s_ap_sample(i + 1) / s_ap_valid(i + 1): that index shift
---   chains them in series.
+    combs : for i in c_comb_lengths'range generate
 
--- ---- 6. Mix: out = dry x (1 - mix) + wet x mix -------------------------
--- TODO: as mod_delay_stage's mix (two gain_stages and mix_add):
---   gain_stage dry_gain: s_dry x s_dry_gain -> s_dry_mix, started by
---                        s_ap_valid(4) (valid out: open; same latency)
---   gain_stage wet_gain: s_ap_sample(4) x s_mix -> s_wet_mix, started by
---                        s_ap_valid(4); its valid is s_mix_valid
---   process mix_add:     on s_mix_valid, sample_out <= the saturated sum
---                        (25 bits); sample_out_valid '1' for one clock.
+        comb : entity work.comb_filter
+            generic map (
+                g_length    => c_comb_lengths(i),
+                g_addr_bits => 11
+            )
+            port map (
+                clk              => clk,
+                reset            => reset,
+                sample_in        => s_comb_in,
+                sample_in_valid  => s_comb_in_valid,
+                feedback         => s_feedback,
+                damp             => s_damp,
+                sample_out       => s_comb_out(i),
+                sample_out_valid => s_comb_valid(i)
+            );
+
+    end generate combs;
+
+    -- ---- 4. Comb sum ------------------------------------------------------
+
+    -- On the combs' valid (all 8 arrive on the same clock, so index 0 is
+    -- enough): add the 8 outputs, saturate once to Q1.23 into s_ap_sample(0),
+    -- the first all-pass's input, and pulse s_ap_valid(0). As the model's
+    -- sat24(sum(...)): all 8 added first, saturated at the end. 27 bits:
+    -- 8 x full scale needs 3 more than 24, so no partial sum can wrap.
+    -- Reset: as input_stage, no state to clear; it only stops a valid going
+    -- to the all-passes.
+    comb_sum : process (clk) is
+
+        variable v_comb_sum : signed(26 downto 0); -- the sum, 3 bits wider: can't wrap
+
+    begin
+
+        if rising_edge(clk) then
+            s_ap_valid(0) <= '0';                                         -- default: no new sample
+
+            if (reset = '1') then
+                null;                                                     -- no sample starts during reset
+            elsif (s_comb_valid(0) = '1') then                            -- the 8 comb outputs are ready
+                v_comb_sum := (others => '0');                            -- start from 0 every sample
+
+                for i in s_comb_out'range loop
+
+                    v_comb_sum := v_comb_sum + resize(s_comb_out(i), 27);
+
+                end loop;
+
+                if (v_comb_sum > to_signed(2 ** 23 - 1, 27)) then         -- above the biggest Q1.23 value
+                    v_comb_sum := to_signed(2 ** 23 - 1, 27);
+                elsif (v_comb_sum < to_signed(-2 ** 23, 27)) then         -- below the most negative
+                    v_comb_sum := to_signed(-2 ** 23, 27);
+                end if;
+
+                s_ap_sample(0) <= v_comb_sum(23 downto 0);                -- saturated, so it fits Q1.23
+                s_ap_valid(0)  <= '1';
+            end if;
+        end if;
+
+    end process comb_sum;
+
+    -- ---- 5. The 4 all-passes ----------------------------------------------
+
+    -- In series: all-pass i reads s_ap_sample(i) / s_ap_valid(i) and writes
+    -- s_ap_sample(i + 1) / s_ap_valid(i + 1); that index shift chains them,
+    -- from the comb sum (index 0) to the wet signal (index 4), so the arrays
+    -- have one more entry than there are all-passes. Each starts on the valid
+    -- of the one before (latency 1 each). 10 address bits: a 1024-sample
+    -- buffer fits the longest (605).
+
+    all_passes : for i in c_allpass_lengths'range generate
+
+        allpass : entity work.allpass_filter
+            generic map (
+                g_length    => c_allpass_lengths(i),
+                g_addr_bits => 10
+            )
+            port map (
+                clk              => clk,
+                reset            => reset,
+                sample_in        => s_ap_sample(i),
+                sample_in_valid  => s_ap_valid(i),
+                sample_out       => s_ap_sample(i + 1),
+                sample_out_valid => s_ap_valid(i + 1)
+            );
+
+    end generate all_passes;
+
+    -- ---- 6. Mix: out = dry x (1 - mix) + wet x mix -------------------------
+
+    -- A crossfade, as mod_delay_stage's mix (model: the last line of
+    -- reverb_fixed). Both gains start on the wet signal's valid
+    -- (s_ap_valid(4)); s_dry still holds this sample's input (written at
+    -- edge 0, not again until the next sample, ~2048 clocks later).
+
+    -- Dry x (1 - mix). Its valid is the "go" for the output add.
+    dry_mix_gain : entity work.gain_stage
+        port map (
+            clk              => clk,
+            reset            => reset,
+            sample_in        => s_dry,
+            sample_in_valid  => s_ap_valid(4),
+            gain             => s_dry_gain,
+            sample_out       => s_dry_mix,
+            sample_out_valid => s_mix_valid
+        );
+
+    -- Wet x mix: the same clock in and out as dry_mix_gain, so the two
+    -- products arrive together (its own valid isn't needed).
+    wet_mix_gain : entity work.gain_stage
+        port map (
+            clk              => clk,
+            reset            => reset,
+            sample_in        => s_ap_sample(4),
+            sample_in_valid  => s_ap_valid(4),
+            gain             => s_mix,
+            sample_out       => s_wet_mix,
+            sample_out_valid => open
+        );
+
+    -- The output: s_dry_mix + s_wet_mix. The weights add up to 1.0, so the
+    -- sum stays in range (each product is rounded, so it can be 1 LSB over:
+    -- saturate anyway, as comb_sum does). Pulses sample_out_valid.
+    mix_add : process (clk) is
+
+        variable v_mix_sum : signed(24 downto 0); -- the sum, 1 bit wider: can't wrap
+
+    begin
+
+        if rising_edge(clk) then
+            sample_out_valid <= '0';                                        -- default: no new sample
+
+            if (reset = '1') then
+                null;                                                       -- no sample goes out during reset
+            elsif (s_mix_valid = '1') then                                  -- both products are ready
+                v_mix_sum := resize(s_dry_mix, 25) + resize(s_wet_mix, 25);
+
+                if (v_mix_sum > to_signed(2 ** 23 - 1, 24)) then            -- above the biggest Q1.23 value
+                    sample_out <= to_signed(2 ** 23 - 1, 24);
+                elsif (v_mix_sum < to_signed(-2 ** 23, 24)) then            -- below the most negative
+                    sample_out <= to_signed(-2 ** 23, 24);
+                else
+                    sample_out <= resize(v_mix_sum, 24);                    -- fits: back to 24 bits
+                end if;
+
+                sample_out_valid <= '1';
+            end if;
+        end if;
+
+    end process mix_add;
 
 end architecture rtl;
