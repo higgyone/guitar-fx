@@ -99,8 +99,9 @@ every session (either PC); update it at the end.**
   **End of session 2026-12-07 (laptop):** number boxes show the label's
   decimal places (3.00, not 3); all web app work committed and pushed on
   `webapp-spec` (38 commits ahead of `main`; PR to `main` after the board
-  test). Next on the laptop: reverb `allpass_filter` sections 1-3 (user,
-  branch `effect-reverb`), then `allpass_filter_tb` (Claude).
+  test). Next on the laptop (branch `effect-reverb`, where comb_filter,
+  allpass_filter and both testbenches are done): `reverb_stage` sections
+  3-6 (user), then `reverb_stage_tb` (Claude).
   **End of session 2026-12-06 (phone):** Q5.1 (home-network security)
   decided in webapp.md; only Q3.2 (USB IDs, needs the board) is open. Two
   branches: `webapp-spec` and `webapp-dataclass` (fx.py half done
