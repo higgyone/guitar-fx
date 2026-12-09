@@ -329,9 +329,19 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
   stay positive), bit 6 only with PC control, live bit 11, version 5, and
   new test 7: every writable register its own value, all 17 read back.
   **Passes in GHDL**; 11 mutations caught, including both review slips.
-- **Then:** `top` (reverb_stage in the chain, its mux on `fx_reverb`; a
-  `top_tb` mode), `fx.py` (REGISTERS 0x11..0x13, control bit 6, version
-  5), the PR, and a board test on the Vivado PC.
+- **Next (user, laptop): `top`.** Talked through 2026-12-09. The reverb
+  goes **last, after the delay** (the usual pedal order: each echo gets
+  the room; the other way the delay would repeat the whole tail):
+  `s_time_sample` -> `reverb_stage` -> reverb mux on `fx_reverb` ->
+  `soft_start` (its input changes to the mux's output: easy to forget).
+  Generics `g_reverb_feedback` 0.84, `g_reverb_damp` 0.2, `g_reverb_mix`
+  0.25 (reals, `round(x * 32768.0)` into ctrl_regs); signals, the
+  instance, the mux, ctrl_regs' generic and port maps. Block RAM about 38
+  of 50 with the delay and the chorus. `create_project.tcl` globs `rtl/`,
+  so the new files are picked up. Then (Claude) the header and diagram, a
+  reverb mode in `top_tb` (GHDL, clock stub); `fx.py` (REGISTERS
+  0x11..0x13, control bit 6, version 5); the PR; a board test on the
+  Vivado PC.
 - ✅ **Reset question answered (2026-12-06, commit `9e602b6`).** `output`
   and `write_add` had no reset branch. New test 9 in `comb_filter_tb`
   (reset mid-sample at every update edge 0..5, held 1..3 clocks) found a
