@@ -313,8 +313,25 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
   before they read). **38 824 checks pass in GHDL.** 15 mutations all fail
   it, including samples 6 clocks apart. Lesson: swapping the all-pass
   order changes only rounding (they are linear), caught by 1 LSB.
-- **Then:** ctrl_regs registers (feedback, damp, mix), top, `fx.py`, the
-  PR, and a board test on the Vivado PC.
+- ✅ `rtl/ctrl_regs.vhd` reverb registers (user, 2026-12-09; header,
+  comments and tidy-ups by Claude): control bit 6 = reverb on (PC only, no
+  switch), 0x11 feedback (default 27525 = 0.84), 0x12 damp (6554 = 0.2),
+  0x13 mix (8192 = 0.25), all Q1.15 -> `"00" & value` (no clamps:
+  reverb_stage clamps), live bit 11, version 5. 0x0E / 0x0F left unused so
+  the reverb's three stay together. Slips fixed in review: `when 14 / 15 /
+  16` were decimal (16 = 0x10, the live register: GHDL "duplicate
+  choice"); renumbering then shifted every write branch by one and later
+  dropped the mod mix's `when 13` (the read side still said writable, so
+  the PC would get an ACK for a write that never lands). Lesson: compare
+  the write and read `case`s number by number.
+- ✅ `sim/ctrl_regs_tb.vhd` (Claude) extended: reverb defaults, decode
+  (0x11..0x13 writable, 0x0E / 0x0F / 0x14 not), writes (0x8000 / 0xFFFF
+  stay positive), bit 6 only with PC control, live bit 11, version 5, and
+  new test 7: every writable register its own value, all 17 read back.
+  **Passes in GHDL**; 11 mutations caught, including both review slips.
+- **Then:** `top` (reverb_stage in the chain, its mux on `fx_reverb`; a
+  `top_tb` mode), `fx.py` (REGISTERS 0x11..0x13, control bit 6, version
+  5), the PR, and a board test on the Vivado PC.
 - ✅ **Reset question answered (2026-12-06, commit `9e602b6`).** `output`
   and `write_add` had no reset branch. New test 9 in `comb_filter_tb`
   (reset mid-sample at every update edge 0..5, held 1..3 clocks) found a
