@@ -242,7 +242,7 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
-## Effect #8: reverb — on the board, in flash (2026-12-11, branch `effect-reverb`)
+## Effect #8: reverb — merged (PR #53, 2026-12-11), on the board, in flash
 
 Spec effect #7. Freeverb, mono, at 48 kHz.
 - Model: `model/reverb_model.py` (user, other PC): the float reverb, rooms
@@ -404,10 +404,16 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
   - Loopback lesson: two silent runs were the cables, not the design:
     the Pmod on the wrong port, then in / out swapped. A dry run that
     is as quiet as the noise floor (~0.00002) means nothing is connected.
-- **Next:**
-  - GHDL runs on the laptop: `top_tb` can't run there (Clocking Wizard
-    IP), but re-run the block TBs after any change.
-  - The PR (`effect-reverb` -> main).
+- ✅ **Merged** as PR #53 (2026-12-11); branch deleted. GHDL: every block
+  TB already passed there after its files' last change (comb / allpass
+  2026-12-08, reverb_stage 2026-12-08, ctrl_regs 2026-12-09); `top_tb`
+  can't run in GHDL (Clocking Wizard IP), it passes in xsim. Old merged
+  local branches deleted too: only `main` and `webapp-spec` remain.
+- **Next (choose):** finish the web app (`webapp-spec`: merge main in,
+  convert the three reverb rows to `Register(...)`, `EXPECTED_VERSION =
+  5`, add the reverb switch, sliders and live bit, board test, PR); or
+  the last spec effect (8; would be logged as #9), noise gate / compressor (no Block RAM:
+  6 tiles left).
 - ✅ **Reset question answered (2026-12-06, commit `9e602b6`).** `output`
   and `write_add` had no reset branch. New test 9 in `comb_filter_tb`
   (reset mid-sample at every update edge 0..5, held 1..3 clocks) found a
