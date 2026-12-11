@@ -242,7 +242,7 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
-## Effect #8: reverb — in progress (started 2026-12-04, branch `effect-reverb`)
+## Effect #8: reverb — on the board (2026-12-11, branch `effect-reverb`)
 
 Spec effect #7. Freeverb, mono, at 48 kHz.
 - Model: `model/reverb_model.py` (user, other PC): the float reverb, rooms
@@ -360,6 +360,41 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
   defaults in BASE / RESTORE; tail 3 s. **Needs fx.py's reverb registers
   first:** BASE writes `reverb_*` before every effect, so until then every
   recording stops at the first write.
+- ✅ **Board test (2026-12-11, this PC; from JTAG, flash not yet
+  updated).** `create_project.tcl` re-run (picks up the new files), then
+  Generate Bitstream. **Timing met: WNS +0.143 ns** (was +0.699 with the
+  chorus; the reverb's adder chains are now the slowest path), **WHS
+  +0.031 ns**. **Block RAM 44 of 50 tiles** (39 RAMB36 + 10 RAMB18):
+
+  | Block | RAMB36 | RAMB18 | Tiles |
+  |---|---|---|---|
+  | Delay (32 768 x 24) | 24 | 0 | 24 |
+  | Reverb (8 combs 2048 x 24, 4 all-passes 1024 x 24) | 12 | 8 | 16 |
+  | Soft clip table | 2 | 0 | 2 |
+  | Mod delay (2048 x 24) | 1 | 1 | 1.5 |
+  | Tremolo sine table | 0 | 1 | 0.5 |
+
+  A 2048-deep RAMB36 is only 18 bits wide, so each 24-bit comb takes a
+  RAMB36 + a RAMB18 (the RAMB18 a third used); 1024-deep all-passes fit
+  one RAMB36 (36 wide). **6 tiles left:** another Block RAM user needs a
+  shorter delay (16 384 samples frees ~12) or the Nexys A7 (135 tiles).
+  - UART: version 5; control 0xC0 -> live = PC control + bit 11;
+    0x11..0x13 read back 27525 / 6554 / 8192; 0x0E and 0x14 NAK.
+  - Click test (USB loopback, out_gain 1.0, defaults): the dry click
+    drops to 0.772 x (expected 0.75 = 1 - mix); the tail is 13x louder
+    than reverb-off at 30..200 ms, ~95x at 200..500 ms, gone by ~1 s.
+    Decay 5..6 dB per 100 ms after 230 ms = **RT60 about 1.1 s** (feedback
+    0.84 round a ~31 ms comb is 1.5 dB a loop, ~1.2 s; damping takes the
+    treble faster). The first echo (25.3 ms) is hidden by the click's own
+    analogue ringing.
+  - Riff recordings (`record_effects.py`'s riff, raw register writes from
+    a scratch script since fx.py has no reverb names yet) in
+    `sim/out/effects/`: clean, the four rooms, delay into hall. Sound left
+    after the riff grows with the room: 0.00001 clean, 0.00002 small,
+    0.00003 medium, 0.00016 hall, 0.00037 huge, 0.00056 delay + hall.
+  - Loopback lesson: two silent runs were the cables, not the design:
+    the Pmod on the wrong port, then in / out swapped. A dry run that
+    is as quiet as the noise floor (~0.00002) means nothing is connected.
 - **Next:**
   - `fx.py` (REGISTERS 0x11..0x13, control bit 6, live bit 11,
     `EXPECTED_VERSION = 5`): best after the web app branch merges into
@@ -369,9 +404,8 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
     `reverb_mix`: `record_effects.py` already uses those names.
   - GHDL runs on the laptop: `top_tb` can't run there (Clocking Wizard
     IP), but re-run the block TBs after any change.
-  - The PR; then the board test on the Vivado PC (re-run
-    `create_project.tcl`, synthesis and timing, block RAM count, listen
-    to the room with fx.py).
+  - Listen with the guitar; then `program_flash.tcl` (the flash still
+    holds the chorus build); then the PR.
 - ✅ **Reset question answered (2026-12-06, commit `9e602b6`).** `output`
   and `write_add` had no reset branch. New test 9 in `comb_filter_tb`
   (reset mid-sample at every update edge 0..5, held 1..3 clocks) found a
