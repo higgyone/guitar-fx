@@ -14,6 +14,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>guitar-fx</title>
     <link rel="stylesheet" href="/static/pico.min.css">
+    <style>
+        /* A setting's slider and number box share a row (Pico's role="group",
+           a flex row). The slider is shorter than the box, so centre it
+           vertically rather than leaving it at the top. */
+        [role="group"] {
+            align-items: center;
+        }
+    </style>
 </head>
 <body>
     <main class="container">
