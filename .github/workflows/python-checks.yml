@@ -1,0 +1,51 @@
+# Runs Ruff (lint + format check) on model/ and webapp/, and the web app's
+# tests (pytest webapp) against the fake FPGA, on every push and pull request
+# that touches Python. No board needed. The same commands work locally:
+#   .venv\Scripts\ruff check model webapp
+#   .venv\Scripts\ruff format --check model webapp
+#   .venv\Scripts\python -m pytest webapp -v
+name: Python checks
+
+on:
+  push:
+    paths:
+      - "model/**"
+      - "webapp/**"
+      - "ruff.toml"
+      - ".github/workflows/python-checks.yml"
+  pull_request:
+    paths:
+      - "model/**"
+      - "webapp/**"
+      - "ruff.toml"
+      - ".github/workflows/python-checks.yml"
+  workflow_dispatch:
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: model/requirements.txt
+
+      # The same packages as the PCs' .venv. (sounddevice installs without
+      # its PortAudio library here; nothing in these checks imports it.)
+      - name: Install packages
+        run: python -m pip install -r model/requirements.txt
+
+      - name: Ruff lint
+        run: ruff check model webapp
+
+      - name: Ruff format check
+        run: ruff format --check model webapp
+
+      - name: fx.py self-test (conversions, protocol, fake FPGA)
+        run: python model/fx.py
+
+      - name: Web app tests (fake FPGA)
+        run: python -m pytest webapp -v

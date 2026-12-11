@@ -52,7 +52,70 @@ every session (either PC); update it at the end.**
   settings (its clock is 100 MHz, like the Arty's), and the part in
   `create_project.tcl` (a board choice in the script, so one repo builds
   both). Check which variant it is (50T or 100T).
-- **Web app for the settings (added 2026-12-04).** A page in the browser
+- **Web app for the settings — version 1 done 2026-12-11** (spec in
+  [webapp.md](webapp.md), branch `webapp-spec`, PR to main). main merged in
+  with the reverb (sliders, switch, live bit, `EXPECTED_VERSION = 5`); 91
+  tests on the fake, 61 on the board (after the review fixes); tried in the browser on the board;
+  the Arty's port found by its USB IDs (0403:6010), so `--port` is
+  optional in fx.py, the server and `record_effects.py`. Run:
+  `.venv\Scripts\python webapp\server.py`, then http://127.0.0.1:8000.
+  Later: presets, a WebSocket for the live state. History below.
+  **2026-12-06 (phone, spec only):** decided REST `GET`/`PUT
+  /api/registers/{name}`, verbose errors 400 / 404 / 405 / 422 / 503,
+  read-back rounded on the server, one lock round the COM port, the
+  server owns the `control` read-modify-write, sliders send on `input`
+  with the read-back in a label, 1 s status poll, PC / Switches toggle,
+  `webapp/` folder; presets later. `REGISTERS` becomes a `Register`
+  dataclass with `read_only`. Must be portable between laptops (all Windows): find
+  the Arty's COM port by USB IDs, `--port` override.
+  **Built 2026-12-06 (Claude, user on the phone; plumbing, so allowed):**
+  `webapp/server.py` (GET registers / status, PUT control bits, one lock,
+  verbose 404 / 405 / 422 / 503, version check against
+  `fx.EXPECTED_VERSION`), `webapp/static/` (cards, switches, PC toggle,
+  Pico CSS copied in), `webapp/test_server.py` + `conftest.py` (36 tests +
+  1 strict xfail on the fake; `--board COMx` for the real Arty). Two
+  review-agent passes on the code and one on the tests, all fixed; details
+  in webapp.md section 8. Try: `pip install -r model\requirements.txt`,
+  `.venv\Scripts\python webapp\server.py --fake`, http://127.0.0.1:8000.
+  **Done 2026-12-07 (laptop): [fx_dataclass_task.md](fx_dataclass_task.md)
+  on branch `webapp-dataclass`** (user, with Claude doing the boilerplate
+  on request): step 1 `Register(addr, fmt, read_only)`, `write` refuses
+  `live` / `version` before sending; step 2 `LIVE_BITS`, `CONTROL_BITS`,
+  `SETTINGS` in fx.py, `show_status` reads the live bits by name
+  (`is_set` / `on`) and loops over `SETTINGS` (output checked unchanged);
+  step 3 `Format(unit, decimals)` + `FORMATS` and `raw_to_number` (the
+  scaling alone, for the server), `from_raw` built from them, sensible
+  decimals (`5.00 Hz`, `250.0 ms`, `1.00 ms`, `0.50`, gains / threshold 4
+  places); step 4 `send_command` clears the receive buffer before every
+  try (`reset_input_buffer` in `Port` and `FakeFpga`), the late-reply
+  test no longer xfail. Code review after: fx.py catches a pulled cable
+  (`OSError`) too, the self-test checks every format has a `FORMATS`
+  entry, comments put back on `CONTROL_BITS`; a late reply can still give
+  one wrong answer (comment says so). **37 tests pass**; Python checks
+  green. Merged into `webapp-spec` (fast-forward) and the branch deleted.
+  **Sliders done 2026-12-07 (Claude, laptop, fake FPGA):**
+  `PUT /api/registers/{name}`, value + unit in every reply, a slider +
+  number box + read-back label per setting; 77 tests pass; tried in the
+  browser (number box, drag, a refused value). Code review: 5 findings,
+  all fixed (incl. `fx.to_raw` now refuses `inf` / `nan`). Details in
+  webapp.md section 8. **Next:** (1) `python -m serial.tools.list_ports
+  -v` with the Arty plugged in: its VID / PID (Q3.2). (2) On the board:
+  `pytest webapp -v --board COMx`, and try the sliders by ear.
+  **Bump `fx.EXPECTED_VERSION` with every ctrl_regs version.**
+  **End of session 2026-12-07 (laptop):** number boxes show the label's
+  decimal places (3.00, not 3); all web app work committed and pushed on
+  `webapp-spec` (38 commits ahead of `main`; PR to `main` after the board
+  test). Next on the laptop (branch `effect-reverb`, where comb_filter,
+  allpass_filter and both testbenches are done): `reverb_stage` sections
+  3-6 (user), then `reverb_stage_tb` (Claude).
+  **End of session 2026-12-06 (phone):** Q5.1 (home-network security)
+  decided in webapp.md; only Q3.2 (USB IDs, needs the board) is open. Two
+  branches: `webapp-spec` and `webapp-dataclass` (fx.py half done
+  2026-12-07, see above; merge it into `webapp-spec`). Reverb questions
+  waiting (thread, 2026-12-06): worst case of `bufout - in`, `shift_right`
+  vs a 0.5 gain_stage on -3, the block RAM budget for 8 combs + 4
+  all-passes, and comb_filter's reset question (in the reverb section on
+  branch `effect-reverb`). A page in the browser
   (sliders, switches, the live status) instead of typing `fx.py`
   commands. Backend: **FastAPI** (Python) importing `model/fx.py` as a
   library: `REGISTERS`, the conversions (`to_raw` / `from_raw`),
@@ -409,11 +472,9 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
   2026-12-08, reverb_stage 2026-12-08, ctrl_regs 2026-12-09); `top_tb`
   can't run in GHDL (Clocking Wizard IP), it passes in xsim. Old merged
   local branches deleted too: only `main` and `webapp-spec` remain.
-- **Next (choose):** finish the web app (`webapp-spec`: merge main in,
-  convert the three reverb rows to `Register(...)`, `EXPECTED_VERSION =
-  5`, add the reverb switch, sliders and live bit, board test, PR); or
-  the last spec effect (8; would be logged as #9), noise gate / compressor (no Block RAM:
-  6 tiles left).
+- ✅ Web app finished with the reverb (2026-12-11), see "Web app for the
+  settings" in the Later list. **Next:** the last spec effect (8; would
+  be logged as #9), noise gate / compressor (no Block RAM: 6 tiles left).
 - ✅ **Reset question answered (2026-12-06, commit `9e602b6`).** `output`
   and `write_add` had no reset branch. New test 9 in `comb_filter_tb`
   (reset mid-sample at every update edge 0..5, held 1..3 clocks) found a

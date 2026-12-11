@@ -12,9 +12,10 @@ louder. The board's real output levels are printed. At the end the board
 is handed back to the switches with its reset settings.
 
 Usage (repo root):
-    .venv\Scripts\python model\record_effects.py --port COM15
-    .venv\Scripts\python model\record_effects.py --port COM15 08_chorus 07_flanger
-    .venv\Scripts\python model\record_effects.py --port COM15 10_small_room 12_hall
+    .venv\Scripts\python model\record_effects.py
+    .venv\Scripts\python model\record_effects.py 08_chorus 07_flanger
+    .venv\Scripts\python model\record_effects.py 10_small_room 12_hall
+    add --port COM15 to pick the Arty's COM port by hand (default: found by its USB IDs)
     .venv\Scripts\python model\record_effects.py --list
     .venv\Scripts\python -m sounddevice      (find the --play / --rec numbers)
 
@@ -179,7 +180,7 @@ def main() -> None:
     """Records every effect (or the ones named) and writes the WAVs."""
     ap = argparse.ArgumentParser(description="Record each effect from the board.")
     ap.add_argument("names", nargs="*", help="effects to record (default: all)")
-    ap.add_argument("--port", help="the Arty's COM port")
+    ap.add_argument("--port", help="the Arty's COM port (default: fx.py finds it)")
     ap.add_argument("--out", type=Path, default=REPO / "sim" / "out" / "effects")
     ap.add_argument("--play", type=int, default=1, help="output device (adapter out)")
     ap.add_argument("--rec", type=int, default=4, help="input device (adapter mic)")
@@ -190,19 +191,23 @@ def main() -> None:
         for name, control, extra in EFFECTS:
             print(f"{name:28s} control 0x{control:02X} {extra or ''}")
         return
-    if not args.port:
-        ap.error("--port is needed (e.g. --port COM15)")
     unknown = set(args.names) - {name for name, _, _ in EFFECTS}
     if unknown:
         ap.error(f"unknown effect(s): {', '.join(sorted(unknown))} (see --list)")
 
-    def fx(reg: str, value: str) -> None:
-        # fx.py's "ok" is hidden; its error messages still show (stderr).
+    port_arg = ["--port", args.port] if args.port else []  # none: fx.py finds the Arty
+
+    def write(reg: str, value: str) -> bool:
+        """Run fx.py write; True if it worked. Its "ok" is hidden, its errors still show."""
         result = subprocess.run(
-            [sys.executable, str(FX_PY), "--port", args.port, "write", reg, value],
+            [sys.executable, str(FX_PY), *port_arg, "write", reg, value],
             stdout=subprocess.DEVNULL,
         )
-        if result.returncode != 0:
+        return result.returncode == 0
+
+    def fx(reg: str, value: str) -> None:
+        """Write a register, or stop: the recordings need every setting in place."""
+        if not write(reg, value):
             sys.exit(f"fx.py write {reg} {value} failed: stopped")
 
     fx("control", "0")  # checks the board answers before anything else
@@ -228,9 +233,15 @@ def main() -> None:
             rms = np.sqrt(np.mean(x**2))
             print(f"{name:28s} board peak {np.max(np.abs(x)):.3f}  rms {rms:.4f}")
     finally:  # hand the board back, even after a recording error or Ctrl+C
-        for reg, value in RESTORE.items():
-            fx(reg, value)
-        fx("control", "0")
+        # Every write is tried even if one fails, so one bad write doesn't
+        # leave the rest of the board half set up; the failures are listed.
+        failed = [
+            f"{reg} {value}"
+            for reg, value in [*RESTORE.items(), ("control", "0")]
+            if not write(reg, value)
+        ]
+        if failed:
+            sys.exit(f"could not put back: {', '.join(failed)} (check with fx.py status)")
     print(f"wrote {args.out}")
 
 

@@ -18,7 +18,8 @@ Usage (repo root):
     .venv\Scripts\python model\fx.py write control 0xC0   (PC control, reverb on)
     .venv\Scripts\python model\fx.py read out_gain
     .venv\Scripts\python model\fx.py status
-    add --port COM5 for the Arty's COM port, or --fake to test without a board
+    the Arty's COM port is found by its USB IDs; --port COM5 picks one by
+    hand, --fake tests without a board
 
 Steps 1..3 (conversions, send_command, write_reg / read_reg) user-written;
 step 4 (command line) and fake_fpga.py by Claude. Stage 2 (tremolo
@@ -29,7 +30,9 @@ self-test.
 """
 
 import argparse
+import math
 import sys
+from dataclasses import dataclass
 from typing import Protocol
 
 # --- Protocol constants ------------------------------------------------------
@@ -47,34 +50,153 @@ DELAY_MAX = 0x7FFF  # samples: the longest delay (15 bits, about 682.6 ms)
 MOD_FRAC = 32  # mod delay base / depth are UQ11.5: samples x 2**5
 REVERB_FEEDBACK_MAX = 0.98  # reverb_stage clamps the comb feedback here (1.0 never fades)
 REVERB_DAMP_MAX = 0.4  # reverb_stage clamps the damping here (Freeverb's damp x 0.4)
+EXPECTED_VERSION = 5  # ctrl_regs version (register 0x7F) this map is for: bump together
 
 # --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
-# name: (register number, format).
+# name: Register(register number, format, read_only).
 # Formats: "bits", "q3_13", "q0_16", "q1_15", "rate", "delay", "feedback", "mod_ms",
 # "reverb_fb", "reverb_damp", "raw".
+
+
+@dataclass(frozen=True)
+class Register:
+    """One ctrl_regs register: where it is, how to convert it, and whether it can be written.
+
+    Attributes:
+        addr: the register number on the board (docs/uart.md), e.g. 0x06.
+        fmt: the format name for to_raw / from_raw, e.g. "delay" or "q1_15".
+        read_only: True for registers the board only reports (live, version);
+            fx.py and the web app refuse writes to them before sending.
+    """
+
+    addr: int
+    fmt: str
+    read_only: bool = False
+
 
 REGISTERS = {
     # control: bit 0 distortion, 1 soft, 2 tremolo, 3 tone, 4 delay, 5 mod delay,
     # 6 reverb, 7 PC
-    "control": (0x00, "bits"),
-    "out_gain": (0x01, "q3_13"),
-    "drive_gain": (0x02, "q3_13"),
-    "threshold": (0x03, "q0_16"),
-    "tremolo_depth": (0x04, "q1_15"),  # 0.0 .. 1.0
-    "tremolo_rate": (0x05, "rate"),  # Hz; register = phase step / 256
-    "delay_time": (0x06, "delay"),  # ms; register = samples, 1 .. 0x7FFF
-    "delay_feedback": (0x07, "feedback"),  # 0.0 .. below 1.0 (Q1.15)
-    "delay_mix": (0x08, "q1_15"),  # 0.0 dry .. 1.0 echo only: the depth's format
-    "mod_rate": (0x09, "rate"),  # Hz: the tremolo rate's format
-    "mod_base": (0x0A, "mod_ms"),  # ms; register = samples x 32 (UQ11.5)
-    "mod_depth": (0x0B, "mod_ms"),  # ms; the sweep above the base, same format
-    "mod_feedback": (0x0C, "feedback"),  # 0.0 .. below 1.0: the delay feedback's format
-    "mod_mix": (0x0D, "q1_15"),  # 0.0 dry .. 1.0 wet only
-    "live": (0x10, "bits"),  # read only
-    "reverb_feedback": (0x11, "reverb_fb"),  # 0.0 .. 0.98 (room size; Q1.15)
-    "reverb_damp": (0x12, "reverb_damp"),  # 0.0 .. 0.4 (darker tail; Q1.15)
-    "reverb_mix": (0x13, "q1_15"),  # 0.0 dry .. 1.0 reverb only
-    "version": (0x7F, "raw"),  # read only
+    "control": Register(0x00, "bits"),
+    "out_gain": Register(0x01, "q3_13"),
+    "drive_gain": Register(0x02, "q3_13"),
+    "threshold": Register(0x03, "q0_16"),
+    "tremolo_depth": Register(0x04, "q1_15"),  # 0.0 .. 1.0
+    "tremolo_rate": Register(0x05, "rate"),  # Hz; register = phase step / 256
+    "delay_time": Register(0x06, "delay"),  # ms; register = samples, 1 .. 0x7FFF
+    "delay_feedback": Register(0x07, "feedback"),  # 0.0 .. below 1.0 (Q1.15)
+    "delay_mix": Register(0x08, "q1_15"),  # 0.0 dry .. 1.0 echo only: the depth's format
+    "mod_rate": Register(0x09, "rate"),  # Hz: the tremolo rate's format
+    "mod_base": Register(0x0A, "mod_ms"),  # ms; register = samples x 32 (UQ11.5)
+    "mod_depth": Register(0x0B, "mod_ms"),  # ms; the sweep above the base, same format
+    "mod_feedback": Register(0x0C, "feedback"),  # 0.0 .. below 1.0: the delay feedback's format
+    "mod_mix": Register(0x0D, "q1_15"),  # 0.0 dry .. 1.0 wet only
+    "live": Register(0x10, "bits", read_only=True),  # what is really running (switches or PC)
+    "reverb_feedback": Register(0x11, "reverb_fb"),  # 0.0 .. 0.98 (room size; Q1.15)
+    "reverb_damp": Register(0x12, "reverb_damp"),  # 0.0 .. 0.4 (darker tail; Q1.15)
+    "reverb_mix": Register(0x13, "q1_15"),  # 0.0 dry .. 1.0 reverb only
+    "version": Register(0x7F, "raw", read_only=True),  # ctrl_regs version, fixed in the bitstream
+}
+
+# The live register (0x10, read only), bit by bit: name -> bit number.
+# "_on" bits say what is really running, after the switches / PC choice;
+# "sw" bits are the board's switches. Used by show_status and the web app.
+# sw3 is bit 8: added after bits 0..7 were taken.
+LIVE_BITS = {
+    "distortion_on": 0,
+    "soft_clip": 1,  # 1 = soft clip, 0 = hard clip
+    "tremolo_on": 2,
+    "tone_on": 3,
+    "sw0": 4,
+    "sw1": 5,
+    "sw2": 6,
+    "pc_control": 7,  # 1 = the PC decides, 0 = the switches decide
+    "sw3": 8,
+    "delay_on": 9,
+    "mod_delay_on": 10,
+    "reverb_on": 11,
+}
+
+# The control register (0x00, written by the PC), bit by bit: name -> bit
+# number. What the PC asks for; the board only follows it while pc_control
+# is 1. Not the live layout (delay is bit 4 here, bit 9 there).
+# delay, mod_delay and reverb have no board switch, so they only run under
+# PC control.
+# Used by the web app (PUT /api/control/{bit}).
+CONTROL_BITS = {
+    "distortion": 0,
+    "soft_clip": 1,  # 1 = soft clip, 0 = hard clip
+    "tremolo": 2,
+    "tone": 3,
+    "delay": 4,  # PC only: no switch
+    "mod_delay": 5,  # PC only: no switch
+    "reverb": 6,  # PC only: no switch
+    "pc_control": 7,  # 1 = the PC decides, 0 = the board's switches decide
+}
+
+# The settings, in signal order (gain, tremolo, mod delay, delay, reverb): the order
+# fx.py status and the web page show them in. A list, not a tuple: a test
+# compares it with == to a list.
+SETTINGS = [
+    "out_gain",
+    "drive_gain",
+    "threshold",
+    "tremolo_depth",
+    "tremolo_rate",
+    "mod_rate",
+    "mod_base",
+    "mod_depth",
+    "mod_feedback",
+    "mod_mix",
+    "delay_time",
+    "delay_feedback",
+    "delay_mix",
+    "reverb_feedback",
+    "reverb_damp",
+    "reverb_mix",
+]
+
+
+# --- Formats: unit and decimal places (docs/webapp.md Q4.3) -----------------
+# One entry per format name used in REGISTERS. from_raw formats its text from
+# here, and the web app sends the unit and the rounded number from here, so
+# the command line and the page round the same way.
+# A new format needs an entry here and a branch in raw_to_number; the
+# self-test checks every REGISTERS format is here.
+
+
+@dataclass(frozen=True)
+class Format:
+    """How one register format is shown: its unit and how many decimal places.
+
+    Attributes:
+        unit: the unit after the number, e.g. "Hz" or "ms"; "" for none.
+        decimals: decimal places to round to; not used by "bits" and "raw",
+            which aren't decimal numbers.
+    """
+
+    unit: str
+    decimals: int
+
+
+# name: Format(unit, decimals). Decimals are what can be set or heard, not
+# the register's full precision (Q4.3: 8.00 Hz, not 7.9994 Hz); the raw
+# value is still there for debugging.
+FORMATS = {
+    "bits": Format("", 0),  # printed in binary, 12 digits: decimals unused
+    "q3_13": Format("", 4),  # out_gain, drive_gain: 0.0312 (out_gain is small: -60 dB is 0.0010)
+    "q0_16": Format("", 4),  # threshold: 0.1250 (low thresholds go below 0.001)
+    "q1_15": Format("", 2),  # tremolo_depth, delay_mix, mod_mix: 0.50
+    "rate": Format("Hz", 2),  # tremolo_rate, mod_rate: 5.00 Hz (a step is ~0.003 Hz)
+    "delay": Format("ms", 1),  # delay_time: 250.0 ms (a sample is ~0.021 ms)
+    # delay_feedback, mod_feedback: 0.500. Three places, not two: fx.py takes
+    # up to 0.99997, and two places would show 0.995 and above as "1.00",
+    # the never-fading value it refuses.
+    "feedback": Format("", 3),
+    "mod_ms": Format("ms", 2),  # mod_base, mod_depth: 1.00 ms (flanger bases go below 1 ms)
+    "reverb_fb": Format("", 2),  # reverb_feedback: 0.84
+    "reverb_damp": Format("", 2),  # reverb_damp: 0.20
+    "raw": Format("", 0),  # printed as an integer: decimals unused
 }
 
 
@@ -87,6 +209,10 @@ class Port(Protocol):
 
     def read(self, size: int) -> bytes:
         """Receive up to size bytes; fewer (maybe none) if the timeout runs out."""
+        ...
+
+    def reset_input_buffer(self) -> None:
+        """Throw away any received bytes not read yet (e.g. a reply that came too late)."""
         ...
 
 
@@ -374,6 +500,14 @@ def send_command(port: Port, byte1: int, value: int) -> bytes:
     """
     packet = bytes([byte1, (value >> 8) & 0xFF, value & 0xFF])  # value high byte, value low byte
     for _attempt in range(TRIES):
+        # Throw away anything already waiting: a reply that came after an
+        # earlier read gave up (even this command's last try) would
+        # otherwise be taken as this answer, and every later read would be
+        # one reply behind. Before every try, not once per command.
+        # It narrows the problem, it doesn't close it: a late reply that
+        # lands after this line and before read(1) is still taken, but only
+        # for this one answer (the next command clears it again).
+        port.reset_input_buffer()
         port.write(packet)
         reply = port.read(1)  # one byte, or b"" if nothing came in time
         if not reply:  # b"": nothing within the timeout
@@ -381,7 +515,7 @@ def send_command(port: Port, byte1: int, value: int) -> bytes:
         code = reply[0]  # the byte as a number 0..255
         if code == NAK:
             # Unknown register, or a write to a read-only one: resending won't help.
-            raise RuntimeError(f"0x{byte1:02X}: NAK, unknown or read-only register")
+            raise NakError(f"0x{byte1:02X}: NAK, unknown or read-only register")
         if code == CAN:
             continue  # the FPGA says "broken, resend"
         if code == ACK:
@@ -393,6 +527,15 @@ def send_command(port: Port, byte1: int, value: int) -> bytes:
             return reply  # a write: ACK is everything
         # anything else is a byte we don't understand: try again.
     raise RuntimeError(f"no reply after {TRIES} tries (register 0x{byte1:02X})")
+
+
+class NakError(RuntimeError):
+    """The board answered NAK: it has no such register, or it is read-only.
+
+    A RuntimeError like "no reply", so callers that catch RuntimeError still
+    catch it; the web app tells them apart (a NAK means the board is there,
+    with a different register map: an older bitstream, say).
+    """
 
 
 # --- Step 3: write and read a register ---------------------------------------
@@ -463,8 +606,15 @@ def to_raw(fmt: str, text: str) -> int:
         The 16-bit value to write.
 
     Raises:
-        ValueError: the value does not fit the format.
+        ValueError: the value does not fit the format, or isn't a finite
+            number ("inf", "nan", "1e400").
     """
+    if fmt not in ("bits", "raw"):
+        # float() accepts "inf" and "nan"; the conversions' round() would then
+        # raise OverflowError (not ValueError), which callers don't catch.
+        number = float(text)
+        if not math.isfinite(number):
+            raise ValueError(f"{text} is not a finite number")
     if fmt == "q3_13":
         return gain_to_q3_13(float(text))
     if fmt == "q0_16":
@@ -489,6 +639,39 @@ def to_raw(fmt: str, text: str) -> int:
     return value
 
 
+def raw_to_number(fmt: str, value: int) -> float:
+    """Convert a register's 16 bits to its number in the format's unit, not rounded.
+
+    The scaling half of from_raw, on its own: the web app needs the number
+    (Q4.3: {"value": 8.0, "unit": "Hz"}), not text.
+
+    Args:
+        fmt: the register's format from REGISTERS; not "bits" or "raw".
+        value: the 16-bit value read back.
+
+    Returns:
+        The value in the format's unit, e.g. 7.9994 for "rate" (Hz).
+
+    Raises:
+        ValueError: for a format with no number ("bits", "raw", or unknown).
+    """
+    if fmt == "q3_13":
+        return q3_13_to_gain(value)
+    if fmt == "q0_16":
+        return q0_16_to_threshold(value)
+    if fmt == "q1_15":
+        return q1_15_to_depth(value)
+    if fmt == "rate":
+        return reg_to_rate(value)
+    if fmt == "delay":
+        return reg_to_delay(value)
+    if fmt in ("feedback", "reverb_fb", "reverb_damp"):
+        return q1_15_to_depth(value)  # same scaling as the depth
+    if fmt == "mod_ms":
+        return reg_to_mod_ms(value)
+    raise ValueError(f"no number for format {fmt!r}")  # bits, raw, or a typo
+
+
 def from_raw(fmt: str, value: int) -> str:
     """Convert a register's 16 bits to text to print.
 
@@ -497,82 +680,132 @@ def from_raw(fmt: str, value: int) -> str:
         value: the 16-bit value read back.
 
     Returns:
-        The value as text: a gain or threshold as a decimal, bits in binary.
+        The value as text: bits in binary, raw as an integer, everything else
+        as a number rounded to FORMATS' decimal places, then its unit if any.
+
+    Raises:
+        ValueError: for a format that isn't in FORMATS (from raw_to_number).
     """
-    if fmt == "q3_13":
-        return f"{q3_13_to_gain(value):.5f}"
-    if fmt == "q0_16":
-        return f"{q0_16_to_threshold(value):.5f}"
-    if fmt == "q1_15":
-        return f"{q1_15_to_depth(value):.5f}"
-    if fmt == "rate":
-        return f"{reg_to_rate(value):.4f} Hz"
-    if fmt == "delay":
-        return f"{reg_to_delay(value):.3f} ms"
-    if fmt in ("feedback", "reverb_fb", "reverb_damp"):
-        return f"{q1_15_to_depth(value):.5f}"  # same scaling as the depth
-    if fmt == "mod_ms":
-        return f"{reg_to_mod_ms(value):.3f} ms"
+    # Not decimal numbers: FORMATS' decimals don't apply.
     if fmt == "bits":
         return f"0b{value:012b}"  # 12 binary digits (bits 0..11): easy to see which are on
-    return str(value)
+    if fmt == "raw":
+        return str(value)
+
+    number = raw_to_number(fmt, value)  # the scaling, e.g. 7.9994 (Hz)
+    shown = FORMATS[fmt]
+    text = f"{number:.{shown.decimals}f}"  # e.g. .4f for "rate"
+    return f"{text} {shown.unit}" if shown.unit else text
 
 
 def show_status(port: Port) -> None:
     """Print what the pedal is doing: version, live state and the settings.
 
-    Reads 0x7F (version) and 0x10 (live state: bits 0..3 effects actually
-    on, bits 4..6 switches SW0..SW2, bit 7 PC control, bit 8 switch SW3,
-    bit 9 delay actually on, bit 10 mod delay actually on, bit 11 reverb
-    actually on), then the settings.
+    Reads 0x7F (version) and 0x10 (live state, decoded bit by bit with
+    LIVE_BITS), then every register in SETTINGS, in that order.
 
     Args:
         port: where to send.
     """
-    version = read_reg(port, REGISTERS["version"][0])
-    live = read_reg(port, REGISTERS["live"][0])
+    version = read_reg(port, REGISTERS["version"].addr)
+    live = read_reg(port, REGISTERS["live"].addr)
 
-    def on(bit: int) -> str:
-        """Return "on" or "off" for one bit of the live state."""
-        return "on" if live & (1 << bit) else "off"
+    def is_set(name: str) -> bool:
+        """Return True if the live bit called name (a key of LIVE_BITS) is 1."""
+        bit = LIVE_BITS[name]  # e.g. "tremolo_on" -> 2
+        return bool(live & (1 << bit))  # live & 0b100 is 0 or 4: bool makes it False / True
+
+    def on(name: str) -> str:
+        """Return "on" or "off" for one live bit, by name (a key of LIVE_BITS)."""
+        return "on" if is_set(name) else "off"
 
     print(f"guitar-fx version {version}")
-    print(f"control:    {'PC' if live & 0x80 else 'switches'}")
-    kind = "soft" if live & 0x02 else "hard"
-    print(f"distortion: {on(0)} ({kind} clip)")
-    print(f"tremolo:    {on(2)}")
-    print(f"tone:       {on(3)}")
-    print(f"mod delay:  {on(10)} (PC only)")
-    print(f"delay:      {on(9)} (PC only)")
-    print(f"reverb:     {on(11)} (PC only)")
-    sw = [(live >> b) & 1 for b in (4, 5, 6, 8)]
+    print(f"control:    {'PC' if is_set('pc_control') else 'switches'}")
+    kind = "soft" if is_set("soft_clip") else "hard"
+    print(f"distortion: {on('distortion_on')} ({kind} clip)")
+    print(f"tremolo:    {on('tremolo_on')}")
+    print(f"tone:       {on('tone_on')}")
+    print(f"mod delay:  {on('mod_delay_on')} (PC only)")
+    print(f"delay:      {on('delay_on')} (PC only)")
+    print(f"reverb:     {on('reverb_on')} (PC only)")
+    sw = [int(is_set(name)) for name in ("sw0", "sw1", "sw2", "sw3")]  # 0 / 1, not False / True
     print(f"switches:   SW0 {sw[0]}  SW1 {sw[1]}  SW2 {sw[2]}  SW3 {sw[3]}")
-    for name in (
-        "out_gain",
-        "drive_gain",
-        "threshold",
-        "tremolo_depth",
-        "tremolo_rate",
-        "mod_rate",
-        "mod_base",
-        "mod_depth",
-        "mod_feedback",
-        "mod_mix",
-        "delay_time",
-        "delay_feedback",
-        "delay_mix",
-        "reverb_feedback",
-        "reverb_damp",
-        "reverb_mix",
-    ):
-        reg, fmt = REGISTERS[name]
-        print(f"{name + ':':<16} {from_raw(fmt, read_reg(port, reg))}")
+    for name in SETTINGS:
+        register = REGISTERS[name]
+        print(f"{name + ':':<16} {from_raw(register.fmt, read_reg(port, register.addr))}")
+
+
+# The Arty's USB-UART: an FTDI FT2232 (one half JTAG, the other the COM
+# port). Seen on both PCs (Q3.2, 2026-12-11). Other Digilent boards (the
+# Nexys A7) use the same chip and IDs, and on Linux both halves are ports,
+# so the IDs only pick the candidates: open_port then asks each one for its
+# version, and only a board running guitar-fx answers.
+ARTY_VID = 0x0403
+ARTY_PID = 0x6010
+
+
+def open_port(name: str | None) -> "serial.Serial":  # noqa: F821 (imported inside)
+    """Open the pedal's COM port: the one named, or the one that answers as guitar-fx.
+
+    With no name: every port with the FT2232's USB IDs is opened in turn and
+    asked for register 0x7F (version). The one port that answers is kept
+    open and returned; the others are closed.
+
+    Args:
+        name: a port such as "COM15", or None to look for the pedal.
+
+    Returns:
+        The open pyserial port, at BAUD with the reply timeout.
+
+    Raises:
+        SystemExit: no port answered (or several did), or the named port
+            won't open. The message lists the ports on this PC.
+    """
+    import serial
+    from serial.tools import list_ports
+
+    ports = list_ports.comports()
+    listed = ", ".join(f"{p.device} ({p.description})" for p in ports) or "none"
+    hint = f"Ports on this PC: {listed}. Pick one with --port, or use --fake."
+    if name is not None:
+        try:
+            return serial.Serial(name, BAUD, timeout=REPLY_TIMEOUT_S)
+        except serial.SerialException as err:
+            raise SystemExit(f"error: can't open {name}. {hint}") from err
+
+    candidates = [p.device for p in ports if (p.vid, p.pid) == (ARTY_VID, ARTY_PID)]
+    answered = []  # (device, open port) for each one that read back a version
+    for device in candidates:
+        try:
+            candidate = serial.Serial(device, BAUD, timeout=REPLY_TIMEOUT_S)
+        except serial.SerialException:
+            continue  # in use by another program, or gone: not ours to take
+        try:
+            read_reg(candidate, REGISTERS["version"].addr)
+            answered.append((device, candidate))
+        except (RuntimeError, OSError):  # no reply, NAK, or the port failed: not guitar-fx
+            candidate.close()
+    if len(answered) == 1:
+        return answered[0][1]
+    for _device, candidate in answered:
+        candidate.close()
+    if answered:
+        devices = ", ".join(device for device, _ in answered)
+        problem = f"{len(answered)} boards answered as guitar-fx ({devices})"
+    elif candidates:
+        problem = (
+            f"no board answered as guitar-fx on {', '.join(candidates)} "
+            "(is the guitar-fx bitstream loaded? another program using the port?)"
+        )
+    else:
+        problem = f"no Arty found (USB {ARTY_VID:04X}:{ARTY_PID:04X})"
+    raise SystemExit(f"error: {problem}. {hint}")
 
 
 def main() -> None:
     """Parse the command line and run write / read / status."""
     parser = argparse.ArgumentParser(description="Control the guitar-fx pedal.")
-    parser.add_argument("--port", default="COM5", help="the Arty's COM port")
+    parser.add_argument("--port", help="the Arty's COM port (default: found by its USB IDs)")
     parser.add_argument("--fake", action="store_true", help="use the fake FPGA (no board)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     w = sub.add_parser("write", help="write a register")
@@ -593,31 +826,24 @@ def main() -> None:
 
         port: Port = FakeFpga()
     else:
-        import serial
-        from serial.tools import list_ports
-
-        try:
-            port = serial.Serial(args.port, BAUD, timeout=REPLY_TIMEOUT_S)
-        except serial.SerialException as err:
-            found = [p.device for p in list_ports.comports()]
-            raise SystemExit(
-                f"error: can't open {args.port}. Ports on this PC: "
-                f"{', '.join(found) or 'none (is the Arty plugged in?)'}. "
-                f"Pick one with --port, or use --fake."
-            ) from err
+        port = open_port(args.port)
 
     try:
         if args.cmd == "write":
-            reg, fmt = REGISTERS[args.name]
-            write_reg(port, reg, to_raw(fmt, args.value))
+            register = REGISTERS[args.name]
+            if register.read_only:
+                raise ValueError(f"{args.name} is read-only: use read {args.name}")
+            write_reg(port, register.addr, to_raw(register.fmt, args.value))
             print("ok")
         elif args.cmd == "read":
-            reg, fmt = REGISTERS[args.name]
-            print(f"{args.name} = {from_raw(fmt, read_reg(port, reg))}")
+            register = REGISTERS[args.name]
+            print(f"{args.name} = {from_raw(register.fmt, read_reg(port, register.addr))}")
         else:
             show_status(port)
     except (RuntimeError, ValueError) as err:
         raise SystemExit(f"error: {err}") from err
+    except OSError as err:  # pyserial's SerialException: the port itself failed (cable pulled)
+        raise SystemExit(f"error: the COM port stopped working: {err}") from err
 
 
 def self_test() -> None:
@@ -657,7 +883,9 @@ def self_test() -> None:
     # Step 4: helpers.
     assert to_raw("q3_13", "0.5") == 0x1000
     assert to_raw("bits", "0x85") == 0x85
-    assert from_raw("q0_16", 0x2000) == "0.12500"
+    assert from_raw("q0_16", 0x2000) == "0.1250"
+    # Every format in REGISTERS has an entry in FORMATS (else from_raw: KeyError).
+    assert {register.fmt for register in REGISTERS.values()} <= set(FORMATS)
     print("to_raw / from_raw ok")
 
     # Stage 2: tremolo depth and rate.
@@ -684,7 +912,7 @@ def self_test() -> None:
     assert read_reg(fake, 0x04) == 0x4000  # default depth 0.5
     assert read_reg(fake, 0x05) == 1748  # default rate 5 Hz
     write_reg(fake, 0x05, to_raw("rate", "6.5"))
-    assert from_raw("rate", read_reg(fake, 0x05)) == "6.5002 Hz"
+    assert from_raw("rate", read_reg(fake, 0x05)) == "6.50 Hz"
     fake.switches = 0b1000  # SW3 up
     assert read_reg(fake, 0x10) == 0x108  # tone on (bit 3), SW3 (bit 8)
     write_reg(fake, 0x00, 0x82)  # PC control, soft clip only
@@ -722,7 +950,7 @@ def self_test() -> None:
     write_reg(fake, 0x00, 0x90)  # PC control + delay
     assert read_reg(fake, 0x10) == 0x280  # delay on (bit 9), PC (bit 7); bits 4..6 = SW0..SW2, off
     write_reg(fake, 0x06, to_raw("delay", "300"))
-    assert from_raw("delay", read_reg(fake, 0x06)) == "300.000 ms"
+    assert from_raw("delay", read_reg(fake, 0x06)) == "300.0 ms"
     print("delay time / feedback / mix ok")
 
     # Stage 4: the mod delay (chorus / flanger).
@@ -750,7 +978,7 @@ def self_test() -> None:
     write_reg(fake, 0x00, 0xA0)  # PC control + mod delay
     assert read_reg(fake, 0x10) == 0x480  # mod delay on (bit 10), PC (bit 7)
     write_reg(fake, 0x0A, to_raw("mod_ms", "15"))
-    assert from_raw("mod_ms", read_reg(fake, 0x0A)) == "15.000 ms"
+    assert from_raw("mod_ms", read_reg(fake, 0x0A)) == "15.00 ms"
     print("mod delay base / depth / rate / feedback / mix ok")
 
     # Stage 5: the reverb.
@@ -765,7 +993,7 @@ def self_test() -> None:
             raise AssertionError(f"{fmt} {bad} did not raise")
         except ValueError:
             pass
-    assert from_raw("reverb_fb", 27525) == "0.84000"
+    assert from_raw("reverb_fb", 27525) == "0.84"  # FORMATS: 2 places
     fake = FakeFpga()
     assert [read_reg(fake, r) for r in range(0x11, 0x14)] == [27525, 6554, 8192]
     assert read_reg(fake, 0x7F) == 5  # ctrl_regs version 5
@@ -780,7 +1008,7 @@ def self_test() -> None:
     write_reg(fake, 0x00, 0xC0)  # PC control + reverb
     assert read_reg(fake, 0x10) == 0x880  # reverb on (bit 11), PC (bit 7)
     write_reg(fake, 0x11, to_raw("reverb_fb", "0.9"))
-    assert from_raw("reverb_fb", read_reg(fake, 0x11)) == "0.89999"  # 29491 / 32768
+    assert from_raw("reverb_fb", read_reg(fake, 0x11)) == "0.90"  # 29491 / 32768 = 0.89999
     print("reverb feedback / damp / mix ok")
 
 

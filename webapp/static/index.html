@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!--
+  guitar-fx web app: the page (docs/webapp.md section 6).
+  Styling: Pico CSS (https://picocss.com, MIT licence), a copy in this folder
+  so the page works with no internet. Pico styles plain HTML elements
+  (cards are <article>, switches are <input type="checkbox" role="switch">),
+  so the HTML needs almost no classes.
+  Switches write with PUT /api/control/{bit}; sliders and number boxes
+  with PUT /api/registers/{name}.
+-->
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>guitar-fx</title>
+    <link rel="stylesheet" href="/static/pico.min.css">
+</head>
+<body>
+    <main class="container">
+        <header>
+            <h1>guitar-fx</h1>
+            <p>
+                Version <strong id="page-version">?</strong> ·
+                Control: <strong id="page-control">?</strong> ·
+                <span id="page-message">connecting…</span>
+            </p>
+            <!-- Empty unless the board's version differs from fx.py's. -->
+            <p><strong id="page-version-warning"></strong></p>
+            <!-- The PC / Switches toggle (Q6.4); app.js puts the switch in. -->
+            <div id="page-pc-switch"></div>
+            <small>
+                PC control on: the effects follow the switches below (after a reset
+                that is all off, so the pedal goes clean). Off: the board's switches
+                decide, and chorus, delay and reverb can't run (they have no board switch).
+            </small>
+            <!-- The result of the last switch or setting change; the refresh doesn't overwrite it. -->
+            <p id="page-action"></p>
+        </header>
+
+        <!-- One card per effect, in signal order (Q6.1). app.js fills them. -->
+        <div id="cards"></div>
+    </main>
+    <script src="/static/app.js"></script>
+</body>
+</html>

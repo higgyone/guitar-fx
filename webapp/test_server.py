@@ -1,0 +1,696 @@
+r"""Tests for webapp/server.py, on the fake FPGA (default) or the real board.
+
+Run (repo root, PowerShell):
+    .venv\Scripts\python -m pytest webapp -v                  fake FPGA, no board
+    .venv\Scripts\python -m pytest webapp -v --board COM15    the real Arty
+
+Each test calls the API through FastAPI's TestClient: it sends real HTTP
+requests to the app in memory, with no browser and no server running.
+conftest.py (pytest reads it by itself) gives every test its port: a
+fresh fake FPGA, or the real board with its control register saved and
+put back. Tests that take the `fake` argument look inside the fake, so
+they are skipped on the board.
+
+Written by Claude (test plumbing, as CLAUDE.md allows testbenches).
+"""
+
+import pytest
+import server
+from fastapi.testclient import TestClient
+
+from fake_fpga import ACK, FakeFpga
+
+client = TestClient(server.app)
+
+# The control register's bits, from docs/uart.md (ctrl_regs v5). Written out
+# here on purpose, not taken from fx.CONTROL_BITS: a test that copied the
+# server's table would agree with any mistake in it.
+DOC_CONTROL_BITS = {
+    "distortion": 0,
+    "soft_clip": 1,
+    "tremolo": 2,
+    "tone": 3,
+    "delay": 4,
+    "mod_delay": 5,
+    "reverb": 6,
+    "pc_control": 7,
+}
+
+
+class DeadPort:
+    """A port whose USB cable has been pulled: pyserial raises on every write."""
+
+    def write(self, data: bytes) -> int:
+        """Fail as pyserial does when the device has gone."""
+        import serial
+
+        raise serial.SerialException("ClearCommError failed (PermissionError(13))")
+
+    def read(self, size: int) -> bytes:
+        """Never reached: write fails first."""
+        return b""
+
+    def reset_input_buffer(self) -> None:
+        """Fail too: the device has gone (fx.send_command will call this first)."""
+        import serial
+
+        raise serial.SerialException("ClearCommError failed (PermissionError(13))")
+
+
+class CountingLock:
+    """Stands in for server.port_lock and counts how often it is taken."""
+
+    def __init__(self) -> None:
+        """Start with a real lock and a count of 0."""
+        self.lock = server.threading.Lock()
+        self.times_taken = 0
+
+    def __enter__(self) -> None:
+        """Take the lock (start of a "with port_lock:" block)."""
+        self.times_taken += 1
+        self.lock.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        """Release the lock (end of the block, error or not)."""
+        self.lock.release()
+
+    def locked(self) -> bool:
+        """Say whether the lock is held (conftest checks it after each test)."""
+        return self.lock.locked()
+
+
+class SilentPort:
+    """A port with nothing answering (wrong bitstream, board off): reads time out."""
+
+    def write(self, data: bytes) -> int:
+        """Accept the bytes; nobody listens."""
+        return len(data)
+
+    def read(self, size: int) -> bytes:
+        """Time out: nothing came back."""
+        return b""
+
+    def reset_input_buffer(self) -> None:
+        """Nothing waiting to throw away (fx.send_command will call this first)."""
+
+    def close(self) -> None:
+        """Record that it was let go of (fx.open_port closes ports that don't answer)."""
+        self.closed = True
+
+
+# --- GET /api/registers --------------------------------------------------------
+
+
+def test_register_list_has_every_register() -> None:
+    """The list names every register in fx.REGISTERS, with its number and format."""
+    reply = client.get("/api/registers")
+    assert reply.status_code == 200
+    names = [r["name"] for r in reply.json()]
+    assert names == list(server.fx.REGISTERS)
+    delay_time = next(r for r in reply.json() if r["name"] == "delay_time")
+    assert delay_time == {
+        "name": "delay_time",
+        "number": "0x06",
+        "format": "delay",
+        "read_only": False,
+        "unit": "ms",
+        "decimals": 1,
+        "slider": {"min": 1.0, "max": 680.0, "step": 1.0},
+    }
+    read_only = [r["name"] for r in reply.json() if r["read_only"]]
+    assert read_only == ["live", "version"]
+
+
+def test_every_setting_has_a_slider_and_nothing_else_does() -> None:
+    """The page builds a slider for each setting in fx.SETTINGS, and only those."""
+    with_slider = [r["name"] for r in client.get("/api/registers").json() if r["slider"]]
+    assert sorted(with_slider) == sorted(server.fx.SETTINGS)  # the list is in REGISTERS order
+
+
+@pytest.mark.parametrize("name", list(server.SLIDERS))
+def test_slider_ends_are_accepted_by_fx(name: str) -> None:
+    """Both ends of every slider convert without fx.py refusing them (else the page sends a 400)."""
+    low, high, step = server.SLIDERS[name]
+    assert low < high
+    assert 0 < step <= high - low
+    fmt = server.fx.REGISTERS[name].fmt
+    server.fx.to_raw(fmt, str(low))  # raises ValueError if out of range
+    server.fx.to_raw(fmt, str(high))
+
+
+# --- The page ------------------------------------------------------------------
+
+
+def test_page_and_its_files_are_served() -> None:
+    """/ gives the page; the script and the stylesheet it loads are there too."""
+    page = client.get("/")
+    assert page.status_code == 200
+    assert "<title>guitar-fx</title>" in page.text
+    assert client.get("/static/app.js").status_code == 200
+    assert client.get("/static/pico.min.css").status_code == 200
+
+
+# --- GET /api/registers/{name} -------------------------------------------------
+
+
+def test_read_one_register() -> None:
+    """A register reads back as a number + unit, fx.py's text and the raw value."""
+    reply = client.get("/api/registers/delay_time")
+    assert reply.status_code == 200
+    body = reply.json()
+    assert 1 <= body["raw"] <= 0x7FFF
+    assert body["unit"] == "ms"
+    assert body["text"] == f"{body['value']:.1f} ms"  # the number and the text agree
+
+
+def test_read_one_register_reads_the_right_one(fake: FakeFpga) -> None:
+    """The value comes from the register asked for: the fake's delay default, 12000."""
+    assert client.get("/api/registers/delay_time").json()["raw"] == 12000
+    assert client.get("/api/registers/delay_mix").json()["raw"] == 16384
+
+
+def test_version_matches_fx() -> None:
+    """The board (or the fake) is the ctrl_regs version fx.py is written for.
+
+    On the board: fails if the flash holds an older bitstream. On the fake:
+    fails if fx.EXPECTED_VERSION was bumped but fake_fpga.py wasn't.
+    """
+    status = client.get("/api/status").json()
+    assert status["version"] == server.fx.EXPECTED_VERSION
+    assert status["version_ok"] is True
+
+
+def test_version_mismatch_is_reported(fake: FakeFpga) -> None:
+    """An older board version gives version_ok false (the page shows a warning)."""
+    fake.version = server.fx.EXPECTED_VERSION - 1
+    status = client.get("/api/status").json()
+    assert status["version"] == server.fx.EXPECTED_VERSION - 1
+    assert status["version_expected"] == server.fx.EXPECTED_VERSION
+    assert status["version_ok"] is False
+
+
+def test_older_board_without_the_reverb_still_shows_the_warning(fake: FakeFpga) -> None:
+    """A version 4 board (no 0x11..0x13): status still works, the reverb settings are null.
+
+    Found in review 2026-12-11: status read every setting in one go, so the
+    first NAK made the whole status a 503 and version_ok never reached the
+    page, the one case its warning is for.
+    """
+    fake.version = 4
+    for reg in (0x11, 0x12, 0x13):
+        del fake.regs[reg]  # as ctrl_regs v4: these registers don't exist
+    reply = client.get("/api/status")
+    assert reply.status_code == 200
+    status = reply.json()
+    assert status["version_ok"] is False
+    for name in ("reverb_feedback", "reverb_damp", "reverb_mix"):
+        assert status["settings"][name] is None
+    assert status["settings"]["delay_time"]["raw"] == 12000  # the rest still read
+
+
+def test_a_missing_register_has_its_own_hint(fake: FakeFpga) -> None:
+    """Reading a register the board NAKs says the board answered (not "is it plugged in?")."""
+    del fake.regs[0x11]
+    reply = client.get("/api/registers/reverb_feedback")
+    assert reply.status_code == 503
+    assert "NAK" in reply.json()["detail"]["error"]
+    assert "the board answered" in reply.json()["detail"]["hint"]
+
+
+def test_start_up_warns_about_a_version_mismatch(
+    fake: FakeFpga, capsys: pytest.CaptureFixture
+) -> None:
+    """check_version() (run at start-up) prints a loud warning on a mismatch."""
+    fake.version = server.fx.EXPECTED_VERSION - 1
+    server.check_version()
+    printed = capsys.readouterr().out
+    assert "WARNING" in printed
+    assert f"version {server.fx.EXPECTED_VERSION - 1}" in printed
+
+
+def test_start_up_is_quiet_when_versions_match(capsys: pytest.CaptureFixture) -> None:
+    """No warning when the board and fx.py agree."""
+    server.check_version()
+    assert "WARNING" not in capsys.readouterr().out
+
+
+def test_unknown_register_is_404_and_never_reaches_the_board(fake: FakeFpga) -> None:
+    """An unknown name is refused by the server itself, with a verbose reply."""
+    reply = client.get("/api/registers/reverb_size")
+    assert reply.status_code == 404
+    detail = reply.json()["detail"]
+    assert detail["register"] == "reverb_size"
+    assert "reverb_size" in detail["error"]
+    assert detail["hint"]
+    assert fake.commands == 0  # nothing was sent to the board
+
+
+def test_lost_reply_is_retried(fake: FakeFpga) -> None:
+    """fx.py's retry still works through the server: a lost reply is sent again."""
+    fake.lose_next_reply()
+    reply = client.get("/api/registers/version")
+    assert reply.status_code == 200
+    assert reply.json()["raw"] == server.fx.EXPECTED_VERSION
+    assert fake.commands == 2  # the first try, then the retry
+
+
+# --- Board problems: 503 -------------------------------------------------------
+
+
+def test_no_port_open_is_503() -> None:
+    """With no port (main() never ran), every board request is a clear 503."""
+    server.port = None
+    reply = client.get("/api/status")
+    assert reply.status_code == 503
+    assert "no COM port" in reply.json()["detail"]["error"]
+
+
+def test_board_not_answering_is_503() -> None:
+    """Nothing answers: fx.py gives up after its tries, the server says 503."""
+    server.port = SilentPort()
+    reply = client.get("/api/registers/version")
+    assert reply.status_code == 503
+    assert "no reply" in reply.json()["detail"]["error"]  # fx.py's own message
+
+
+def test_pulled_cable_is_503_not_500() -> None:
+    """A pyserial SerialException becomes a verbose 503 (code review item 1)."""
+    server.port = DeadPort()
+    reply = client.get("/api/status")
+    assert reply.status_code == 503
+    assert "unplugged" in reply.json()["detail"]["hint"]
+
+
+# --- GET /api/status -----------------------------------------------------------
+
+
+def test_status_after_reset(fake: FakeFpga) -> None:
+    """Status shows the fake's defaults: switches in charge, nothing on, 5 Hz tremolo."""
+    reply = client.get("/api/status")
+    assert reply.status_code == 200
+    status = reply.json()
+    assert status["live"]["pc_control"] is False
+    assert not any(status["control"].values())
+    rate = status["settings"]["tremolo_rate"]  # 1748 is 5.0011 Hz, rounded to 5.0
+    assert rate == {"value": 5.0, "unit": "Hz", "text": "5.00 Hz", "raw": 1748}
+    assert status["settings"]["delay_time"]["raw"] == 12000  # 250 ms
+    assert status["settings"]["out_gain"]["value"] == 0.0312  # 0.03125 to fx.FORMATS' 4 places
+
+
+def test_status_lists_every_setting_in_signal_order() -> None:
+    """Every setting is there, in the server's signal order (the page relies on it)."""
+    settings = client.get("/api/status").json()["settings"]
+    assert list(settings) == server.fx.SETTINGS
+    assert len(settings) == 16
+
+
+def test_status_takes_the_lock_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """All of status's 19 reads (version, live, control, 16 settings) take the lock once."""
+    lock = CountingLock()
+    monkeypatch.setattr(server, "port_lock", lock)
+    assert client.get("/api/status").status_code == 200
+    assert lock.times_taken == 1
+
+
+def test_every_request_takes_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reads and writes all go through the lock (Q5.2): none talk to the port without it."""
+    lock = CountingLock()
+    monkeypatch.setattr(server, "port_lock", lock)
+    client.get("/api/registers/version")
+    client.put("/api/control/tone", json={"on": True})
+    assert lock.times_taken == 2
+
+
+# --- PUT /api/control/{bit} ----------------------------------------------------
+
+
+def test_pc_control_on() -> None:
+    """Turning PC control on sets bit 7 and reads it back."""
+    reply = client.put("/api/control/pc_control", json={"on": True})
+    assert reply.status_code == 200
+    assert reply.json()["raw"] == 0x80
+    assert reply.json()["control"]["pc_control"] is True
+
+
+@pytest.mark.parametrize("bit", list(DOC_CONTROL_BITS))
+def test_each_control_bit_is_where_uart_md_says(bit: str) -> None:
+    """Each switch sets the bit docs/uart.md gives it, and only that bit (control starts at 0)."""
+    reply = client.put(f"/api/control/{bit}", json={"on": True})
+    assert reply.json()["raw"] == 1 << DOC_CONTROL_BITS[bit]
+    assert [name for name, on in reply.json()["control"].items() if on] == [bit]
+
+
+def test_on_twice_stays_on_and_off_twice_stays_off() -> None:
+    """Set and clear, never toggle: repeating a switch changes nothing."""
+    client.put("/api/control/pc_control", json={"on": True})
+    client.put("/api/control/tremolo", json={"on": True})
+    assert client.put("/api/control/tremolo", json={"on": True}).json()["raw"] == 0x84
+    client.put("/api/control/tremolo", json={"on": False})
+    assert client.put("/api/control/tremolo", json={"on": False}).json()["raw"] == 0x80
+
+
+def test_put_replies_with_what_the_board_holds(fake: FakeFpga) -> None:
+    """The reply is read back from the board (Q4.3), not what the server sent."""
+    fake.ignore_next_write()  # the board ACKs the write but keeps its old value
+    reply = client.put("/api/control/tremolo", json={"on": True})
+    assert reply.status_code == 200
+    assert reply.json()["raw"] == 0  # unchanged: the server reports the truth
+    assert reply.json()["control"]["tremolo"] is False
+
+
+def test_write_failing_halfway_is_503_and_changes_nothing(fake: FakeFpga) -> None:
+    """The read works, the write gets a NAK: 503, the lock is released, control unchanged."""
+    fake.nak_next_write()
+    reply = client.put("/api/control/tremolo", json={"on": True})
+    assert reply.status_code == 503
+    assert "NAK" in reply.json()["detail"]["error"]  # fx.py's own message
+    assert fake.regs[0x00] == 0
+    assert not server.port_lock.locked()
+
+
+def test_status_shows_the_control_and_live_bits() -> None:
+    """After a known pattern of switches, status shows each bit in the right place."""
+    for bit in ("pc_control", "tremolo", "tone", "soft_clip", "delay"):
+        client.put(f"/api/control/{bit}", json={"on": True})
+    status = client.get("/api/status").json()
+    assert status["control"] == {
+        "distortion": False,
+        "soft_clip": True,
+        "tremolo": True,
+        "tone": True,
+        "delay": True,
+        "mod_delay": False,
+        "reverb": False,
+        "pc_control": True,
+    }
+    live = status["live"]
+    assert live["pc_control"] is True
+    assert live["distortion_on"] is False
+    assert live["soft_clip"] is True
+    assert live["tremolo_on"] is True
+    assert live["tone_on"] is True
+    assert live["delay_on"] is True
+    assert live["mod_delay_on"] is False
+    assert live["reverb_on"] is False
+
+
+def test_one_bit_changes_and_the_others_stay() -> None:
+    """The read-modify-write touches only its own bit (Q4.4). Control starts at 0."""
+    client.put("/api/control/pc_control", json={"on": True})
+    client.put("/api/control/delay", json={"on": True})
+    client.put("/api/control/tremolo", json={"on": True})
+    assert client.put("/api/control/tremolo", json={"on": False}).json()["raw"] == 0x90
+    # 0x90 = PC control (bit 7) + delay (bit 4): both still on, tremolo off.
+
+
+def test_delay_only_runs_under_pc_control() -> None:
+    """The delay has no board switch: its bit counts only with PC control on."""
+    client.put("/api/control/delay", json={"on": True})
+    assert client.get("/api/status").json()["live"]["delay_on"] is False
+    client.put("/api/control/pc_control", json={"on": True})
+    assert client.get("/api/status").json()["live"]["delay_on"] is True
+
+
+def test_reverb_only_runs_under_pc_control() -> None:
+    """The reverb has no board switch either: bit 6 counts only with PC control on."""
+    client.put("/api/control/reverb", json={"on": True})
+    assert client.get("/api/status").json()["live"]["reverb_on"] is False
+    client.put("/api/control/pc_control", json={"on": True})
+    status = client.get("/api/status").json()
+    assert status["live"]["reverb_on"] is True
+    assert status["live"]["delay_on"] is False  # only its own bit
+
+
+def test_unknown_control_bit_is_404(fake: FakeFpga) -> None:
+    """An unknown bit is refused before the board, and the reply lists the real ones."""
+    reply = client.put("/api/control/looper", json={"on": True})
+    assert reply.status_code == 404
+    assert "tremolo" in reply.json()["detail"]["hint"]
+    assert fake.commands == 0
+
+
+@pytest.mark.parametrize("body", [{"on": "yes"}, {"on": 1}, {"onn": True}, {}])
+def test_bad_body_is_422(body: dict) -> None:
+    """Only a real JSON true / false is accepted (StrictBool); FastAPI sends the 422."""
+    assert client.put("/api/control/tone", json=body).status_code == 422
+
+
+# --- PUT /api/registers/{name} -------------------------------------------------
+# Tests that change a setting carry @pytest.mark.writes_settings: on the
+# board, conftest then doesn't count the change as a mistake (it still puts
+# every setting back afterwards).
+
+
+@pytest.mark.writes_settings
+def test_set_a_register_and_read_it_back() -> None:
+    """8 Hz is stored as 7.9994 Hz; the reply shows what the board holds, rounded (Q4.3)."""
+    reply = client.put("/api/registers/tremolo_rate", json={"value": "8"})
+    assert reply.status_code == 200
+    body = reply.json()
+    assert body["register"] == "tremolo_rate"
+    assert body["value"] == 8.0
+    assert body["unit"] == "Hz"
+    assert body["text"] == "8.00 Hz"
+    assert body["raw"] == server.fx.rate_to_reg(8.0)
+    assert client.get("/api/registers/tremolo_rate").json()["raw"] == body["raw"]  # it stuck
+
+
+@pytest.mark.writes_settings
+@pytest.mark.parametrize("value", ["300", 300, 300.0])
+def test_value_can_be_text_or_a_number(value: object) -> None:
+    """{"value": "300"}, 300 and 300.0 all set the delay to 300 ms."""
+    reply = client.put("/api/registers/delay_time", json={"value": value})
+    assert reply.status_code == 200
+    assert reply.json()["value"] == 300.0
+
+
+@pytest.mark.writes_settings
+def test_set_control_as_a_whole() -> None:
+    """The control register is "bits": value is the raw number (0x84 = PC + tremolo), no unit."""
+    reply = client.put("/api/registers/control", json={"value": "0x84"})
+    assert reply.json()["value"] == 0x84
+    assert reply.json()["unit"] == ""
+    assert client.get("/api/status").json()["control"]["tremolo"] is True
+
+
+@pytest.mark.parametrize("name", ["version", "live"])
+def test_read_only_register_is_405_and_never_reaches_the_board(fake: FakeFpga, name: str) -> None:
+    """A read-only register is refused by the server (not NAKed by the board), with Allow: GET."""
+    reply = client.put(f"/api/registers/{name}", json={"value": "1"})
+    assert reply.status_code == 405
+    assert reply.headers["allow"] == "GET"
+    assert "read-only" in reply.json()["detail"]["error"]
+    assert fake.commands == 0
+
+
+def test_unknown_register_put_is_404(fake: FakeFpga) -> None:
+    """An unknown name is refused before the board, as for GET."""
+    reply = client.put("/api/registers/reverb_size", json={"value": "1"})
+    assert reply.status_code == 404
+    assert fake.commands == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("delay_feedback", "1.0"),
+        ("delay_time", "0"),
+        ("tremolo_depth", "1.5"),
+        ("delay_mix", "loud"),
+        ("delay_time", "inf"),  # round(inf) raised OverflowError: a bare 500 before
+        ("out_gain", "nan"),
+        ("tremolo_rate", "1e400"),  # a float too big: inf
+    ],
+)
+def test_bad_value_is_400_with_fx_message(fake: FakeFpga, name: str, value: str) -> None:
+    """fx.py's conversion refuses it: 400, fx.py's own message, the page's range, nothing sent."""
+    reply = client.put(f"/api/registers/{name}", json={"value": value})
+    assert reply.status_code == 400
+    detail = reply.json()["detail"]
+    assert detail["register"] == name
+    assert detail["value"] == value
+    with pytest.raises(ValueError) as fx_error:
+        server.fx.to_raw(server.fx.REGISTERS[name].fmt, value)
+    assert detail["error"] == str(fx_error.value)  # not reworded
+    assert "range" in detail["hint"]
+    assert fake.commands == 0
+
+
+def test_bad_control_value_hint_says_what_it_takes(fake: FakeFpga) -> None:
+    """The control register has no slider: its 400 hint says what a bits register takes."""
+    reply = client.put("/api/registers/control", json={"value": "on"})
+    assert reply.status_code == 400
+    assert "0x" in reply.json()["detail"]["hint"]
+    assert fake.commands == 0
+
+
+@pytest.mark.writes_settings
+def test_whole_number_float_works_for_control() -> None:
+    """A JSON 132.0 is the whole number 132, also for a bits register (int() can't read "132.0")."""
+    reply = client.put("/api/registers/control", json={"value": 132.0})
+    assert reply.status_code == 200
+    assert reply.json()["raw"] == 132
+
+
+@pytest.mark.parametrize(
+    "body", [{"value": True}, {"value": None}, {"value": [1]}, {"valu": "1"}, {}]
+)
+def test_bad_put_body_is_422(fake: FakeFpga, body: dict) -> None:
+    """Only text or a number is accepted (strict: true is not 1); FastAPI sends the 422."""
+    assert client.put("/api/registers/delay_mix", json=body).status_code == 422
+    assert fake.commands == 0
+
+
+def test_put_reply_is_what_the_board_holds(fake: FakeFpga) -> None:
+    """The board ACKs but keeps its old value: the reply says so (read back, not echoed)."""
+    fake.ignore_next_write()
+    reply = client.put("/api/registers/delay_mix", json={"value": "0.9"})
+    assert reply.status_code == 200
+    assert reply.json()["value"] == 0.5  # the fake's default, unchanged
+
+
+def test_put_nak_is_503_and_releases_the_lock(fake: FakeFpga) -> None:
+    """The write gets a NAK: 503 with fx.py's message, the lock is free, nothing changed."""
+    fake.nak_next_write()
+    reply = client.put("/api/registers/delay_mix", json={"value": "0.9"})
+    assert reply.status_code == 503
+    assert "NAK" in reply.json()["detail"]["error"]
+    assert fake.regs[0x08] == 16384
+    assert not server.port_lock.locked()
+
+
+def test_put_to_a_silent_board_is_503() -> None:
+    """Nothing answers: 503, as for reads."""
+    server.port = SilentPort()
+    assert client.put("/api/registers/delay_mix", json={"value": "0.9"}).status_code == 503
+
+
+@pytest.mark.writes_settings
+def test_put_takes_the_lock_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The write and its read-back are one turn of the lock: nothing can land between them."""
+    lock = CountingLock()
+    monkeypatch.setattr(server, "port_lock", lock)
+    assert client.put("/api/registers/delay_mix", json={"value": "0.9"}).status_code == 200
+    assert lock.times_taken == 1
+
+
+# --- Late replies (fx.send_command clears the receive buffer) -----------------
+
+
+def test_late_reply_does_not_shift_later_reads(fake: FakeFpga) -> None:
+    """A reply that arrived after fx.py stopped waiting must not be taken as the next answer.
+
+    send_command clears the receive buffer before each try, so the stray
+    reply is thrown away and the read gets its own answer.
+    """
+    fake.inject_late_reply(bytes([ACK, 0x12, 0x34]))  # a late reply left in the buffer
+    reply = client.get("/api/registers/version")
+    assert reply.json()["raw"] == server.fx.EXPECTED_VERSION
+
+
+def test_feedback_near_one_does_not_show_as_one() -> None:
+    """0.996 is accepted (below 1.0), so it must not read back as "1.00", which fx.py refuses."""
+    raw = server.fx.to_raw("feedback", "0.996")
+    assert server.fx.from_raw("feedback", raw) == "0.996"
+    # Every value typed to three places reads back as typed. (Only the very
+    # top raws, 0.9995 and above, still round to 1.000: nobody types those.)
+    for typed in ("0.5", "0.95", "0.99", "0.995", "0.999"):
+        assert (
+            server.fx.from_raw("feedback", server.fx.to_raw("feedback", typed))
+            == f"{float(typed):.3f}"
+        )
+
+
+# --- Finding the Arty's port (fx.open_port, Q3.2) ------------------------------
+# open_port picks the ports with the FT2232's USB IDs, then asks each one
+# for its version: other Digilent boards share the IDs, and on Linux both
+# halves of the chip are ports, so only an answer proves it is the pedal.
+# SilentPort (above) stands in for a port with something else behind it.
+
+
+class ListedPort:
+    """What serial.tools.list_ports.comports() gives for one port (the parts open_port reads)."""
+
+    def __init__(self, device: str, vid: int | None, pid: int | None) -> None:
+        """Make a stand-in port with a name and USB IDs (None: not a USB device)."""
+        self.device = device
+        self.vid = vid
+        self.pid = pid
+        self.description = f"stand-in {device}"
+
+
+class AnsweringPort(FakeFpga):
+    """A port with the guitar-fx bitstream behind it: the fake FPGA, plus close()."""
+
+    def close(self) -> None:
+        """Record that open_port let go of it."""
+        self.closed = True
+
+
+FT2232 = (0x0403, 0x6010)
+
+
+def use_ports(monkeypatch: pytest.MonkeyPatch, ports: dict[str, tuple, object]) -> dict:
+    """Make list_ports and serial.Serial see stand-ins.
+
+    Args:
+        monkeypatch: pytest's monkeypatch.
+        ports: device -> (vid, pid, the object serial.Serial returns for it).
+
+    Returns:
+        The device -> object map, to look at afterwards.
+    """
+    import serial
+    from serial.tools import list_ports
+
+    listed = [ListedPort(device, vid, pid) for device, (vid, pid, _obj) in ports.items()]
+    monkeypatch.setattr(list_ports, "comports", lambda: listed)
+    monkeypatch.setattr(serial, "Serial", lambda device, baud, timeout: ports[device][2])
+    return {device: obj for device, (_vid, _pid, obj) in ports.items()}
+
+
+def test_open_port_keeps_the_one_that_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two FT2232 ports (the pedal, and say a Nexys): the one that answers is kept."""
+    objs = use_ports(
+        monkeypatch,
+        {
+            "COM1": (None, None, SilentPort()),  # not USB: not even tried
+            "COM5": (*FT2232, SilentPort()),
+            "COM15": (*FT2232, AnsweringPort()),
+        },
+    )
+    assert server.fx.open_port(None) is objs["COM15"]
+    assert getattr(objs["COM5"], "closed", False)
+    assert not getattr(objs["COM1"], "closed", False)  # never opened
+
+
+@pytest.mark.parametrize(
+    "ports, problem",
+    [
+        ({"COM1": (None, None, SilentPort())}, "no Arty found"),
+        ({"COM3": (0x0403, 0x6001, AnsweringPort())}, "no Arty found"),  # another FTDI chip
+        ({"COM5": (*FT2232, SilentPort())}, "no board answered as guitar-fx on COM5"),
+        (
+            {"COM5": (*FT2232, AnsweringPort()), "COM7": (*FT2232, AnsweringPort())},
+            "2 boards answered as guitar-fx (COM5, COM7)",
+        ),
+    ],
+)
+def test_open_port_needs_exactly_one_answer(
+    monkeypatch: pytest.MonkeyPatch, ports: dict, problem: str
+) -> None:
+    """No pedal, a board that doesn't answer, or two pedals: stop with the ports listed."""
+    objs = use_ports(monkeypatch, ports)
+    with pytest.raises(SystemExit) as stop:
+        server.fx.open_port(None)
+    assert problem in str(stop.value)
+    assert next(iter(ports)) in str(stop.value)  # the ports on this PC are listed
+    for device, (vid, pid, _obj) in ports.items():
+        if (vid, pid) == FT2232:
+            assert getattr(objs[device], "closed", False)  # nothing left open
+
+
+def test_open_port_named_skips_the_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """--port opens that port as it is, without asking it anything."""
+    objs = use_ports(monkeypatch, {"COM9": (None, None, SilentPort())})
+    assert server.fx.open_port("COM9") is objs["COM9"]

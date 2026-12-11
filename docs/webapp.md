@@ -1,0 +1,432 @@
+# Web app for the pedal settings (spec; version 1 done 2026-12-11)
+
+A page in the browser to set the effects over the UART, instead of typing
+`fx.py` commands. Started 2026-12-06 (branch `webapp-spec`). The idea is in
+[progress.md](progress.md) (Later list, "Web app for the settings").
+
+Questions are marked **Q** with a `?` for the answer, as in
+[spec.md](spec.md). Answer them before any code is written.
+
+**Status 2026-12-06 (phone session):** all questions decided except
+**Q3.2** (open the COM port once, keep it open) and **Q7.1** (first
+tests), left for the laptop with the code open. Q5.1 (security on the
+home network) decided 2026-12-06.
+
+## 1. Goals
+
+- Change every setting that `fx.py` can (registers 0x00 .. 0x0D) from
+  sliders, switches and number boxes, in real units (Hz, ms, 0 .. 1.0).
+- Show what the pedal is doing now (the `status` view: the live register
+  0x10, the version), refreshed without a page reload.
+- Learning goals (new ideas): HTTP and REST, JSON, async Python, pydantic
+  validation, a small HTML / JavaScript front end, later WebSockets.
+
+Q1.1 Anything else it must do on day one? (Presets? A "bypass all"
+button? Hand back to the switches?) **Decided 2026-12-06:** version 1 =
+everything `fx.py` can do, plus the PC / Switches toggle (Q6.4).
+Presets and saving them: later (section 9).
+
+Q1.2 Which browser / device will you use it from: the PC that has the
+board's USB cable, or also your phone over the home Wi-Fi? (This decides
+section 5.) **Decided 2026-12-06: localhost (`127.0.0.1`) for now;
+across the home network later** (phone on the Wi-Fi). Moving is a
+one-line change (listen on `0.0.0.0`), but Q5.1 must be answered first.
+
+## 2. Already decided (progress.md, 2026-12-04)
+
+- **Backend: FastAPI** (Python), importing `model/fx.py` as a library:
+  `REGISTERS`, `to_raw` / `from_raw`, `write_reg` / `read_reg`. No register
+  table or conversion is written twice.
+- **One process owns the COM port.** While the server runs, the `fx.py`
+  command line and `record_effects.py` can't use the board.
+- **`--fake`** (`fake_fpga`) so the whole app is built and tested without
+  the board.
+- **Frontend:** a static HTML / JavaScript page served by FastAPI.
+- **Later:** a WebSocket that pushes the live state when the switches move.
+
+## 3. Pieces (block diagram)
+
+```
+browser (HTML + JS)  --HTTP/JSON-->  FastAPI server  --fx.py-->  COM port  -->  Arty
+                                         |
+                                     --fake: fake_fpga
+```
+
+Q3.1 Where do the files go? Suggestion: `webapp/` at the repo root
+(`server.py`, `static/index.html`, `static/app.js`), its packages added to
+`model/requirements.txt`. Or keep it under `model/`? **Decided
+2026-12-06: `webapp/`** (`server.py`, `static/index.html`,
+`static/app.js`), apart from the DSP models; FastAPI and its server go in
+`model/requirements.txt`, so there is still one install step.
+
+Q3.2 `fx.py` holds the port inside `main()` today. What does the server
+need from it to open the port once at start-up and keep it open? (Hint:
+look at what `write_reg` takes as its first argument.) ?
+
+Requirement (2026-12-06): **portable between laptops.** The board may be
+plugged into different PCs, so nothing PC-specific is hard-coded: the
+COM port differs per PC (COM5, COM15 seen so far). Proposal for Q3.2:
+find the Arty by its USB IDs (the FTDI chip: `pyserial`'s
+`serial.tools.list_ports` lists each port's VID / PID / description),
+with `--port` to override; if nothing is found, a 503 that lists the
+ports it did see. The same finder could replace `fx.py`'s `COM5`
+default. Paths relative to the repo; one install step from
+`requirements.txt`. All the PCs are **Windows** (confirmed 2026-12-06).
+**First task on the PC:** with the Arty plugged in, run
+`.venv\Scripts\python -m serial.tools.list_ports -v` and find its VID /
+PID in the output. **Done 2026-12-11:** the Arty is **0403:6010** (FTDI
+FT2232; only its UART half is a COM port). `fx.open_port(name)` opens the
+port named by `--port`, or else the one port with those IDs; none or
+several stop with the ports listed (a start-up error, not a 503: the
+server opens the port once, before it serves anything). fx.py, the server
+and `record_effects.py` all use it, so `--port` is optional everywhere.
+Tests: no Arty, another FTDI chip, two Artys, one Arty among other ports.
+
+## 4. API (first draft, to be agreed)
+
+| Method | Path | Body | Reply |
+|--------|------|------|-------|
+| GET | `/api/status` | — | every register, in units, + live bits decoded |
+| GET | `/api/registers` | — | the register list: name, address, format, read-only? (so the page builds itself) |
+| GET | `/api/registers/{name}` | — | one register, in units |
+| PUT | `/api/registers/{name}` | `{"value": "400"}` | the value read back, or fx.py's error message |
+
+Q4.1 REST style: `POST /api/write` with the name in the body, or
+`PUT /api/registers/delay_time` with the value? **Decided 2026-12-06:
+`PUT /api/registers/{name}`** with `{"value": "400"}`. One address per
+register: `GET` on the same path reads it, `PUT` sets it. PUT means "set
+this to this value" (sending it twice gives the same result), which is
+what a register write is. The standard REST pattern; reads well later.
+
+Q4.2 Errors: which HTTP status for "value out of range" (fx.py raises),
+"unknown register" (NAK), and "board didn't answer" (3 tries, no reply)?
+**Decided 2026-12-06:**
+
+| Status | When | Who sends it |
+|--------|------|--------------|
+| 200 OK | it worked | our code |
+| 400 Bad Request | value refused by fx.py's conversion (out of range, not a number) | our code |
+| 404 Not Found | register name not in `REGISTERS` (checked before the board) | our code |
+| 405 Method Not Allowed | PUT on a read-only register (`live`, `version`): it exists, but can't be written (checked before the board) | our code |
+| 422 Unprocessable Content | body has the wrong shape (`{"valu": 400}`) | FastAPI, by itself |
+| 503 Service Unavailable | board didn't answer after fx.py's 3 tries, or COM port not open | our code |
+
+4xx = the caller asked for something wrong; 5xx = the server's side failed
+(retry later may work). **Error replies are verbose** (user's wish): the
+body says what was asked, what went wrong, and what to do, e.g.
+
+```json
+{"detail": {
+    "register": "delay_feedback",
+    "value": "1.0",
+    "error": "feedback must be below 1.0 (it would never die away)",
+    "hint": "try 0.0 .. 0.99"}}
+```
+
+`error` is fx.py's own message (not reworded), so the command line and the
+page say the same thing. FastAPI's `HTTPException(status_code, detail=...)`
+gives the `{"detail": ...}` wrapper.
+
+Mapping from fx.py: conversions `raise ValueError` → 400; `send_command`
+`raise RuntimeError` (no reply) → 503. **Catch:** a NAK is also a
+`RuntimeError`, so a PUT to `version` would come back as 503 "board
+unavailable", which is wrong. Fix: the server checks read-only itself,
+before the board, and answers 405. `REGISTERS` only says read-only in a
+comment today, so it needs a read-only flag (a small fx.py change, step 2
+of section 8). **Agreed 2026-12-06: the flag lives in fx.py** (one place;
+the `fx.py write` command line can refuse `write version` itself too,
+instead of getting a NAK from the board). Shape: a small **dataclass**
+`Register(addr, fmt, read_only)` instead of the tuple, so code reads
+`reg.read_only`, not `reg[2]` (user's rule: easier to understand and
+harder to get wrong beats shorter). **Decided 2026-12-06:** the unit and
+decimal places belong to the **format**, not the register: a second small
+table (e.g. "rate" = Hz, 2 places), so `tremolo_rate` and `mod_rate` can't
+drift apart; a `Register` just names its format. Both as
+`@dataclass(frozen=True)`; `read_only: bool = False` so only `live` and
+`version` mention it. Places that unpack or index the old tuples (each
+fails loudly once REGISTERS holds dataclasses): fx.py 5, server.py 6,
+conftest.py 3. A NAK that still reaches the board after the read-only check
+really is a bug (fx.py and ctrl_regs disagree).
+
+**What server.py / conftest.py now expect from fx.py** (branch
+`webapp-dataclass`, Claude's half done 2026-12-06; the user writes fx.py
+on the same branch, and the tests go green when both halves are there):
+- `REGISTERS[name].addr`, `.fmt`, `.read_only` (only `live` and
+  `version` are read-only);
+- `LIVE_BITS`, `SETTINGS`, `CONTROL_BITS`, with the same names and
+  contents as the copies that were in server.py at commit `db13cff`
+  (pasted in the task sheet), and used by fx.py's `show_status` too;
+- the format table (unit, decimals) isn't used by the server yet: its
+  names are the user's choice, the server follows.
+
+**The step-by-step task sheet for the laptop:**
+[fx_dataclass_task.md](fx_dataclass_task.md) (order, exact names, the
+three tables, commands, expected test counts, the xfail, merging).
+
+Q4.3 After a write, read the register back and return it? (The board
+rounds: 8 Hz reads back as 7.9994 Hz, so the slider should show the real
+value.) **Decided 2026-12-06: yes, read back, and the server rounds it**
+to a sensible number of places for its format (8 Hz, not 7.9994 Hz: the
+difference can't be heard). Rounding lives in one place on the server,
+not in the JavaScript. A reply carries the value as a number, its unit,
+and the raw register for debugging, e.g.
+
+```json
+{"register": "tremolo_rate", "value": 8.0, "unit": "Hz", "raw": 1789}
+```
+
+(Raw value illustrative.) **Done 2026-12-07 (fx.py, branch
+`webapp-dataclass`):** one table of formats shared by `from_raw` and the
+server, so the two can't drift apart. `fx.FORMATS` maps each format name
+to `fx.Format(unit, decimals)` (rate 2 places, delay 1, mod_ms 2, depth /
+mix / feedback 2, gains and threshold 4); `fx.raw_to_number(fmt, raw)`
+gives the unrounded number (the scaling alone). `from_raw` is built from
+the two, so the command line now prints `"8.00 Hz"`. The server's reply:
+`round(raw_to_number(...), FORMATS[fmt].decimals)` and `FORMATS[fmt].unit`.
+
+Q4.4 The `control` register is bits. Send the whole 16-bit value, or one
+endpoint per effect (on / off) that does the read-modify-write on the
+server? Who should own that read-modify-write, and why? **Decided
+2026-12-06: the server**, so there is one source of truth (the board,
+read fresh by the server). The page says "tremolo on"; the server reads
+`control`, sets bit 2, writes it back, and returns the new value. Two
+tabs doing it at once could each read the old value and the second write
+undo the first, so the read-modify-write must not be interrupted: see
+Q5.2 (a lock round the COM port). Endpoint shape: decide when coding
+(e.g. `PUT /api/effects/tremolo` with `{"on": true}`).
+
+## 5. Safety and access
+
+- Serve on `127.0.0.1` only, no login, for the first version (Q1.2).
+- Planned: the home network later (Q1.2), so Q5.1 is a real question.
+
+Q5.1 If the answer to Q1.2 is "the phone too", it has to listen on the
+home network (`0.0.0.0`). What could anyone on that network then do? Is
+that acceptable at home, or add a simple token? ? **Decided 2026-12-06:**
+the server is a front door into the PC, but a narrow one: it only answers
+our endpoints and serves `webapp/static/`. Worst case through the door: the
+pedal's settings change; the bigger risk is a bug in the server or its
+libraries widening the door, so don't open doors that aren't needed.
+- **Localhost stays the default.** The home network only with a deliberate
+  `--lan` flag at start-up (never open by accident).
+- **With `--lan`, a token is required:** the server prints a random token
+  at start-up; the page asks for it once and sends it with every request
+  (a header); anything without it gets **401 Unauthorized**. Keep it in
+  the browser's `sessionStorage` (forgotten when the tab closes), not
+  `localStorage` (stays for anyone who later uses that browser).
+- **Windows firewall prompt: Private networks only**, never Public.
+- **Never port-forward** on the router: not on the internet, ever.
+- **Even on localhost:** only answer requests addressed to `127.0.0.1` /
+  `localhost` (and the PC's own address with `--lan`): FastAPI's
+  `TrustedHostMiddleware`, one line. A web page you visit in the same
+  browser could otherwise try to reach the server (DNS rebinding).
+- Tests to add with it: 401 without / with a wrong token, 200 with it;
+  a request with a foreign `Host` header refused.
+
+Q5.2 Two browser tabs move the same slider at once: what happens? Does the
+server need a lock round the COM port? (Hint: FastAPI can run requests
+concurrently; the UART protocol is one command at a time.) **Decided
+2026-12-06: yes, one lock, and every board access goes through it**
+(single reads and writes too, not only the `control` read-modify-write),
+so nobody has to remember which calls need it. Like the FPGA side: one
+UART pipeline, one command at a time. Python: `with port_lock:` round
+the calls; the lock is released at the end of the block even on an
+error. A lock queues requests in order; it does not drop any (see
+Q6.2 for skipping the in-between slider values).
+
+## 6. The page
+
+Q6.1 Layout: one card per effect (on/off switch + its sliders), in signal
+order (distortion, tremolo, tone, chorus, delay, output gain)? **Decided
+2026-12-06: yes**, one card per effect in signal order, each with its
+on/off switch and its sliders.
+
+Q6.2 Sliders send on every move or only on release? (A slider can fire
+dozens of events a second; each write is 3 bytes + reply, ~0.5 ms of UART
+time, plus up to 100 ms on a retry.) **Decided 2026-12-06: on every move
+(the `input` event)**, so a sweep is heard while dragging, like a pedal
+knob. ~30 writes/s is ~3 % of the UART; the lock queues them in order.
+Fallback if it misbehaves: the `change` event (sends on release only), a
+one-word swap. Watch for: read-back replies arriving while still
+dragging and pulling the slider back (see Q6.5).
+
+Q6.3 How often should the page poll `/api/status` before the WebSocket
+exists? **Decided 2026-12-06: once a second.** Cheap (one status read
+per second on the UART) and quick enough to see a flipped switch. The
+WebSocket can replace it later.
+
+Q6.4 PC control (control bit 7): when you touch a setting, should the app
+turn on PC control by itself, or show a clear "PC / switches" toggle?
+**Decided 2026-12-06: a clear "PC / Switches" toggle** at the top of the
+page; the app never takes control by itself.
+
+Q6.5 With `input`, each PUT reply carries the read-back value (Q4.3).
+If the page moves the slider to each reply, an older reply can arrive
+while the hand is still dragging and pull the knob backwards. Show the
+read-back in a label next to the slider instead, and only move the
+slider itself from `/api/status`? **Decided 2026-12-06: yes.** A PUT
+reply only updates the label beside its slider ("8.00 Hz"); the sliders
+themselves move only from the status refresh (e.g. a change made from the
+command line).
+
+## 7. Testing
+
+- The fake FPGA makes the server testable with no board.
+
+Q7.1 FastAPI has a test client (`TestClient`) that calls the API without a
+browser. Which three tests would you write first? ? **Done 2026-12-06 (Claude, while
+the user was away from the laptop):** `webapp/test_server.py`, pytest +
+TestClient + a fresh `FakeFpga` per test: 17 tests (register list, one
+read, 404 before the board, lost reply retried, 503 for no port / silent
+board / pulled cable, status defaults, status takes the lock once, control
+bits: PC on, one bit changes and the others stay, delay only under PC
+control, 404 unknown bit, 422 bad bodies) and one **expected failure**:
+the late-reply bug in `fx.send_command`. It is marked
+`xfail(strict=True)`: after the fix (clear the receive buffer; `FakeFpga`
+needs a matching `reset_input_buffer`) pytest reports XPASS as a failure,
+the reminder to delete the marker. Run: `.venv\Scripts\python -m pytest
+webapp -v`.
+
+**Keeping the fake honest (2026-12-06).** The tests only prove the server
+agrees with `fake_fpga.py`; a change to `ctrl_regs` not copied into the
+fake would pass every test. Two guards:
+- `fx.EXPECTED_VERSION` (5 since the reverb): the ctrl_regs version fx.py is written for.
+  The server checks the board's register 0x7F at start-up and prints a
+  loud warning if they differ; `/api/status` returns `version_ok` and the
+  page shows the warning. `test_version_matches_fx` fails on the fake if
+  the constant is bumped and the fake isn't, and on the board if the flash
+  holds an older bitstream. **Bump `EXPECTED_VERSION` with every
+  ctrl_regs version.**
+- `pytest webapp -v --board COM15` runs the same tests on the real Arty
+  (`webapp/conftest.py`). Tests that look inside the fake are skipped;
+  the control register is saved, cleared and put back around each test.
+  Run it on the Vivado PC after each new bitstream, like `top_tb`.
+
+**Test review 2026-12-06** (mutation testing: 16 of 24 small server bugs
+were missed), fixed by Claude: the PUT read-back (fake `ignore_next_write`),
+set-not-toggle, the version guard and start-up warning, every control bit
+against uart.md's own table (not the server's), status settings order and
+live / control bits, a NAK halfway through a PUT (fake `nak_next_write`),
+the page and static files, a real lock count (`CountingLock`), the strict
+xfail now `raises=AssertionError` and uses `inject_late_reply`. Board mode
+saves every writable register, fails a test that changed a setting other
+than control, writes them all back (printing them if that fails), and
+stops with one clear message for a wrong COM port. Now **36 passed + 1
+xfail** on the fake; **27 passed, 10 skipped** with `--board` (simulated).
+Spot-checked: toggle, no read-back, `version_ok` always true, lock
+removed, a stray write to 0x01 on the board: all caught.
+
+## 8. Order of work (proposal)
+
+1. Answer the questions above; freeze the API table.
+2. `fx.py` refactor if Q3.2 needs one (small, so `main()` and the server
+   share the same functions).
+3. Server with `/api/registers` and `/api/status` on `--fake`; try it in
+   the browser and in FastAPI's `/docs` page.
+   **Started 2026-12-06 (Claude, branch `webapp-spec`):** `webapp/server.py`
+   (GET `/api/registers`, `/api/registers/{name}`, `/api/status`, the
+   port lock, 404 / 503 verbose errors, `--fake` / `--port`, localhost);
+   `webapp/static/index.html` + `app.js` (read-only cards, 1 s refresh);
+   Pico CSS 2.1.1 (MIT) copied into `webapp/static/` so it works offline.
+   Values are still fx.py's text; numbers + units come with Q4.3's format
+   table (now in fx.py: `FORMATS`, `raw_to_number`, 2026-12-07).
+   **Code review 2026-12-06** (a review agent): fixed by Claude in the
+   server / page: a pulled cable (pyserial `SerialException`) now gives a
+   verbose 503, not a bare 500; `/api/status` holds the lock once for all
+   15 reads (one snapshot); the page tells "server down", "reply not JSON"
+   and "server error" apart and shows "?" after an error; the next refresh
+   starts only after the last one finished (`setTimeout`, not
+   `setInterval`); cards built with `textContent` (no `innerHTML`); element
+   ids prefixed (`page-`, `live-`, `setting-`); a comment on why the
+   endpoints are plain `def`. **For the user, in fx.py (with the
+   `Register` dataclass):**
+   **All done 2026-12-07 on `webapp-dataclass`** (see progress.md), plus a
+   review pass: a pulled cable now gives `error:` in fx.py too, and the
+   self-test checks every format has a `FORMATS` entry.
+   - `send_command`: clear the receive buffer before each command
+     (`port.reset_input_buffer()`, and the same method on `FakeFpga`). A
+     reply that arrives after the 0.1 s timeout otherwise stays in the
+     buffer and every later read gets the answer before its own, until a
+     restart. Harmless in the one-shot command line, real in a server that
+     runs for hours. (Reproduced with the fake FPGA.)
+   - Move `LIVE_BITS` and `SETTINGS` into fx.py and use them in
+     `show_status` too (now on branch `webapp-dataclass`: server.py already
+     uses `fx.LIVE_BITS` etc.; see [fx_dataclass_task.md](fx_dataclass_task.md)).
+   **Switches added 2026-12-06 (Claude):** `PUT /api/control/{bit}` with
+   `{"on": true}` (bits: distortion, soft_clip, tremolo, tone, delay,
+   mod_delay, pc_control), the read-modify-write in one locked block on
+   the server (Q4.4), read back after the write; 404 for an unknown bit,
+   422 from FastAPI for a bad body. `/api/status` now also returns
+   `control` (what the PC asks for) next to `live` (what really runs).
+   Page: a PC control switch at the top (Q6.4) and one switch per effect
+   card (+ soft clip), greyed out under Switches control. `board()` is
+   now the one place that opens the lock and turns failures into 503s.
+   Tested with the fake FPGA (TestClient, and the page in jsdom).
+   `CONTROL_BITS` is a third table to move into fx.py (same task sheet).
+   **Second review 2026-12-06** (no high findings), fixed by Claude: switch
+   results on their own line (`page-action`) so the refresh doesn't wipe an
+   error; a "clipping: soft / hard" line from the live register (under
+   Switches control the board's switch decides); one `askServer` helper so
+   every request reports errors the same three ways; `StrictBool` (only a
+   real JSON true / false, else 422); a hint next to the PC toggle. Accepted
+   for now: no fetch timeout; switches keep their last positions after an
+   error.
+4. `PUT /api/registers/{name}` + errors + tests.
+5. The page: one effect card first (tremolo), then the rest.
+   **4 and 5 done 2026-12-07 (Claude):** `PUT /api/registers/{name}` with
+   `{"value": "8"}` (text or a JSON number; true / null → 422): 404, 405
+   (read-only, `Allow: GET`), 400 (fx.py's own message + the slider
+   range), all before the board; write + read-back in one lock; reply
+   `{register, value, unit, text, raw}`. `/api/status` and
+   `GET /api/registers/{name}` carry the same `value` / `unit` / `text` /
+   `raw`. `/api/registers` gives each setting's `unit` and `slider`
+   (`server.SLIDERS`: min / max / step per setting, page-only; a test
+   checks fx.py accepts both ends). The page: each setting has a slider
+   (sends on `input`), a number box (sends on Enter / leaving it) and the
+   read-back label (Q6.5); one PUT per setting at a time, only the newest
+   waiting value goes next; the status refresh doesn't move a slider or
+   box being used. Tests: 77 (marker `writes_settings` lets the board
+   run keep a test's setting changes; they are still put back).
+   **Code review 2026-12-07, all fixed:** a status asked for before a
+   setting's last PUT reply is ignored for that setting (it could hold the
+   value from before the write and snap the slider back); `fx.to_raw`
+   refuses `inf` / `nan` / `1e400` with a ValueError (round(inf) raised
+   OverflowError: a 500 on the server, a traceback in fx.py); a JSON
+   `132.0` counts as 132 for control; control's 400 hint says what it
+   takes; one page-wide pointerup listener.
+6. On the board. **Done 2026-12-11 (Claude, this PC, reverb build in
+   flash):** main merged in (the reverb: its three rows as `Register`,
+   `reverb_on` live bit 11, `reverb` control bit 6, three sliders,
+   `EXPECTED_VERSION = 5`, a Reverb card after Delay). Fake: 86 tests
+   pass. Board: `pytest webapp -q --board COM15` 54 passed, 28 skipped
+   (the ones that look inside the fake), control put back to 0. In the
+   browser on the board: version 5, every card shows the board's values,
+   PC control + the reverb switch -> "running: on" from the live bit,
+   feedback 0.9 written and read back (raw 29491), 0.99 refused with
+   fx.py's message, all put back. Q3.2 done (above).
+   **Review fixes (2026-12-11, an agent's review of PR #55):**
+   - An older bitstream (v4, no reverb registers) made `/api/status` a
+     503 on the first NAK, so the page's version warning never showed.
+     Now the settings are read as optional: one the board NAKs is `null`,
+     the page shows it as "not on this board" and greys it out, and the
+     warning appears. A NAK (`fx.NakError`) gets its own 503 hint ("the
+     board answered but doesn't have this register").
+   - `feedback` shows 3 places: with 2, 0.995 and above read "1.00",
+     the never-fading value fx.py refuses.
+   - `open_port` no longer trusts the USB IDs alone (the Nexys A7 has the
+     same FT2232; on Linux both halves are ports): it asks each candidate
+     for its version and keeps the one that answers.
+   - The page ends a slider drag on `pointercancel` / `lostpointercapture`
+     too (a touch screen turning the drag into a scroll).
+   - `record_effects.py` tries every put-back write even if one fails,
+     then lists the failures.
+   Fake: 91 tests; board: 61 passed, 30 skipped.
+7. Later: WebSocket for live state, presets.
+
+## 9. Later
+
+- **Presets** (decided 2026-12-06: not in version 1): save the current
+  settings under a name ("Shimmer") and load them again. Needs a file on
+  the server (e.g. JSON) to keep them between runs.
+- **WebSocket** for the live state, replacing the 1 s status poll (Q6.3).
+- **Home network** (Q1.2), after Q5.1.

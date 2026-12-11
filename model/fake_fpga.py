@@ -11,6 +11,11 @@ Differences from the hardware, on purpose:
 - lose_next_byte(): the next byte written is dropped, as if it never
   arrived, to test fx.py's retry logic. lose_next_reply(): the next reply
   is swallowed, as if lost on the way back.
+- For the web app tests: ignore_next_write() ACKs the next register write
+  but doesn't store it (so a read-back shows the old value, not what was
+  sent); nak_next_write() answers the next write with NAK;
+  inject_late_reply() leaves reply bytes waiting, as a reply that came in
+  after fx.py stopped waiting would.
 
 Not a DSP model: test plumbing, written by Claude.
 """
@@ -50,6 +55,8 @@ class FakeFpga:
         self._tx = bytearray()  # reply bytes waiting to be read
         self._lose_byte = False
         self._lose_reply = False
+        self._ignore_write = False
+        self._nak_write = False
         self.commands = 0  # complete commands seen (for tests)
 
     def lose_next_byte(self) -> None:
@@ -59,6 +66,30 @@ class FakeFpga:
     def lose_next_reply(self) -> None:
         """Swallow the next reply (simulates a reply lost on the way back)."""
         self._lose_reply = True
+
+    def ignore_next_write(self) -> None:
+        """ACK the next register write but don't store it (tests the read-back)."""
+        self._ignore_write = True
+
+    def nak_next_write(self) -> None:
+        """Answer the next register write with NAK (a failure halfway through a PUT)."""
+        self._nak_write = True
+
+    def inject_late_reply(self, data: bytes) -> None:
+        """Leave reply bytes waiting, as if a reply arrived after the PC gave up on it.
+
+        Args:
+            data: the stray reply bytes, e.g. ACK + two value bytes.
+        """
+        self._tx += data
+
+    def reset_input_buffer(self) -> None:
+        """Throw away the reply bytes waiting, as pyserial's reset_input_buffer does.
+
+        Only the replies (the PC's input); a half-received command stays, as
+        it would in the FPGA.
+        """
+        self._tx.clear()
 
     def _live(self) -> int:
         """Register 0x10: the live state (effects, switches, PC control).
@@ -114,8 +145,14 @@ class FakeFpga:
         elif read:
             v = readable[reg]
             self._reply(bytes([ACK, v >> 8, v & 0xFF]))
+        elif reg in self.regs and self._nak_write:
+            self._nak_write = False
+            self._reply(bytes([NAK]))
         elif reg in self.regs:
-            self.regs[reg] = value
+            if self._ignore_write:
+                self._ignore_write = False  # ACK it, but keep the old value
+            else:
+                self.regs[reg] = value
             self._reply(bytes([ACK]))
         else:
             self._reply(bytes([NAK]))  # write to a read-only register

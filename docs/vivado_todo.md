@@ -60,3 +60,8 @@ Tasks that need Vivado. Tick them off on the Vivado PC and push.
   steady tone through the flanger shows a comb whose notches move at the
   LFO rate; a burst shows the wet copy D after the dry one, D sweeping.
   Then the flash (`program_flash.tcl`, `status` after a power cycle).
+- [ ] Web app tests on the board (branch `webapp-spec`, 2026-12-06): after
+  `pip install -r model\requirements.txt`, run
+  `.venv\Scripts\python -m pytest webapp -v --board COMx`. Expect 27 passed,
+  10 skipped (the fake-only tests). Any failure that passes on the fake means
+  `fake_fpga.py` and the FPGA disagree. Repeat after every new bitstream.
