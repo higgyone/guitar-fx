@@ -329,19 +329,49 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
   stay positive), bit 6 only with PC control, live bit 11, version 5, and
   new test 7: every writable register its own value, all 17 read back.
   **Passes in GHDL**; 11 mutations caught, including both review slips.
-- **Next (user, laptop): `top`.** Talked through 2026-12-09. The reverb
-  goes **last, after the delay** (the usual pedal order: each echo gets
-  the room; the other way the delay would repeat the whole tail):
-  `s_time_sample` -> `reverb_stage` -> reverb mux on `fx_reverb` ->
-  `soft_start` (its input changes to the mux's output: easy to forget).
-  Generics `g_reverb_feedback` 0.84, `g_reverb_damp` 0.2, `g_reverb_mix`
-  0.25 (reals, `round(x * 32768.0)` into ctrl_regs); signals, the
-  instance, the mux, ctrl_regs' generic and port maps. Block RAM about 38
-  of 50 with the delay and the chorus. `create_project.tcl` globs `rtl/`,
-  so the new files are picked up. Then (Claude) the header and diagram, a
-  reverb mode in `top_tb` (GHDL, clock stub); `fx.py` (REGISTERS
-  0x11..0x13, control bit 6, version 5); the PR; a board test on the
-  Vivado PC.
+- ✅ `rtl/top.vhd` reverb (user, 2026-12-10; skeleton, header, diagram
+  and comments by Claude). The reverb goes **last, after the delay** (the
+  usual pedal order: each echo gets the room; the other way the delay
+  would repeat the whole tail): `s_time_sample` -> `reverb_stage` ->
+  reverb mux on `fx_reverb` -> `s_space_sample` -> `soft_start`. Generics
+  `g_reverb_feedback` 0.84, `g_reverb_damp` 0.2, `g_reverb_mix` 0.25
+  (reals, `integer(round(x * 32768.0))` into ctrl_regs). Block RAM about
+  38 of 50 with the delay and the chorus. Slip fixed in review: the mux
+  first assigned `s_reverb_sample`, the reverb's own output (two drivers:
+  `signed` is resolved, so it compiles, simulates as 'X' and fails in
+  synthesis); fixed with the new `s_space_sample`.
+- ✅ `sim/top_tb.vhd` mode 7, reverb (Claude, 2026-12-11): the PC turns it
+  on with control 0x00C0; `reverb_model` watches the reverb's real input
+  (`s_time_sample`, external names), runs a bit-exact model of all 12
+  filters + mix, checks every reverb output in place and records each
+  frame's value for the DAC (dry, then the model, then dry after the
+  button). Every mode also checks that ctrl_regs sends out the generics x
+  2**15 (27525 / 6554 / 8192). The UART check now expects version 5 (it
+  still said 4, so every mode would have failed). Limit: the shortest
+  comb is 1215 samples and the run is 60 frames, so the tail never
+  arrives (the DAC hears dry x 0.75); the tail is `reverb_stage_tb`'s job.
+  **All 8 modes pass in xsim** (`be8e6de`); a 1-LSB mutation in the model
+  fails mode 7.
+- ✅ `docs/uart.md`: register map v5 (0x11..0x13, control bit 6, live bit
+  11).
+- ✅ `model/record_effects.py` (Claude, 2026-12-11): `reverb_model.py`'s
+  four rooms (10_small_room .. 13_huge_dark, Freeverb room / damp
+  converted to the registers) and 14_delay_hall (control 0xD0); the reverb
+  defaults in BASE / RESTORE; tail 3 s. **Needs fx.py's reverb registers
+  first:** BASE writes `reverb_*` before every effect, so until then every
+  recording stops at the first write.
+- **Next:**
+  - `fx.py` (REGISTERS 0x11..0x13, control bit 6, live bit 11,
+    `EXPECTED_VERSION = 5`): best after the web app branch merges into
+    main (it rewrote REGISTERS as `Register(...)` and added
+    `EXPECTED_VERSION = 4`), then merge main into `effect-reverb` and add
+    the rows in the new form, named `reverb_feedback`, `reverb_damp`,
+    `reverb_mix`: `record_effects.py` already uses those names.
+  - GHDL runs on the laptop: `top_tb` can't run there (Clocking Wizard
+    IP), but re-run the block TBs after any change.
+  - The PR; then the board test on the Vivado PC (re-run
+    `create_project.tcl`, synthesis and timing, block RAM count, listen
+    to the room with fx.py).
 - ✅ **Reset question answered (2026-12-06, commit `9e602b6`).** `output`
   and `write_add` had no reset branch. New test 9 in `comb_filter_tb`
   (reset mid-sample at every update edge 0..5, held 1..3 clocks) found a
