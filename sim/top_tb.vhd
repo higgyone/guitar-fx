@@ -58,6 +58,22 @@
 --                adds), checks every mod_delay output in place, and
 --                records each frame's value. At the DAC: dry, then the
 --                model's value, then dry after the button, as in mode 5.
+--              7 reverb: all switches '0' (dry), feedback 0.84, damp 0.2,
+--                mix 0.25 (top's defaults, through its x 2**15
+--                conversion). The PC turns it on: control 0x00C0 (PC
+--                control + reverb). reverb_model watches the reverb's real
+--                input (s_time_sample: the delay and chorus are off), runs
+--                a bit-exact model of all 8 combs and 4 all-passes (as
+--                reverb_stage_tb), checks every reverb output in place,
+--                and records each frame's value. At the DAC: dry, then the
+--                model's value, then dry after the button, as in mode 5.
+--                Limit: the shortest comb is 1215 samples, and this run is
+--                60 frames, so the tail never arrives and the wet signal
+--                is 0: the DAC hears dry x (1 - mix). This checks the
+--                wiring, the mux, the mix and the register defaults; the
+--                tail itself is reverb_stage_tb's job.
+--              In every mode: the reverb settings ctrl_regs sends out equal
+--              top's generics x 2**15 (27525, 6554, 8192).
 --              SW2 and SW3 are '0' in the other modes, so those still check
 --              exact output.
 --   ADC model  CS5343 on ad_mclk / ad_lrck / ad_sclk / ad_sdout: drives sdout
@@ -90,19 +106,21 @@
 --      Delay: frames at the DAC that differ from dry (the echo is in),
 --      every delay output checked in place, and dry frames after the
 --      button. Chorus: the same, plus the sweep really moved (several
---      whole-sample delays and non-zero fractions seen). So each path is
---      exercised through the real chain.
+--      whole-sample delays and non-zero fractions seen). Reverb: frames
+--      that differ from dry, every reverb output checked in place, dry
+--      after the button. So each path is exercised through the real chain.
 --   7. UART commands (g_uart_clks_per_bit 16), through uart, cmd_decoder
 --      and ctrl_regs: soon after lock the PC model sends, back-to-back:
---      read version (0xFF) -> ACK 0x00 0x04; read live state (0x90) -> ACK
+--      read version (0xFF) -> ACK 0x00 0x05; read live state (0x90) -> ACK
 --      + SW3 in bit 8, the effects and switches in bits 0..6 (effects =
 --      switches, since the PC has not taken control); read an unknown
 --      register (0xC0) -> NAK; read tremolo depth (0x84) -> ACK 0x40 0x00
 --      (top's 0.5 x 2**15); read tremolo rate (0x85) -> ACK 0xCC 0xCD
 --      (top's 150 Hz x 2**32 / 48 kHz / 256 = 52 428.8, rounded); write
 --      tremolo depth 0 (0x04) -> ACK. The depth only matters with the
---      tremolo on (mode 3). Modes 5 and 6 only: then write control (0x00)
---      -> ACK: 0x0090 turns the delay on (5), 0x00A0 the mod delay (6).
+--      tremolo on (mode 3). Modes 5, 6 and 7 only: then write control
+--      (0x00) -> ACK: 0x0090 turns the delay on (5), 0x00A0 the mod delay
+--      (6), 0x00C0 the reverb (7).
 --      In the other modes control is
 --      never written, so the switches still decide and checks 4..6 still
 --      hold. Checked before the final report.
@@ -113,8 +131,9 @@
 --
 -- Run (repo root, PowerShell), Vivado: set top_tb as the simulation top,
 -- Run Behavioral Simulation (Vivado compiles the Clocking Wizard's model).
--- For the other runs, set g_mode=1 (hard), 2 (soft), 3 (tremolo), 4 (tone), 5 (delay) or 6 (chorus) in the
--- simulation settings (Generics/Parameters). xsim CLI: xelab top_tb
+-- For the other runs, set g_mode=1 (hard), 2 (soft), 3 (tremolo), 4
+-- (tone), 5 (delay), 6 (chorus) or 7 (reverb) in the simulation settings
+-- (Generics/Parameters). xsim CLI: xelab top_tb
 -- -L unisim -generic_top g_mode=2 (the .bat launcher splits "x=y", so put
 -- the xelab arguments in a file and pass -f file).
 -- GHDL can't simulate the Clocking Wizard IP (its model is Verilog).
@@ -126,7 +145,7 @@ library ieee;
 
 entity top_tb is
     generic (
-        g_mode : natural range 0 to 6 := 0 -- 0 dry, 1 hard clip, 2 soft clip, 3 tremolo, 4 tone filter, 5 delay, 6 chorus
+        g_mode : natural range 0 to 7 := 0 -- 0 dry, 1 hard clip, 2 soft clip, 3 tremolo, 4 tone filter, 5 delay, 6 chorus, 7 reverb
     );
 end entity top_tb;
 
@@ -166,6 +185,19 @@ architecture sim of top_tb is
     constant c_mod_step      : natural := 52429 * 256;                   -- 150 Hz: register 52 429 (as the tremolo's) x 256
     constant c_mod_fb_q      : integer := 16384;                         -- 0.5 in Q.15
     constant c_mod_mix_q     : integer := 12288;                         -- 0.375 in Q.15
+    constant c_reverb_fb     : real    := 0.84;                          -- reverb feedback (room size)
+    constant c_reverb_damp   : real    := 0.2;                           -- reverb damping
+    constant c_reverb_mix    : real    := 0.25;                          -- reverb mix
+    constant c_reverb_fb_q   : integer := 27525;                         -- 0.84 in Q.15
+    constant c_reverb_damp_q : integer := 6554;                          -- 0.2 in Q.15
+    constant c_reverb_mix_q  : integer := 8192;                          -- 0.25 in Q.15
+
+    -- The reverb's comb and all-pass lengths (reverb_stage's constants).
+
+    type t_lengths is array (natural range <>) of positive;
+
+    constant c_comb_n : t_lengths(0 to 7) := (1215, 1293, 1390, 1476, 1548, 1623, 1695, 1760);
+    constant c_ap_n   : t_lengths(0 to 3) := (605, 480, 371, 245);
 
     -- Test sample n: a sine, 16 frames per cycle, 0.9 of full scale, with
     -- full-scale values and small values now and then.
@@ -225,7 +257,7 @@ architecture sim of top_tb is
 
     begin
 
-        if (g_mode /= 1 and g_mode /= 2) then                                      -- 4, 5, 6: see the models
+        if (g_mode /= 1 and g_mode /= 2) then                                      -- 4 .. 7: see the models
             return x;
         elsif (g_mode = 2) then
             if (x >= 0) then
@@ -376,11 +408,11 @@ architecture sim of top_tb is
         x"00",                                                     -- write 0x04 tremolo depth = 0
         x"00",
         x"00",
-        x"90"                                                      -- modes 5, 6: write 0x00 control = PC + delay (6: x"A0", see uart_pc_tx)
+        x"90"                                                      -- modes 5, 6, 7: write 0x00 control = PC + delay (6: x"A0", 7: x"C0", see uart_pc_tx)
     );
     signal   uart_replied : boolean               := false;
     signal   depth0_frame : integer               := integer'high; -- ADC frame when the depth-0 write was ACKed
-    signal   fx_on_frame  : integer               := integer'high; -- modes 5, 6: ADC frame when the effect-on write was ACKed
+    signal   fx_on_frame  : integer               := integer'high; -- modes 5, 6, 7: ADC frame when the effect-on write was ACKed
 
     type t_sent is array (0 to c_frames + 2) of integer;
 
@@ -406,6 +438,11 @@ architecture sim of top_tb is
     signal n_chorus_frac    : natural := 0;            -- samples read with a fraction f /= 0
     signal chorus_i_min     : natural := natural'high; -- smallest whole delay i seen
     signal chorus_i_max     : natural := 0;            -- largest whole delay i seen
+
+    -- Mode 7: the same for the reverb.
+    signal reverb_in        : t_sent  := (others => c_no_frame);
+    signal reverb_out       : t_sent  := (others => c_no_frame);
+    signal n_reverb_checked : natural := 0; -- reverb outputs checked in place
 
 begin
 
@@ -442,7 +479,10 @@ begin
             g_mod_base_ms       => c_mod_base_ms,
             g_mod_depth_ms      => c_mod_depth_ms,
             g_mod_feedback      => c_mod_fb,
-            g_mod_mix           => c_mod_mix
+            g_mod_mix           => c_mod_mix,
+            g_reverb_feedback   => c_reverb_fb,
+            g_reverb_damp       => c_reverb_damp,
+            g_reverb_mix        => c_reverb_mix
         )
         port map (
             clk100mhz     => clk100mhz,
@@ -464,7 +504,7 @@ begin
             uart_rxd_out  => uart_rxd_out
         );
 
-    -- 7. UART commands: the PC sends five reads and a write (two in modes 5, 6)
+    -- 7. UART commands: the PC sends five reads and a write (two in modes 5, 6, 7)
     -- back-to-back on
     -- uart_txd_in soon after lock (well before the button at frame
     -- c_press_at); the replies on uart_rxd_out are checked in uart_pc_rx.
@@ -479,11 +519,13 @@ begin
 
         for n in c_uart_cmds'range loop
 
-            exit when n >= 18 and g_mode /= 5 and g_mode /= 6; -- the control write: modes 5, 6 only
+            exit when n >= 18 and g_mode < 5;                  -- the control write: modes 5, 6, 7 only
             byte_v := c_uart_cmds(n);
 
             if (n = 20 and g_mode = 6) then
                 byte_v := x"A0";                               -- control = PC + mod delay
+            elsif (n = 20 and g_mode = 7) then
+                byte_v := x"C0";                               -- control = PC + reverb
             end if;
 
             uart_txd_in <= '0';                                -- start bit
@@ -532,7 +574,7 @@ begin
         (
             x"06",
             x"00",
-            x"04",                                                                                -- version: ACK, 4
+            x"05",                                                                                -- version: ACK, 5
             x"06",
             "0000000" & tone_sw,
             live,                                                                                 -- live: ACK, value
@@ -545,11 +587,11 @@ begin
             x"CD",                                                                                -- rate: ACK, 150 Hz
             x"06",                                                                                -- write depth 0: ACK
             x"06"
-        );                                                                                        -- modes 5, 6: write control: ACK
+        );                                                                                        -- modes 5, 6, 7: write control: ACK
 
         for n in expect'range loop
 
-            exit when n = 14 and g_mode /= 5 and g_mode /= 6;
+            exit when n = 14 and g_mode < 5;
 
             wait until uart_rxd_out = '0';                                                        -- start bit
             wait for c_uart_bit / 2;
@@ -576,7 +618,7 @@ begin
             if (n = 13) then
                 depth0_frame <= adc_frame;                                                        -- depth 0 from here
             elsif (n = 14) then
-                fx_on_frame <= adc_frame;                                                         -- delay / mod delay on from about here
+                fx_on_frame <= adc_frame;                                                         -- delay / mod delay / reverb on from about here
             end if;
 
         end loop;
@@ -872,6 +914,143 @@ begin
 
     end process chorus_model;
 
+    -- Every mode: the reverb settings ctrl_regs sends out are top's
+    -- generics x 2**15 (checks top's conversion and ctrl_regs' defaults).
+    -- Mode 7: the reverb model, on top's own clock and reset, fed with the
+    -- reverb's real input (the delay mux's output: the delay and chorus are
+    -- off). Per sample, as reverb_fixed / reverb_stage_tb do it:
+    --   in    = x >> 6 (floor)
+    --   comb c: o = buf[ptr - N]; store = sat(o x (1 - damp) + store x damp);
+    --           buf[ptr] = sat(in + store x feedback); ptr + 1 (wraps 2048)
+    --   w     = sat(sum of the 8 o's)
+    --   all-pass a: b = buf[ptr - N]; buf[ptr] = sat(w + b >> 1);
+    --               ptr + 1 (wraps 1024); w = sat(b - w)
+    --   out   = sat(x x (1 - mix) + w x mix)
+    -- The products go through model_gain (gain_stage's rounding). Reset sets
+    -- the pointers and stores to 0 and keeps the buffers, as the blocks do.
+    -- A sample caught by the button's reset may come out or not, so a
+    -- pending output isn't cleared there: if it comes out, it must still
+    -- match. Checks every reverb output in place, and records each frame's
+    -- in / out for the DAC check.
+    reverb_model : process is
+
+        alias s_clk     is << signal .top_tb.dut.s_clk : std_logic >>;
+        alias s_reset   is << signal .top_tb.dut.s_reset : std_logic >>;
+        alias r_in      is << signal .top_tb.dut.s_time_sample : signed(23 downto 0) >>;
+        alias r_in_vld  is << signal .top_tb.dut.s_time_sample_valid : std_logic >>;
+        alias r_out     is << signal .top_tb.dut.s_reverb_sample : signed(23 downto 0) >>;
+        alias r_out_vld is << signal .top_tb.dut.s_reverb_sample_valid : std_logic >>;
+        alias r_fb      is << signal .top_tb.dut.s_reverb_feedback : signed(17 downto 0) >>;
+        alias r_damp    is << signal .top_tb.dut.s_reverb_damp : signed(17 downto 0) >>;
+        alias r_mix     is << signal .top_tb.dut.s_reverb_mix : signed(17 downto 0) >>;
+
+        type t_cbuf is array (0 to 2047) of integer;
+
+        type t_cbufs is array (0 to 7) of t_cbuf;
+
+        type t_abuf is array (0 to 1023) of integer;
+
+        type t_abufs is array (0 to 3) of t_abuf;
+
+        type t_ints is array (natural range <>) of integer;
+
+        variable cbuf      : t_cbufs        := (others => (others => 0));
+        variable abuf      : t_abufs        := (others => (others => 0));
+        variable cptr      : t_ints(0 to 7) := (others => 0);
+        variable store     : t_ints(0 to 7) := (others => 0);
+        variable aptr      : t_ints(0 to 3) := (others => 0);
+        variable x         : integer;
+        variable inp       : integer;
+        variable o         : integer;
+        variable sum       : integer;
+        variable w         : integer;
+        variable b         : integer;
+        variable y         : integer;
+        variable pending   : boolean        := false; -- an output is due
+        variable pending_y : integer;
+        variable n         : natural        := 0;
+
+    begin
+
+        -- Every mode: the settings, once top is out of reset.
+        wait until led_locked = '1';
+        wait until rising_edge(s_clk) and s_reset = '0';
+        assert to_integer(r_fb) = c_reverb_fb_q and to_integer(r_damp) = c_reverb_damp_q
+               and to_integer(r_mix) = c_reverb_mix_q
+            report "reverb settings from ctrl_regs: feedback " & integer'image(to_integer(r_fb))
+                   & ", damp " & integer'image(to_integer(r_damp)) & ", mix "
+                   & integer'image(to_integer(r_mix)) & "; expected "
+                   & integer'image(c_reverb_fb_q) & ", " & integer'image(c_reverb_damp_q) & ", "
+                   & integer'image(c_reverb_mix_q)
+            severity failure;
+
+        if (g_mode /= 7) then
+            wait;
+        end if;
+
+        loop
+
+            wait until rising_edge(s_clk);
+
+            -- The reverb's output, against the model.
+            if (r_out_vld = '1') then
+                assert pending
+                    report "reverb: output with no input to match"
+                    severity failure;
+                assert to_integer(r_out) = pending_y
+                    report "reverb output " & integer'image(to_integer(r_out)) & ", model "
+                           & integer'image(pending_y)
+                    severity failure;
+                pending          := false;
+                n                := n + 1;
+                n_reverb_checked <= n;
+            end if;
+
+            -- The model steps on this edge, like the DUT.
+            if (s_reset = '1') then
+                cptr  := (others => 0);
+                store := (others => 0);
+                aptr  := (others => 0);
+            elsif (r_in_vld = '1') then
+                x   := to_integer(r_in);
+                inp := (x - x mod 64) / 64;                                                                -- x >> 6, floor (mod is never negative here)
+                sum := 0;
+
+                for c in 0 to 7 loop
+
+                    o                := cbuf(c)((cptr(c) - c_comb_n(c)) mod 2048);
+                    sum              := sum + o;
+                    store(c)         := sat24(model_gain(o, 32768 - c_reverb_damp_q)
+                                              + model_gain(store(c), c_reverb_damp_q));
+                    cbuf(c)(cptr(c)) := sat24(inp + model_gain(store(c), c_reverb_fb_q));
+                    cptr(c)          := (cptr(c) + 1) mod 2048;
+
+                end loop;
+
+                w := sat24(sum);
+
+                for a in 0 to 3 loop
+
+                    b                := abuf(a)((aptr(a) - c_ap_n(a)) mod 1024);
+                    abuf(a)(aptr(a)) := sat24(w + (b - b mod 2) / 2);                                      -- b >> 1, floor
+                    aptr(a)          := (aptr(a) + 1) mod 1024;
+                    w                := sat24(b - w);
+
+                end loop;
+
+                y         := sat24(model_gain(x, 32768 - c_reverb_mix_q) + model_gain(w, c_reverb_mix_q));
+                pending   := true;
+                pending_y := y;
+                if (adc_frame >= 0 and adc_frame <= c_frames + 2) then
+                    reverb_in(adc_frame)  <= x;
+                    reverb_out(adc_frame) <= y;
+                end if;
+            end if;
+
+        end loop;
+
+    end process reverb_model;
+
     -- 1. The MMCM must lock; the button is pressed at frame c_press_at.
     board : process is
     begin
@@ -1068,18 +1247,22 @@ begin
                 end if;
             end if;
 
-            -- Delay / chorus: the model's value once the PC's write has
-            -- turned it on, until the button turns it off; dry otherwise.
-            -- Around the write either is right. (src - 1 > fx_on_frame, not
-            -- src > fx_on_frame + 1: fx_on_frame starts at integer'high.)
-            if (g_mode = 5 or g_mode = 6) then
+            -- Delay / chorus / reverb: the model's value once the PC's write
+            -- has turned it on, until the button turns it off; dry
+            -- otherwise. Around the write either is right. (src - 1 >
+            -- fx_on_frame, not src > fx_on_frame + 1: fx_on_frame starts at
+            -- integer'high.)
+            if (g_mode >= 5) then
                 src := adc_frame - 1;
                 if (g_mode = 5) then
                     fx_in  := delay_in(src);
                     fx_out := delay_out(src);
-                else
+                elsif (g_mode = 6) then
                     fx_in  := chorus_in(src);
                     fx_out := chorus_out(src);
+                else
+                    fx_in  := reverb_in(src);
+                    fx_out := reverb_out(src);
                 end if;
                 if (src - 1 > fx_on_frame and (press_at < 0 or src < press_at)) then
                     found := fx_in = sent(src);
@@ -1088,7 +1271,7 @@ begin
                     end if;
                 elsif (src >= fx_on_frame - 1 and src - 1 <= fx_on_frame
                        and fx_in = sent(src) and got = fx_out) then
-                    exp := got;                                                                                                           -- switch-over: delay already on
+                    exp := got;                                                                                                                    -- switch-over: delay already on
                 end if;
             end if;
 
@@ -1156,7 +1339,7 @@ begin
                     -- After the ramp: exactly expected_out(last frame's ADC
                     -- sample); tone: exactly the model's filtered value.
                     assert found
-                        report "frame " & integer'image(adc_frame) & ": no tone filter / delay / mod delay input recorded for ADC frame "
+                        report "frame " & integer'image(adc_frame) & ": no tone filter / delay / mod delay / reverb input recorded for ADC frame "
                                & integer'image(adc_frame - 1) & " (sample " & integer'image(sent(adc_frame - 1)) & ")"
                         severity failure;
                     assert got = exp
@@ -1166,22 +1349,22 @@ begin
                                & integer'image(adc_frame - 1) & ")"
                         severity failure;
                     n_pass := n_pass + 1;
-                    if (g_mode = 5 or g_mode = 6) then
+                    if (g_mode >= 5) then
                         if (exp /= sent(adc_frame - 1)) then
-                            n_echo := n_echo + 1;                                                                                         -- delay / chorus: the effect is in
+                            n_echo := n_echo + 1;                                                                                                  -- delay / chorus / reverb: the effect is in
                         end if;
                         if (press_at >= 0) then
-                            n_after := n_after + 1;                                                                                       -- delay / chorus: off after the button
+                            n_after := n_after + 1;                                                                                                -- delay / chorus / reverb: off after the button
                         end if;
                     elsif (g_mode = 4) then
                         if (exp /= sent(adc_frame - 1)) then
-                            n_filt := n_filt + 1;                                                                                         -- tone: the filter changed it
+                            n_filt := n_filt + 1;                                                                                                  -- tone: the filter changed it
                         end if;
                     elsif (g_mode = 2) then
                         if (exp > 0) then
-                            n_clip_p := n_clip_p + 1;                                                                                     -- soft: positive outputs
+                            n_clip_p := n_clip_p + 1;                                                                                              -- soft: positive outputs
                         elsif (exp < 0) then
-                            n_clip_n := n_clip_n + 1;                                                                                     -- soft: negative outputs
+                            n_clip_n := n_clip_n + 1;                                                                                              -- soft: negative outputs
                         end if;
                     elsif (exp = c_threshold) then
                         n_clip_p := n_clip_p + 1;
@@ -1199,7 +1382,22 @@ begin
                 report "coverage: " & integer'image(runs) & " pass-through stretch(es), "
                        & integer'image(n_pass) & " frames checked"
                 severity failure;
-            if (g_mode = 6) then
+            if (g_mode = 7) then
+                -- 6. Reverb: the mixed signal reached the DAC, every reverb
+                -- output matched the model in place, and dry again after
+                -- the button.
+                assert n_echo > 10 and n_reverb_checked > c_frames - 10 and n_after > 5
+                    report "reverb coverage: " & integer'image(n_echo) & " frames changed, "
+                           & integer'image(n_reverb_checked) & " reverb outputs checked, "
+                           & integer'image(n_after) & " dry after the button"
+                    severity failure;
+                report "REVERB run: " & integer'image(n_pass) & " frames exact at the DAC, in "
+                       & integer'image(runs) & " stretches; " & integer'image(n_echo)
+                       & " changed, " & integer'image(n_after) & " dry after the button; "
+                       & integer'image(n_reverb_checked) & " reverb outputs checked in place "
+                       & "(the tail starts at 1215 samples: not reached in this run)"
+                    severity note;
+            elsif (g_mode = 6) then
                 -- 6. Chorus: the swept signal reached the DAC, every
                 -- mod_delay output matched the model in place, the sweep
                 -- crossed whole samples with fractions in between, and dry
