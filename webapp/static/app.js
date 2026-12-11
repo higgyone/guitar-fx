@@ -36,6 +36,12 @@ const EFFECTS = [
         settings: ["mod_rate", "mod_base", "mod_depth", "mod_feedback", "mod_mix"],
     },
     { title: "Delay", controlBit: "delay", liveBit: "delay_on", settings: ["delay_time", "delay_feedback", "delay_mix"] },
+    {
+        title: "Reverb",
+        controlBit: "reverb",
+        liveBit: "reverb_on",
+        settings: ["reverb_feedback", "reverb_damp", "reverb_mix"],
+    },
     { title: "Output", controlBit: null, liveBit: null, settings: ["out_gain"] },
 ];
 

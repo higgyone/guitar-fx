@@ -7,7 +7,8 @@ register table and the conversions exist in one place only.
 
 Run (repo root, PowerShell):
     .venv\Scripts\python webapp\server.py --fake          (no board: fake FPGA)
-    .venv\Scripts\python webapp\server.py --port COM15    (the Arty)
+    .venv\Scripts\python webapp\server.py                (the Arty, found by its USB IDs)
+    .venv\Scripts\python webapp\server.py --port COM15    (the Arty, port picked by hand)
 then open http://127.0.0.1:8000 in a browser. http://127.0.0.1:8000/docs
 lists every endpoint and lets you try them by hand.
 
@@ -21,8 +22,7 @@ Endpoints (docs/webapp.md section 4):
 Values go out as a number + unit, rounded to fx.FORMATS' decimal places
 (Q4.3), with fx.py's text and the raw register next to them.
 
-Still to do (docs/webapp.md section 8):
-    - find the Arty's COM port by its USB IDs (Q3.2), --port as the override
+Later (docs/webapp.md section 9): presets, a WebSocket for the live state.
 
 Plumbing, not DSP: written by Claude (CLAUDE.md allows non-DSP tooling).
 """
@@ -74,6 +74,9 @@ SLIDERS = {
     "delay_time": (1.0, 680.0, 1.0),  # ms; the buffer holds 682.6 ms
     "delay_feedback": (0.0, 0.95, 0.01),
     "delay_mix": (0.0, 1.0, 0.01),
+    "reverb_feedback": (0.0, 0.98, 0.01),  # fx.py refuses above 0.98 (the FPGA clamps there)
+    "reverb_damp": (0.0, 0.4, 0.01),  # fx.py refuses above 0.4 (the FPGA clamps there)
+    "reverb_mix": (0.0, 1.0, 0.01),
 }
 
 app = FastAPI(title="guitar-fx")
@@ -437,7 +440,7 @@ def main() -> None:
     global port  # main() sets the module's port, used by every request
 
     parser = argparse.ArgumentParser(description="Web app for the guitar-fx pedal.")
-    parser.add_argument("--port", default="COM5", help="the Arty's COM port")
+    parser.add_argument("--port", help="the Arty's COM port (default: found by its USB IDs)")
     parser.add_argument("--fake", action="store_true", help="use the fake FPGA (no board)")
     args = parser.parse_args()
 
@@ -446,18 +449,7 @@ def main() -> None:
 
         port = FakeFpga()
     else:
-        import serial
-        from serial.tools import list_ports
-
-        try:
-            port = serial.Serial(args.port, fx.BAUD, timeout=fx.REPLY_TIMEOUT_S)
-        except serial.SerialException as err:
-            found = [p.device for p in list_ports.comports()]
-            raise SystemExit(
-                f"error: can't open {args.port}. Ports on this PC: "
-                f"{', '.join(found) or 'none (is the Arty plugged in?)'}. "
-                f"Pick one with --port, or use --fake."
-            ) from err
+        port = fx.open_port(args.port)  # --port, or the Arty found by its USB IDs
 
     check_version()
 

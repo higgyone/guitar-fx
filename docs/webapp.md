@@ -1,4 +1,4 @@
-# Web app for the pedal settings (spec, in progress)
+# Web app for the pedal settings (spec; version 1 done 2026-12-11)
 
 A page in the browser to set the effects over the UART, instead of typing
 `fx.py` commands. Started 2026-12-06 (branch `webapp-spec`). The idea is in
@@ -74,7 +74,13 @@ default. Paths relative to the repo; one install step from
 `requirements.txt`. All the PCs are **Windows** (confirmed 2026-12-06).
 **First task on the PC:** with the Arty plugged in, run
 `.venv\Scripts\python -m serial.tools.list_ports -v` and find its VID /
-PID in the output.
+PID in the output. **Done 2026-12-11:** the Arty is **0403:6010** (FTDI
+FT2232; only its UART half is a COM port). `fx.open_port(name)` opens the
+port named by `--port`, or else the one port with those IDs; none or
+several stop with the ports listed (a start-up error, not a 503: the
+server opens the port once, before it serves anything). fx.py, the server
+and `record_effects.py` all use it, so `--port` is optional everywhere.
+Tests: no Arty, another FTDI chip, two Artys, one Arty among other ports.
 
 ## 4. API (first draft, to be agreed)
 
@@ -284,7 +290,7 @@ webapp -v`.
 **Keeping the fake honest (2026-12-06).** The tests only prove the server
 agrees with `fake_fpga.py`; a change to `ctrl_regs` not copied into the
 fake would pass every test. Two guards:
-- `fx.EXPECTED_VERSION` (4): the ctrl_regs version fx.py is written for.
+- `fx.EXPECTED_VERSION` (5 since the reverb): the ctrl_regs version fx.py is written for.
   The server checks the board's register 0x7F at start-up and prints a
   loud warning if they differ; `/api/status` returns `version_ok` and the
   page shows the warning. `test_version_matches_fx` fails on the fake if
@@ -388,7 +394,16 @@ removed, a stray write to 0x01 on the board: all caught.
    OverflowError: a 500 on the server, a traceback in fx.py); a JSON
    `132.0` counts as 132 for control; control's 400 hint says what it
    takes; one page-wide pointerup listener.
-6. On the board.
+6. On the board. **Done 2026-12-11 (Claude, this PC, reverb build in
+   flash):** main merged in (the reverb: its three rows as `Register`,
+   `reverb_on` live bit 11, `reverb` control bit 6, three sliders,
+   `EXPECTED_VERSION = 5`, a Reverb card after Delay). Fake: 86 tests
+   pass. Board: `pytest webapp -q --board COM15` 54 passed, 28 skipped
+   (the ones that look inside the fake), control put back to 0. In the
+   browser on the board: version 5, every card shows the board's values,
+   PC control + the reverb switch -> "running: on" from the live bit,
+   feedback 0.9 written and read back (raw 29491), 0.99 refused with
+   fx.py's message, all put back. Q3.2 done (above).
 7. Later: WebSocket for live state, presets.
 
 ## 9. Later

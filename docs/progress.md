@@ -52,8 +52,14 @@ every session (either PC); update it at the end.**
   settings (its clock is 100 MHz, like the Arty's), and the part in
   `create_project.tcl` (a board choice in the script, so one repo builds
   both). Check which variant it is (50T or 100T).
-- **Web app for the settings (added 2026-12-04; spec started 2026-12-06
-  in [webapp.md](webapp.md), branch `webapp-spec`).**
+- **Web app for the settings — version 1 done 2026-12-11** (spec in
+  [webapp.md](webapp.md), branch `webapp-spec`, PR to main). main merged in
+  with the reverb (sliders, switch, live bit, `EXPECTED_VERSION = 5`); 86
+  tests on the fake, 54 on the board; tried in the browser on the board;
+  the Arty's port found by its USB IDs (0403:6010), so `--port` is
+  optional in fx.py, the server and `record_effects.py`. Run:
+  `.venv\Scripts\python webapp\server.py`, then http://127.0.0.1:8000.
+  Later: presets, a WebSocket for the live state. History below.
   **2026-12-06 (phone, spec only):** decided REST `GET`/`PUT
   /api/registers/{name}`, verbose errors 400 / 404 / 405 / 422 / 503,
   read-back rounded on the server, one lock round the COM port, the
@@ -466,11 +472,9 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
   2026-12-08, reverb_stage 2026-12-08, ctrl_regs 2026-12-09); `top_tb`
   can't run in GHDL (Clocking Wizard IP), it passes in xsim. Old merged
   local branches deleted too: only `main` and `webapp-spec` remain.
-- **Next (choose):** finish the web app (`webapp-spec`: merge main in,
-  convert the three reverb rows to `Register(...)`, `EXPECTED_VERSION =
-  5`, add the reverb switch, sliders and live bit, board test, PR); or
-  the last spec effect (8; would be logged as #9), noise gate / compressor (no Block RAM:
-  6 tiles left).
+- ✅ Web app finished with the reverb (2026-12-11), see "Web app for the
+  settings" in the Later list. **Next:** the last spec effect (8; would
+  be logged as #9), noise gate / compressor (no Block RAM: 6 tiles left).
 - ✅ **Reset question answered (2026-12-06, commit `9e602b6`).** `output`
   and `write_add` had no reset branch. New test 9 in `comb_filter_tb`
   (reset mid-sample at every update edge 0..5, held 1..3 clocks) found a

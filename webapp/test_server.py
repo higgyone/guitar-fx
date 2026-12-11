@@ -22,7 +22,7 @@ from fake_fpga import ACK, FakeFpga
 
 client = TestClient(server.app)
 
-# The control register's bits, from docs/uart.md (ctrl_regs v4). Written out
+# The control register's bits, from docs/uart.md (ctrl_regs v5). Written out
 # here on purpose, not taken from fx.CONTROL_BITS: a test that copied the
 # server's table would agree with any mistake in it.
 DOC_CONTROL_BITS = {
@@ -32,6 +32,7 @@ DOC_CONTROL_BITS = {
     "tone": 3,
     "delay": 4,
     "mod_delay": 5,
+    "reverb": 6,
     "pc_control": 7,
 }
 
@@ -268,11 +269,11 @@ def test_status_lists_every_setting_in_signal_order() -> None:
     """Every setting is there, in the server's signal order (the page relies on it)."""
     settings = client.get("/api/status").json()["settings"]
     assert list(settings) == server.fx.SETTINGS
-    assert len(settings) == 13
+    assert len(settings) == 16
 
 
 def test_status_takes_the_lock_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """All of status's 16 reads happen in one turn of the lock: one snapshot."""
+    """All of status's 19 reads (version, live, control, 16 settings) take the lock once."""
     lock = CountingLock()
     monkeypatch.setattr(server, "port_lock", lock)
     assert client.get("/api/status").status_code == 200
@@ -347,6 +348,7 @@ def test_status_shows_the_control_and_live_bits() -> None:
         "tone": True,
         "delay": True,
         "mod_delay": False,
+        "reverb": False,
         "pc_control": True,
     }
     live = status["live"]
@@ -357,6 +359,7 @@ def test_status_shows_the_control_and_live_bits() -> None:
     assert live["tone_on"] is True
     assert live["delay_on"] is True
     assert live["mod_delay_on"] is False
+    assert live["reverb_on"] is False
 
 
 def test_one_bit_changes_and_the_others_stay() -> None:
@@ -376,9 +379,19 @@ def test_delay_only_runs_under_pc_control() -> None:
     assert client.get("/api/status").json()["live"]["delay_on"] is True
 
 
+def test_reverb_only_runs_under_pc_control() -> None:
+    """The reverb has no board switch either: bit 6 counts only with PC control on."""
+    client.put("/api/control/reverb", json={"on": True})
+    assert client.get("/api/status").json()["live"]["reverb_on"] is False
+    client.put("/api/control/pc_control", json={"on": True})
+    status = client.get("/api/status").json()
+    assert status["live"]["reverb_on"] is True
+    assert status["live"]["delay_on"] is False  # only its own bit
+
+
 def test_unknown_control_bit_is_404(fake: FakeFpga) -> None:
     """An unknown bit is refused before the board, and the reply lists the real ones."""
-    reply = client.put("/api/control/reverb", json={"on": True})
+    reply = client.put("/api/control/looper", json={"on": True})
     assert reply.status_code == 404
     assert "tremolo" in reply.json()["detail"]["hint"]
     assert fake.commands == 0
@@ -541,3 +554,51 @@ def test_late_reply_does_not_shift_later_reads(fake: FakeFpga) -> None:
     fake.inject_late_reply(bytes([ACK, 0x12, 0x34]))  # a late reply left in the buffer
     reply = client.get("/api/registers/version")
     assert reply.json()["raw"] == server.fx.EXPECTED_VERSION
+
+
+# --- Finding the Arty's port (fx.open_port, Q3.2) ------------------------------
+
+
+class ListedPort:
+    """What serial.tools.list_ports.comports() gives for one port (the parts open_port reads)."""
+
+    def __init__(self, device: str, vid: int | None, pid: int | None) -> None:
+        """Make a stand-in port with a name and USB IDs (None: not a USB device)."""
+        self.device = device
+        self.vid = vid
+        self.pid = pid
+        self.description = f"stand-in {device}"
+
+
+@pytest.mark.parametrize(
+    "listed, problem",
+    [
+        ([ListedPort("COM1", None, None)], "no Arty found"),
+        ([ListedPort("COM3", 0x0403, 0x6001)], "no Arty found"),  # another FTDI chip
+        ([ListedPort("COM5", 0x0403, 0x6010), ListedPort("COM7", 0x0403, 0x6010)], "2 Artys found"),
+    ],
+)
+def test_open_port_needs_exactly_one_arty(
+    monkeypatch: pytest.MonkeyPatch, listed: list[ListedPort], problem: str
+) -> None:
+    """With no --port, no Arty or two Artys stop with the ports listed, before opening anything."""
+    from serial.tools import list_ports
+
+    monkeypatch.setattr(list_ports, "comports", lambda: listed)
+    with pytest.raises(SystemExit) as stop:
+        server.fx.open_port(None)
+    assert problem in str(stop.value)
+    assert listed[0].device in str(stop.value)  # the ports on this PC are listed
+
+
+def test_open_port_opens_the_one_arty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no --port and one Arty among other ports, that one is opened at fx's baud rate."""
+    import serial
+    from serial.tools import list_ports
+
+    listed = [ListedPort("COM1", None, None), ListedPort("COM15", 0x0403, 0x6010)]
+    monkeypatch.setattr(list_ports, "comports", lambda: listed)
+    opened = []
+    monkeypatch.setattr(serial, "Serial", lambda name, baud, timeout: opened.append((name, baud)))
+    server.fx.open_port(None)
+    assert opened == [("COM15", server.fx.BAUD)]

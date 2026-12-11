@@ -18,7 +18,8 @@ Usage (repo root):
     .venv\Scripts\python model\fx.py write control 0xC0   (PC control, reverb on)
     .venv\Scripts\python model\fx.py read out_gain
     .venv\Scripts\python model\fx.py status
-    add --port COM5 for the Arty's COM port, or --fake to test without a board
+    the Arty's COM port is found by its USB IDs; --port COM5 picks one by
+    hand, --fake tests without a board
 
 Steps 1..3 (conversions, send_command, write_reg / read_reg) user-written;
 step 4 (command line) and fake_fpga.py by Claude. Stage 2 (tremolo
@@ -722,10 +723,52 @@ def show_status(port: Port) -> None:
         print(f"{name + ':':<16} {from_raw(register.fmt, read_reg(port, register.addr))}")
 
 
+# The Arty's USB-UART: an FTDI FT2232 (one half JTAG, the other the COM
+# port). Seen on both PCs (Q3.2, 2026-12-11).
+ARTY_VID = 0x0403
+ARTY_PID = 0x6010
+
+
+def open_port(name: str | None) -> "serial.Serial":  # noqa: F821 (imported inside)
+    """Open the Arty's COM port: the one named, or the one with the Arty's USB IDs.
+
+    Args:
+        name: a port such as "COM15", or None to look for the Arty.
+
+    Returns:
+        The open pyserial port, at BAUD with the reply timeout.
+
+    Raises:
+        SystemExit: no Arty (or several) found, or the port won't open. The
+            message lists the ports on this PC.
+    """
+    import serial
+    from serial.tools import list_ports
+
+    ports = list_ports.comports()
+    listed = ", ".join(f"{p.device} ({p.description})" for p in ports) or "none"
+    if name is None:
+        arty = [p.device for p in ports if (p.vid, p.pid) == (ARTY_VID, ARTY_PID)]
+        if len(arty) != 1:
+            problem = "no Arty found" if not arty else f"{len(arty)} Artys found"
+            raise SystemExit(
+                f"error: {problem} (USB {ARTY_VID:04X}:{ARTY_PID:04X}). Ports on this "
+                f"PC: {listed}. Pick one with --port, or use --fake."
+            )
+        name = arty[0]
+    try:
+        return serial.Serial(name, BAUD, timeout=REPLY_TIMEOUT_S)
+    except serial.SerialException as err:
+        raise SystemExit(
+            f"error: can't open {name}. Ports on this PC: {listed}. "
+            f"Pick one with --port, or use --fake."
+        ) from err
+
+
 def main() -> None:
     """Parse the command line and run write / read / status."""
     parser = argparse.ArgumentParser(description="Control the guitar-fx pedal.")
-    parser.add_argument("--port", default="COM5", help="the Arty's COM port")
+    parser.add_argument("--port", help="the Arty's COM port (default: found by its USB IDs)")
     parser.add_argument("--fake", action="store_true", help="use the fake FPGA (no board)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     w = sub.add_parser("write", help="write a register")
@@ -746,18 +789,7 @@ def main() -> None:
 
         port: Port = FakeFpga()
     else:
-        import serial
-        from serial.tools import list_ports
-
-        try:
-            port = serial.Serial(args.port, BAUD, timeout=REPLY_TIMEOUT_S)
-        except serial.SerialException as err:
-            found = [p.device for p in list_ports.comports()]
-            raise SystemExit(
-                f"error: can't open {args.port}. Ports on this PC: "
-                f"{', '.join(found) or 'none (is the Arty plugged in?)'}. "
-                f"Pick one with --port, or use --fake."
-            ) from err
+        port = open_port(args.port)
 
     try:
         if args.cmd == "write":
