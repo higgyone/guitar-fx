@@ -11,10 +11,12 @@
 --      step 1748 * 256 = 447 488 (5 Hz), delay 12000 samples (250 ms),
 --      feedback and mix 16384 (0.5); mod step 87 * 256 = 22 272 (0.25 Hz),
 --      mod base 1536 (1 ms), mod depth 7680 (5 ms), mod feedback and mix
---      16384 (0.5). PC control off: fx_* follow the switches.
---   2. Address decode: 0x00..0x0D valid + writable; 0x10 and 0x7F valid,
---      read only; every other number not valid. The read flag (bit 7) is
---      ignored: 0x81 answers like 0x01.
+--      16384 (0.5); reverb feedback 27525 (0.84), damp 6554 (0.2), mix
+--      8192 (0.25). PC control off: fx_* follow the switches.
+--   2. Address decode: 0x00..0x0D and 0x11..0x13 valid + writable; 0x10
+--      and 0x7F valid, read only; every other number not valid (0x0E and
+--      0x0F included). The read flag (bit 7) is ignored: 0x81 answers like
+--      0x01.
 --   3. Writes: each register stores reg_data, reads it back, and its output
 --      changes to the converted value. Depth 0x8000 (1.0) and 0xFFFF must
 --      come out positive (read as signed first, 0x8000 would be -1.0);
@@ -25,15 +27,20 @@
 --      Mod registers: rate 0xFFFF gives step 0x00FFFF00 like the tremolo;
 --      base and depth pass straight through, 0xFFFF included (no clamp
 --      here); mod feedback and mix 0x8000 / 0xFFFF stay positive.
+--      Reverb registers: feedback, damp and mix 0x8000 / 0xFFFF stay
+--      positive (no clamp here: reverb_stage clamps).
 --   4. A write pulse to a read-only or unknown address changes nothing.
 --   5. Switches vs PC: control bit 7 = 0 -> fx_* = switches (all 16
---      combinations), fx_delay and fx_mod '0' even with control bits 4
---      and 5 set (no switch); bit 7 = 1 -> fx_* = control bits 0..5,
+--      combinations), fx_delay, fx_mod and fx_reverb '0' even with control
+--      bits 4..6 set (no switch); bit 7 = 1 -> fx_* = control bits 0..6,
 --      whatever the switches do. The live-state register 0x10 matches
 --      every time (bits 0..3 fx_*, 4..6 SW0..SW2, 7 PC control, 8 SW3,
---      9 fx_delay, 10 fx_mod).
---   6. Version at 0x7F = g_version (the default, 4).
---   7. Reset after writes brings the defaults back.
+--      9 fx_delay, 10 fx_mod, 11 fx_reverb).
+--   6. Version at 0x7F = g_version (the default, 5).
+--   7. Every writable register gets its own value, then all 17 are read
+--      back: a write that lands in the wrong register (a case number off
+--      by one in write_proc) shows up here.
+--   8. Reset after writes brings the defaults back.
 --
 -- Run (repo root, PowerShell):
 --   ghdl -a --std=08 -Wall --workdir=$env:TEMP rtl/ctrl_regs.vhd sim/ctrl_regs_tb.vhd
@@ -81,6 +88,10 @@ architecture sim of ctrl_regs_tb is
     signal mod_depth         : unsigned(15 downto 0);
     signal mod_feedback      : signed(17 downto 0);
     signal mod_mix           : signed(17 downto 0);
+    signal fx_reverb         : std_logic;
+    signal reverb_feedback   : signed(17 downto 0);
+    signal reverb_damp       : signed(17 downto 0);
+    signal reverb_mix        : signed(17 downto 0);
 
 begin
 
@@ -118,7 +129,11 @@ begin
             mod_base          => mod_base,
             mod_depth         => mod_depth,
             mod_feedback      => mod_feedback,
-            mod_mix           => mod_mix
+            mod_mix           => mod_mix,
+            fx_reverb         => fx_reverb,
+            reverb_feedback   => reverb_feedback,
+            reverb_damp       => reverb_damp,
+            reverb_mix        => reverb_mix
         );
 
     stimulus : process is
@@ -280,6 +295,32 @@ begin
 
         end procedure check_mod;
 
+        -- Checks the three reverb outputs.
+
+        procedure check_reverb (
+            constant name : in string;
+            constant fb   : in integer;
+            constant dmp  : in integer;
+            constant mx   : in integer
+        ) is
+        begin
+
+            wait for 1 ns;
+            assert reverb_feedback = fb
+                report name & ": reverb_feedback " & integer'image(to_integer(reverb_feedback))
+                       & ", expected " & integer'image(fb)
+                severity failure;
+            assert reverb_damp = dmp
+                report name & ": reverb_damp " & integer'image(to_integer(reverb_damp))
+                       & ", expected " & integer'image(dmp)
+                severity failure;
+            assert reverb_mix = mx
+                report name & ": reverb_mix " & integer'image(to_integer(reverb_mix))
+                       & ", expected " & integer'image(mx)
+                severity failure;
+
+        end procedure check_reverb;
+
         -- Checks fx_* and the live-state register for given expected bits.
 
         procedure check_fx (
@@ -287,7 +328,8 @@ begin
             constant d, s, t, f : in std_logic;
             constant dl         : in std_logic;
             constant md         : in std_logic;
-            constant pc         : in std_logic
+            constant pc         : in std_logic;
+            constant rv         : in std_logic := '0' -- fx_reverb (off unless given)
         ) is
 
             variable live : std_logic_vector(15 downto 0);
@@ -309,6 +351,10 @@ begin
                 report name & ": fx_mod " & std_logic'image(fx_mod)
                        & ", expected " & std_logic'image(md)
                 severity failure;
+            assert fx_reverb = rv
+                report name & ": fx_reverb " & std_logic'image(fx_reverb)
+                       & ", expected " & std_logic'image(rv)
+                severity failure;
             live :=
             (
                 0 => d,
@@ -322,6 +368,7 @@ begin
                 8 => sw_tone,
                 9 => dl,
                 10 => md,
+                11 => rv,
                 others => '0'
             );
             check_read(16#10#, to_integer(unsigned(live)));
@@ -356,10 +403,14 @@ begin
         check_read(11, 7680);
         check_read(12, 16384);
         check_read(13, 16384);
+        check_read(16#11#, 27525);
+        check_read(16#12#, 6554);
+        check_read(16#13#, 8192);
         check_outputs("defaults", 1024, 65536, 2 ** 20,
                       16384, 1748 * 256);
         check_delay("defaults", 12000, 16384, 16384);
         check_mod("defaults", 87 * 256, 1536, 7680, 16384, 16384);
+        check_reverb("defaults", 27525, 6554, 8192);
         report "1 defaults: ok"
             severity note;
 
@@ -367,17 +418,24 @@ begin
         for a in 0 to 13 loop
 
             check_addr(a, '1', '1');
-            check_addr(16#80# + a, '1', '1');                                                             -- read flag ignored
+            check_addr(16#80# + a, '1', '1');                                                                  -- read flag ignored
+
+        end loop;
+
+        for a in 16#11# to 16#13# loop
+
+            check_addr(a, '1', '1');
+            check_addr(16#80# + a, '1', '1');                                                                  -- read flag ignored
 
         end loop;
 
         check_addr(16#10#, '1', '0');
         check_addr(16#7F#, '1', '0');
-        check_addr(16#FF#, '1', '0');                                                                     -- read of 0x7F
+        check_addr(16#FF#, '1', '0');                                                                          -- read of 0x7F
 
         for a in 0 to 127 loop
 
-            if (a > 13 and a /= 16#10# and a /= 16#7F#) then
+            if (a > 13 and (a < 16#10# or a > 16#13#) and a /= 16#7F#) then
                 check_addr(a, '0', '0');
             end if;
 
@@ -387,13 +445,13 @@ begin
             severity note;
 
         -- 3. Writes, read back, converted outputs.
-        write_reg(1, 16#1000#);                                                                           -- out gain 0.5
-        write_reg(2, 16#6000#);                                                                           -- drive x3.0
-        write_reg(3, 16#7FFF#);                                                                           -- threshold just under 0.5
+        write_reg(1, 16#1000#);                                                                                -- out gain 0.5
+        write_reg(2, 16#6000#);                                                                                -- drive x3.0
+        write_reg(3, 16#7FFF#);                                                                                -- threshold just under 0.5
         check_read(1, 16#1000#);
         check_read(2, 16#6000#);
-        write_reg(4, 16#8000#);                                                                           -- depth 1.0
-        write_reg(5, 16#06D4#);                                                                           -- rate 5 Hz
+        write_reg(4, 16#8000#);                                                                                -- depth 1.0
+        write_reg(5, 16#06D4#);                                                                                -- rate 5 Hz
         check_read(3, 16#7FFF#);
         check_read(4, 16#8000#);
         check_read(5, 16#06D4#);
@@ -478,6 +536,27 @@ begin
         write_reg(11, 16#1E00#);
         write_reg(13, 16#4000#);
         check_mod("flanger", 256, 16#0600#, 16#1E00#, 0, 16#4000#);
+        -- reverb: a big room, dark, half wet
+        write_reg(16#11#, 31130);
+        write_reg(16#12#, 13107);
+        write_reg(16#13#, 16#4000#);
+        check_read(16#11#, 31130);
+        check_read(16#12#, 13107);
+        check_read(16#13#, 16#4000#);
+        check_reverb("reverb", 31130, 13107, 16#4000#);
+        -- 1.0 and 0xFFFF stay positive (reverb_stage clamps them)
+        write_reg(16#11#, 16#8000#);
+        write_reg(16#12#, 16#FFFF#);
+        write_reg(16#13#, 16#8000#);
+        check_reverb("reverb 1.0 / max", 32768, 65535, 32768);
+        -- zeros, then known values for section 4
+        write_reg(16#11#, 0);
+        write_reg(16#12#, 0);
+        write_reg(16#13#, 0);
+        check_reverb("reverb zeros", 0, 0, 0);
+        write_reg(16#11#, 27000);
+        write_reg(16#13#, 16#2000#);
+        check_reverb("reverb 27000, 0, 0.25", 27000, 0, 16#2000#);
         report "3 writes: ok"
             severity note;
 
@@ -485,6 +564,8 @@ begin
         write_reg(16#10#, 16#ABCD#);
         write_reg(16#7F#, 16#ABCD#);
         write_reg(16#0E#, 16#ABCD#);
+        write_reg(16#0F#, 16#ABCD#);
+        write_reg(16#14#, 16#ABCD#);
         write_reg(16#55#, 16#ABCD#);
         check_read(0, 0);
         check_read(1, 16#FFFF#);
@@ -501,12 +582,16 @@ begin
         check_read(12, 0);
         check_read(13, 16#4000#);
         check_mod("after ignored writes", 256, 16#0600#, 16#1E00#, 0, 16#4000#);
-        check_read(16#7F#, 4);
+        check_read(16#11#, 27000);
+        check_read(16#12#, 0);
+        check_read(16#13#, 16#2000#);
+        check_reverb("after ignored writes", 27000, 0, 16#2000#);
+        check_read(16#7F#, 5);
         report "4 read-only and unknown writes ignored: ok"
             severity note;
 
         -- 5. Switches vs PC.
-        for i in 0 to 15 loop                                                                             -- PC control off: switches
+        for i in 0 to 15 loop                                                                                  -- PC control off: switches
 
             sw            := to_unsigned(i, 4);
             sw_distortion <= sw(0);
@@ -526,10 +611,14 @@ begin
         write_reg(0, 16#0030#);
         check_fx("bits 4, 5, no PC control", sw_distortion, sw_soft, sw_tremolo, sw_tone, '0', '0', '0');
 
+        -- control bit 6 without PC control: no switch for the reverb either
+        write_reg(0, 16#0070#);
+        check_fx("bits 4..6, no PC control", sw_distortion, sw_soft, sw_tremolo, sw_tone, '0', '0', '0', '0');
+
         -- PC control on, distortion + tremolo + tone on, soft off
         write_reg(0, 16#008D#);
 
-        for i in 0 to 15 loop                                                                             -- switches ignored
+        for i in 0 to 15 loop                                                                                  -- switches ignored
 
             sw            := to_unsigned(i, 4);
             sw_distortion <= sw(0);
@@ -556,20 +645,47 @@ begin
         check_fx("PC control, mod only", '0', '0', '0', '0', '0', '1', '1');
         write_reg(0, 16#00B0#);
         check_fx("PC control, mod + delay", '0', '0', '0', '0', '1', '1', '1');
-        write_reg(0, 16#00BF#);
-        check_fx("PC control, all on", '1', '1', '1', '1', '1', '1', '1');
+        -- PC control on, reverb only, then reverb + mod, then all seven
+        write_reg(0, 16#00C0#);
+        check_fx("PC control, reverb only", '0', '0', '0', '0', '0', '0', '1', '1');
+        write_reg(0, 16#00E0#);
+        check_fx("PC control, reverb + mod", '0', '0', '0', '0', '0', '1', '1', '1');
+        write_reg(0, 16#00FF#);
+        check_fx("PC control, all on", '1', '1', '1', '1', '1', '1', '1', '1');
 
-        write_reg(0, 16#002A#);                                                                           -- bit 7 = 0: switches
+        write_reg(0, 16#006A#);                                                                                -- bit 7 = 0: switches (bit 6 set, still off)
         check_fx("back to switches", sw_distortion, sw_soft, sw_tremolo, sw_tone, '0', '0', '0');
         report "5 switches vs PC: ok"
             severity note;
 
         -- 6. Version.
-        check_read(16#7F#, 4);
+        check_read(16#7F#, 5);
         report "6 version: ok"
             severity note;
 
-        -- 7. Reset brings the defaults back.
+        -- 7. Every writable register its own value, then all read back.
+        for a in 0 to 16#13# loop
+
+            if (a <= 13 or a >= 16#11#) then
+                write_reg(a, 16#1000# + 16#0111# * a);
+            end if;
+
+        end loop;
+
+        for a in 0 to 16#13# loop
+
+            if (a <= 13 or a >= 16#11#) then
+                check_read(a, 16#1000# + 16#0111# * a);
+            end if;
+
+        end loop;
+
+        check_reverb("own values", 16#1000# + 16#0111# * 16#11#, 16#1000# + 16#0111# * 16#12#,
+                     16#1000# + 16#0111# * 16#13#);
+        report "7 every register its own value: ok"
+            severity note;
+
+        -- 8. Reset brings the defaults back.
         wait until rising_edge(clk);
         reset <= '1';
         wait until rising_edge(clk);
@@ -589,11 +705,15 @@ begin
         check_read(11, 7680);
         check_read(12, 16384);
         check_read(13, 16384);
+        check_read(16#11#, 27525);
+        check_read(16#12#, 6554);
+        check_read(16#13#, 8192);
         check_outputs("after reset", 1024, 65536, 2 ** 20,
                       16384, 1748 * 256);
         check_delay("after reset", 12000, 16384, 16384);
         check_mod("after reset", 87 * 256, 1536, 7680, 16384, 16384);
-        report "7 reset: ok"
+        check_reverb("after reset", 27525, 6554, 8192);
+        report "8 reset: ok"
             severity note;
 
         report "ALL TESTS PASSED"

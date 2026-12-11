@@ -14,6 +14,8 @@ Usage (repo root):
     .venv\Scripts\python model\fx.py write control 0x90   (PC control, delay on)
     .venv\Scripts\python model\fx.py write mod_base 15
     .venv\Scripts\python model\fx.py write control 0xA0   (PC control, mod delay on)
+    .venv\Scripts\python model\fx.py write reverb_feedback 0.9
+    .venv\Scripts\python model\fx.py write control 0xC0   (PC control, reverb on)
     .venv\Scripts\python model\fx.py read out_gain
     .venv\Scripts\python model\fx.py status
     add --port COM5 for the Arty's COM port, or --fake to test without a board
@@ -21,8 +23,9 @@ Usage (repo root):
 Steps 1..3 (conversions, send_command, write_reg / read_reg) user-written;
 step 4 (command line) and fake_fpga.py by Claude. Stage 2 (tremolo
 registers): conversions user-written, the rest by Claude. Stage 3 (delay
-registers) and stage 4 (mod delay registers): the same split. No
-arguments: self-test.
+registers) and stage 4 (mod delay registers): the same split. Stage 5
+(reverb registers): all by Claude (the user asked). No arguments:
+self-test.
 """
 
 import argparse
@@ -44,11 +47,14 @@ TRIES = 3  # attempts per command
 SAMPLE_RATE = 48000  # Hz: the LFO phase steps and the delay times are worked out for this
 DELAY_MAX = 0x7FFF  # samples: the longest delay (15 bits, about 682.6 ms)
 MOD_FRAC = 32  # mod delay base / depth are UQ11.5: samples x 2**5
-EXPECTED_VERSION = 4  # ctrl_regs version (register 0x7F) this map is for: bump together
+REVERB_FEEDBACK_MAX = 0.98  # reverb_stage clamps the comb feedback here (1.0 never fades)
+REVERB_DAMP_MAX = 0.4  # reverb_stage clamps the damping here (Freeverb's damp x 0.4)
+EXPECTED_VERSION = 5  # ctrl_regs version (register 0x7F) this map is for: bump together
 
 # --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
 # name: Register(register number, format, read_only).
-# Formats: "bits", "q3_13", "q0_16", "q1_15", "rate", "delay", "feedback", "mod_ms", "raw".
+# Formats: "bits", "q3_13", "q0_16", "q1_15", "rate", "delay", "feedback", "mod_ms",
+# "reverb_fb", "reverb_damp", "raw".
 
 
 @dataclass(frozen=True)
@@ -68,7 +74,8 @@ class Register:
 
 
 REGISTERS = {
-    # control: bit 0 distortion, 1 soft, 2 tremolo, 3 tone, 4 delay, 5 mod delay, 7 PC
+    # control: bit 0 distortion, 1 soft, 2 tremolo, 3 tone, 4 delay, 5 mod delay,
+    # 6 reverb, 7 PC
     "control": Register(0x00, "bits"),
     "out_gain": Register(0x01, "q3_13"),
     "drive_gain": Register(0x02, "q3_13"),
@@ -84,6 +91,9 @@ REGISTERS = {
     "mod_feedback": Register(0x0C, "feedback"),  # 0.0 .. below 1.0: the delay feedback's format
     "mod_mix": Register(0x0D, "q1_15"),  # 0.0 dry .. 1.0 wet only
     "live": Register(0x10, "bits", read_only=True),  # what is really running (switches or PC)
+    "reverb_feedback": Register(0x11, "reverb_fb"),  # 0.0 .. 0.98 (room size; Q1.15)
+    "reverb_damp": Register(0x12, "reverb_damp"),  # 0.0 .. 0.4 (darker tail; Q1.15)
+    "reverb_mix": Register(0x13, "q1_15"),  # 0.0 dry .. 1.0 reverb only
     "version": Register(0x7F, "raw", read_only=True),  # ctrl_regs version, fixed in the bitstream
 }
 
@@ -103,12 +113,14 @@ LIVE_BITS = {
     "sw3": 8,
     "delay_on": 9,
     "mod_delay_on": 10,
+    "reverb_on": 11,
 }
 
 # The control register (0x00, written by the PC), bit by bit: name -> bit
 # number. What the PC asks for; the board only follows it while pc_control
-# is 1. Not the live layout (delay is bit 4 here, bit 9 there). No bit 6.
-# delay and mod_delay have no board switch, so they only run under PC control.
+# is 1. Not the live layout (delay is bit 4 here, bit 9 there).
+# delay, mod_delay and reverb have no board switch, so they only run under
+# PC control.
 # Used by the web app (PUT /api/control/{bit}).
 CONTROL_BITS = {
     "distortion": 0,
@@ -117,10 +129,11 @@ CONTROL_BITS = {
     "tone": 3,
     "delay": 4,  # PC only: no switch
     "mod_delay": 5,  # PC only: no switch
+    "reverb": 6,  # PC only: no switch
     "pc_control": 7,  # 1 = the PC decides, 0 = the board's switches decide
 }
 
-# The settings, in signal order (gain, tremolo, mod delay, delay): the order
+# The settings, in signal order (gain, tremolo, mod delay, delay, reverb): the order
 # fx.py status and the web page show them in. A list, not a tuple: a test
 # compares it with == to a list.
 SETTINGS = [
@@ -137,6 +150,9 @@ SETTINGS = [
     "delay_time",
     "delay_feedback",
     "delay_mix",
+    "reverb_feedback",
+    "reverb_damp",
+    "reverb_mix",
 ]
 
 
@@ -166,7 +182,7 @@ class Format:
 # the register's full precision (Q4.3: 8.00 Hz, not 7.9994 Hz); the raw
 # value is still there for debugging.
 FORMATS = {
-    "bits": Format("", 0),  # printed in binary, 11 digits: decimals unused
+    "bits": Format("", 0),  # printed in binary, 12 digits: decimals unused
     "q3_13": Format("", 4),  # out_gain, drive_gain: 0.0312 (out_gain is small: -60 dB is 0.0010)
     "q0_16": Format("", 4),  # threshold: 0.1250 (low thresholds go below 0.001)
     "q1_15": Format("", 2),  # tremolo_depth, delay_mix, mod_mix: 0.50
@@ -174,6 +190,8 @@ FORMATS = {
     "delay": Format("ms", 1),  # delay_time: 250.0 ms (a sample is ~0.021 ms)
     "feedback": Format("", 2),  # delay_feedback, mod_feedback: 0.50
     "mod_ms": Format("ms", 2),  # mod_base, mod_depth: 1.00 ms (flanger bases go below 1 ms)
+    "reverb_fb": Format("", 2),  # reverb_feedback: 0.84
+    "reverb_damp": Format("", 2),  # reverb_damp: 0.20
     "raw": Format("", 0),  # printed as an integer: decimals unused
 }
 
@@ -535,6 +553,32 @@ def read_reg(port: Port, reg: int) -> int:
     return (reply[1] << 8) | reply[2]  # rebuild the 16-bit value (ACK not part of it)
 
 
+# --- Stage 5 conversions: the reverb (Claude) --------------------------------
+# The mix is Q1.15 0.0 .. 1.0 like the depth. Feedback and damping are
+# Q1.15 too, but reverb_stage clamps them (0.98, 0.4), so they get their
+# own range check: a value the FPGA would quietly change is refused here.
+
+
+def limited_q1_15(x: float, top: float, what: str) -> int:
+    """Convert 0.0 .. top to a 16-bit Q1.15 value, refusing anything outside.
+
+    Args:
+        x: the setting.
+        top: the largest value the FPGA uses (it clamps above this).
+        what: the setting's name, for the error message.
+
+    Returns:
+        The 16-bit value to send, 0 .. round(top x 2**15).
+
+    Raises:
+        ValueError: x is negative or above top.
+    """
+    q = round(x * 2**15)
+    if q < 0 or q > round(top * 2**15):  # checked after rounding, as feedback_to_q1_15
+        raise ValueError(f"{what} {x} is outside 0.0 to {top}")
+    return q
+
+
 # --- Step 4: the command line (written by Claude: plumbing, not DSP) ---------
 
 
@@ -572,6 +616,10 @@ def to_raw(fmt: str, text: str) -> int:
         return feedback_to_q1_15(float(text))
     if fmt == "mod_ms":
         return mod_ms_to_reg(float(text))
+    if fmt == "reverb_fb":
+        return limited_q1_15(float(text), REVERB_FEEDBACK_MAX, "reverb feedback")
+    if fmt == "reverb_damp":
+        return limited_q1_15(float(text), REVERB_DAMP_MAX, "reverb damping")
     value = int(text, 0)  # base from the prefix: 0x.. hex, 0b.. binary, else decimal
     if not 0 <= value <= 0xFFFF:
         raise ValueError(f"{text} is not a 16-bit value")
@@ -604,7 +652,7 @@ def raw_to_number(fmt: str, value: int) -> float:
         return reg_to_rate(value)
     if fmt == "delay":
         return reg_to_delay(value)
-    if fmt == "feedback":
+    if fmt in ("feedback", "reverb_fb", "reverb_damp"):
         return q1_15_to_depth(value)  # same scaling as the depth
     if fmt == "mod_ms":
         return reg_to_mod_ms(value)
@@ -627,7 +675,7 @@ def from_raw(fmt: str, value: int) -> str:
     """
     # Not decimal numbers: FORMATS' decimals don't apply.
     if fmt == "bits":
-        return f"0b{value:011b}"  # 11 binary digits (bits 0..10): easy to see which are on
+        return f"0b{value:012b}"  # 12 binary digits (bits 0..11): easy to see which are on
     if fmt == "raw":
         return str(value)
 
@@ -666,6 +714,7 @@ def show_status(port: Port) -> None:
     print(f"tone:       {on('tone_on')}")
     print(f"mod delay:  {on('mod_delay_on')} (PC only)")
     print(f"delay:      {on('delay_on')} (PC only)")
+    print(f"reverb:     {on('reverb_on')} (PC only)")
     sw = [int(is_set(name)) for name in ("sw0", "sw1", "sw2", "sw3")]  # 0 / 1, not False / True
     print(f"switches:   SW0 {sw[0]}  SW1 {sw[1]}  SW2 {sw[2]}  SW3 {sw[3]}")
     for name in SETTINGS:
@@ -684,7 +733,8 @@ def main() -> None:
     w.add_argument(
         "value",
         help="e.g. 0.5 (gain, threshold, depth, feedback, mix), 5 (rate, Hz), "
-        "300 (delay, ms), 15 (mod base / depth, ms), 0x85 (control)",
+        "300 (delay, ms), 15 (mod base / depth, ms), 0.9 (reverb feedback), "
+        "0x85 (control)",
     )
     r = sub.add_parser("read", help="read a register")
     r.add_argument("name", choices=REGISTERS)
@@ -758,7 +808,7 @@ def self_test() -> None:
     write_reg(fake, 0x03, 0x1234)
     assert read_reg(fake, 0x03) == 0x1234
     assert read_reg(fake, 0x01) == 0x1000  # out_gain written above
-    assert read_reg(fake, 0x7F) == 4  # version (4: the mod delay registers)
+    assert read_reg(fake, 0x7F) == 5  # version (5: the reverb registers)
     print("write_reg / read_reg ok")
 
     # Step 4: helpers.
@@ -854,7 +904,6 @@ def self_test() -> None:
     assert to_raw("feedback", "0.5") == 0x4000
     fake = FakeFpga()
     assert [read_reg(fake, r) for r in range(0x09, 0x0E)] == [87, 1536, 7680, 16384, 16384]
-    assert read_reg(fake, 0x7F) == 4  # ctrl_regs version 4
     write_reg(fake, 0x00, 0x20)  # mod delay bit without PC control: still off
     assert read_reg(fake, 0x10) & 0x400 == 0
     write_reg(fake, 0x00, 0xA0)  # PC control + mod delay
@@ -862,6 +911,36 @@ def self_test() -> None:
     write_reg(fake, 0x0A, to_raw("mod_ms", "15"))
     assert from_raw("mod_ms", read_reg(fake, 0x0A)) == "15.00 ms"
     print("mod delay base / depth / rate / feedback / mix ok")
+
+    # Stage 5: the reverb.
+    assert to_raw("reverb_fb", "0.84") == 27525  # top's default
+    assert to_raw("reverb_fb", "0.98") == 32113  # reverb_stage's clamp: still allowed
+    assert to_raw("reverb_damp", "0.2") == 6554  # top's default
+    assert to_raw("reverb_damp", "0.4") == 13107  # reverb_stage's clamp
+    assert to_raw("q1_15", "0.25") == 8192  # top's default mix
+    for fmt, bad in (("reverb_fb", "0.99"), ("reverb_fb", "-0.1"), ("reverb_damp", "0.41")):
+        try:
+            to_raw(fmt, bad)
+            raise AssertionError(f"{fmt} {bad} did not raise")
+        except ValueError:
+            pass
+    assert from_raw("reverb_fb", 27525) == "0.84"  # FORMATS: 2 places
+    fake = FakeFpga()
+    assert [read_reg(fake, r) for r in range(0x11, 0x14)] == [27525, 6554, 8192]
+    assert read_reg(fake, 0x7F) == 5  # ctrl_regs version 5
+    for unused in (0x0E, 0x0F, 0x14):  # kept free so the reverb's three stay together
+        try:
+            read_reg(fake, unused)
+            raise AssertionError(f"register 0x{unused:02X} did not NAK")
+        except RuntimeError:
+            pass
+    write_reg(fake, 0x00, 0x40)  # reverb bit without PC control: still off
+    assert read_reg(fake, 0x10) & 0x800 == 0
+    write_reg(fake, 0x00, 0xC0)  # PC control + reverb
+    assert read_reg(fake, 0x10) == 0x880  # reverb on (bit 11), PC (bit 7)
+    write_reg(fake, 0x11, to_raw("reverb_fb", "0.9"))
+    assert from_raw("reverb_fb", read_reg(fake, 0x11)) == "0.90"  # 29491 / 32768 = 0.89999
+    print("reverb feedback / damp / mix ok")
 
 
 if __name__ == "__main__":

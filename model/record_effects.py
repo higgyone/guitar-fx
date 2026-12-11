@@ -14,6 +14,7 @@ is handed back to the switches with its reset settings.
 Usage (repo root):
     .venv\Scripts\python model\record_effects.py --port COM15
     .venv\Scripts\python model\record_effects.py --port COM15 08_chorus 07_flanger
+    .venv\Scripts\python model\record_effects.py --port COM15 10_small_room 12_hall
     .venv\Scripts\python model\record_effects.py --list
     .venv\Scripts\python -m sounddevice      (find the --play / --rec numbers)
 
@@ -35,7 +36,7 @@ REPO = Path(__file__).resolve().parent.parent
 FX_PY = REPO / "model" / "fx.py"
 AMP = 0.3  # playback peak, of full scale
 TRIM_S = 0.240  # loop latency is ~252..262 ms; cut a little less
-TAIL_S = 2.0  # recorded after the riff, for echoes and reverb tails
+TAIL_S = 3.0  # recorded after the riff, for echoes and reverb tails (as reverb_model.py)
 TARGET_RMS = 0.1  # level matching
 PEAK_MAX = 0.95
 
@@ -48,12 +49,34 @@ BASE = {
     "mod_depth": "5",
     "mod_feedback": "0.5",
     "mod_mix": "0.5",
+    "reverb_feedback": "0.84",
+    "reverb_damp": "0.2",
+    "reverb_mix": "0.25",
 }
 
 # The reset values, written back at the end.
 RESTORE = {**BASE, "out_gain": "0.03125"}
 
 CHORUS = {"mod_base": "15", "mod_depth": "5", "mod_feedback": "0", "mod_rate": "0.8"}
+
+
+def room(size: float, damp: float, mix: float) -> dict[str, str]:
+    """Reverb register writes for Freeverb's settings, as reverb_model.py.
+
+    Args:
+        size (float): room size 0..1 (comb feedback 0.70..0.98).
+        damp (float): damping 0..1 (register 0..0.4).
+        mix (float): 0 dry .. 1.0 reverb only.
+
+    Returns:
+        dict of str: fx.py register name -> value.
+    """
+    return {
+        "reverb_feedback": f"{0.7 + 0.28 * size:.4f}",
+        "reverb_damp": f"{0.4 * damp:.4f}",
+        "reverb_mix": f"{mix}",
+    }
+
 
 # name, control register (bit 7 = PC control), extra writes
 EFFECTS = [
@@ -66,6 +89,11 @@ EFFECTS = [
     ("07_flanger", 0xA0, {}),
     ("08_chorus", 0xA0, CHORUS),
     ("09_soft_clip_chorus_delay", 0xB3, CHORUS),
+    ("10_small_room", 0xC0, room(0.3, 0.5, 0.3)),  # reverb_model.py's four rooms
+    ("11_medium_room", 0xC0, room(0.6, 0.5, 0.33)),
+    ("12_hall", 0xC0, room(0.85, 0.3, 0.35)),
+    ("13_huge_dark", 0xC0, room(0.95, 0.8, 0.4)),
+    ("14_delay_hall", 0xD0, room(0.85, 0.3, 0.35)),  # delay then reverb: each echo gets the room
 ]
 
 

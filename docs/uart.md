@@ -448,6 +448,49 @@ the delay, so the echoes repeat the swept sound.
   UART, a bit-exact model checked in place and at the DAC, the sweep
   crossing whole samples, dry again after the button).
 
+### `ctrl_regs` v5: the reverb (2026-12-09)
+
+The reverb (spec effect #7, `reverb_stage`, Freeverb) gets three
+registers and an on/off bit. `g_version` = 5. Like the delay, **it has no
+switch: it is on only under PC control** (bit 7 and bit 6 both set), so
+with no PC the pedal behaves exactly as before. In top it goes **last,
+after the delay**, so each echo gets the room.
+
+**Register map v5** (v4 plus):
+
+| Reg | Access | Setting | PC sends | FPGA | Default |
+|-----|--------|---------|----------|------|---------|
+| 0x00 | R/W | control | + bit 6 reverb on (PC only) | `fx_reverb` = bit 6 when PC control, else '0' | bit 7 = 0 |
+| 0x11 | R/W | reverb feedback (room size) | Q1.15 unsigned | `"00" &` → Q.15 (18 bits) | 27 525 (0.84) |
+| 0x12 | R/W | reverb damping | Q1.15 unsigned | `"00" &` → Q.15 (18 bits) | 6 554 (0.2) |
+| 0x13 | R/W | reverb mix | Q1.15 unsigned, 0 dry .. 1.0 (0x8000) reverb only | `"00" &` → Q.15 (18 bits) | 8 192 (0.25) |
+| 0x10 | R | live state | — | + bit 11 reverb on | — |
+
+- **0x0E and 0x0F are not used,** so the reverb's three registers stay
+  together at 0x11 (0x10 is the live state). Writing them gives a NAK.
+- **No clamps in ctrl_regs.** `reverb_stage` clamps feedback to 0 .. 0.98
+  (32 113: at 1.0 the combs never fade), damping to 0 .. 0.4 (13 107) and
+  mix to 0 .. 1.0 itself, so any 16-bit value is safe. fx.py still
+  refuses values outside those ranges (`limited_q1_15`), to give a clear
+  error instead of a setting the FPGA quietly changes.
+- **Feedback** sets the decay time (Freeverb's room size: feedback = room
+  x 0.28 + 0.7, so room 0 .. 1 is 0.70 .. 0.98); **damping** makes the
+  tail darker (Freeverb's damp x 0.4). The defaults are Freeverb's room
+  0.5 and damp 0.5.
+- **Defaults in top:** `g_reverb_feedback`, `g_reverb_damp`,
+  `g_reverb_mix` (reals, `integer(round(x * 32768.0))`).
+- **fx.py:** `write reverb_feedback 0.9` (refuses above 0.98),
+  `write reverb_damp 0.3` (refuses above 0.4), `write reverb_mix 0.3`,
+  then `write control 0xC0` to turn the reverb on (PC control, the other
+  effects off; 0xD0 adds the delay). `status` shows the reverb line and
+  the three settings. The mix reuses the depth's conversion.
+- **Checked by** `ctrl_regs_tb` (defaults, decode of 0x0E / 0x0F / 0x14,
+  `fx_reverb` under the switches and the PC, live bit 11, version 5, every
+  writable register its own value) and `top_tb` mode 7 (the reverb turned
+  on over the UART, a bit-exact model checked in place and at the DAC,
+  dry again after the button; the 60-frame run ends before the tail
+  arrives at 1215 samples, so the tail itself is `reverb_stage_tb`'s job).
+
 ### Reading registers (user request, 2026-11-17)
 
 Bit 7 of byte 1 = read. Still 3 bytes (value bytes ignored), so byte
