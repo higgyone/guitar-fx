@@ -242,6 +242,187 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
+## Effect #8: reverb — on the board, in flash (2026-12-11, branch `effect-reverb`)
+
+Spec effect #7. Freeverb, mono, at 48 kHz.
+- Model: `model/reverb_model.py` (user, other PC): the float reverb, rooms
+  rendered to WAV, RT60, the block RAM budget, and the bit-exact
+  fixed-point golden model `comb_fixed`, `allpass_fixed` and `reverb_fixed`.
+- Design: 8 parallel combs (lengths 1215 .. ~1760, 2048-sample buffers),
+  each with a one-pole damping low-pass in its feedback loop (feedback
+  0.70 .. 0.98, damp 0 .. 0.4). Their sum goes through 4 all-passes in
+  series (605, 480, 371, 245; 1024-sample buffers; feedback 0.5). The
+  reverb input is shifted right by 6.
+- ✅ `rtl/comb_filter.vhd` (user; skeleton and comments by Claude). It
+  uses three gain_stages: out x (1 - damp), store x damp and store x
+  feedback. Both adds saturate at 25 bits. Latency 1; the update takes 5
+  clocks. Slips fixed: the store add was not saturated, reset was not
+  the outer `if`, the `pointer` process was missing. This is the first
+  `assert` on a generic in `rtl/` (`g_length < 2**g_addr_bits`): use an
+  assert for build-time generics, a clamp for run-time ports.
+- ✅ `sim/comb_filter_tb.vhd` (Claude): two DUTs (lengths 5 and 1215), an
+  in-file model, 40 golden values from `comb_fixed`, saturation (damp 0.5
+  is the only way the store add can overflow), 3000 random samples, reset,
+  latency. **10 506 checks pass in GHDL.** Samples can be 6 clocks apart,
+  not 5. Ten mutations all fail it.
+- ✅ `rtl/allpass_filter.vhd` (user, 2026-12-06; skeleton and comments by
+  Claude). Buffer as in the comb; one `process_sum` with both sums at 25
+  bits, saturated (`bufout - in`, `in + shift_right(bufout, 1)`), reset
+  the outer `if` (it drives `s_wr_en`); pointer. Latency 1, samples at
+  least 3 clocks apart. Slips fixed in review: the write sum and
+  `sample_out_valid <= '1'` were missing at first; comments copied from
+  the comb ("no new store", "both parts are ready") didn't fit.
+- ✅ `sim/allpass_filter_tb.vhd` (Claude): two DUTs (lengths 5 and 605),
+  an in-file model (floor halving done with integers, not a copy of
+  `shift_right`), impulse (-0.5 at once, then 0.5 / 0.25 / 0.125 every
+  605), 40 golden values from `allpass_fixed` (both sums saturate; -5
+  halves to -3, where a gain_stage would give -2), 3000 random samples,
+  resets between samples and mid-sample (edges 0..3; a reset at the valid
+  edge drops the sample), latency. **12 432 checks pass in xsim and in
+  GHDL (laptop, 2026-12-08).** Eleven mutations all fail it, including
+  round-to-nearest and samples 2 clocks apart. Lesson: zeros can't empty
+  an all-pass buffer (floor-halving a negative stops at -1), so the TB
+  flushes with inputs of -(bufout / 2).
+- ✅ `rtl/reverb_stage.vhd` (user, 2026-12-06 .. 08; skeleton and
+  comments by Claude). Section 1: the input (`s_dry` held, `>> 6` to the
+  combs); 2: clamps (feedback 0..0.98, damp 0..0.4, mix 0..1.0, dry gain
+  1 - mix); 3: 8 `comb_filter`s by `for ... generate`; 4: `comb_sum`, the
+  8 outputs added at 27 bits in a `for` loop over a variable, saturated
+  once (as the model); 5: 4 `allpass_filter`s by `for ... generate`,
+  chained `s_ap_sample(i)` -> `(i + 1)`; 6: the mix (two gain_stages,
+  `mix_add`). Latency 9; samples at least 7 clocks apart. New VHDL: the
+  two kinds of `for` (generate: copies of hardware; loop in a process: one
+  chain of adders), variables (`:=` updates at once), `open`. Slips fixed
+  in review: section 4 drove `sample_out_valid` (the output port, also
+  driven by `mix_add`) instead of `s_ap_valid(0)`, wrote the sum one clock
+  after its valid, and put 24-bit values in the 27-bit variable; section 6
+  copied `mod_delay_stage`'s feedback loop (`feedback_gain`, `write_add`)
+  as well as its mix. GHDL is on the laptop now: `ghdl -a --std=08` checks
+  the grammar before a review.
+- ✅ `sim/reverb_stage_tb.vhd` (Claude, 2026-12-08): the real reverb, an
+  in-file model of all 12 filters + mix; samples 7..14 clocks apart, so
+  two can be in the pipeline: a queue of expected outputs, checked every
+  clock (value, due clock, nothing extra). Impulse (65536 at 1215 and 1293,
+  0 elsewhere before), 40 golden values from `reverb_fixed`, mix 0 = the
+  input, saturation (a square wave then DC: comb sum 500 times, mix sum
+  144), clamps (each setting too big and negative, long enough for the
+  comb feedback to come round), 3000 random samples with random settings
+  and two resets, resets mid-sample at edges 0..10 held 1..3 (the model
+  works out from the RTL which blocks still act: e.g. a reset at edge 1
+  alone lets the comb outputs through but zeroes the all-pass pointers
+  before they read). **38 824 checks pass in GHDL.** 15 mutations all fail
+  it, including samples 6 clocks apart. Lesson: swapping the all-pass
+  order changes only rounding (they are linear), caught by 1 LSB.
+- ✅ `rtl/ctrl_regs.vhd` reverb registers (user, 2026-12-09; header,
+  comments and tidy-ups by Claude): control bit 6 = reverb on (PC only, no
+  switch), 0x11 feedback (default 27525 = 0.84), 0x12 damp (6554 = 0.2),
+  0x13 mix (8192 = 0.25), all Q1.15 -> `"00" & value` (no clamps:
+  reverb_stage clamps), live bit 11, version 5. 0x0E / 0x0F left unused so
+  the reverb's three stay together. Slips fixed in review: `when 14 / 15 /
+  16` were decimal (16 = 0x10, the live register: GHDL "duplicate
+  choice"); renumbering then shifted every write branch by one and later
+  dropped the mod mix's `when 13` (the read side still said writable, so
+  the PC would get an ACK for a write that never lands). Lesson: compare
+  the write and read `case`s number by number.
+- ✅ `sim/ctrl_regs_tb.vhd` (Claude) extended: reverb defaults, decode
+  (0x11..0x13 writable, 0x0E / 0x0F / 0x14 not), writes (0x8000 / 0xFFFF
+  stay positive), bit 6 only with PC control, live bit 11, version 5, and
+  new test 7: every writable register its own value, all 17 read back.
+  **Passes in GHDL**; 11 mutations caught, including both review slips.
+- ✅ `rtl/top.vhd` reverb (user, 2026-12-10; skeleton, header, diagram
+  and comments by Claude). The reverb goes **last, after the delay** (the
+  usual pedal order: each echo gets the room; the other way the delay
+  would repeat the whole tail): `s_time_sample` -> `reverb_stage` ->
+  reverb mux on `fx_reverb` -> `s_space_sample` -> `soft_start`. Generics
+  `g_reverb_feedback` 0.84, `g_reverb_damp` 0.2, `g_reverb_mix` 0.25
+  (reals, `integer(round(x * 32768.0))` into ctrl_regs). Block RAM about
+  38 of 50 with the delay and the chorus. Slip fixed in review: the mux
+  first assigned `s_reverb_sample`, the reverb's own output (two drivers:
+  `signed` is resolved, so it compiles, simulates as 'X' and fails in
+  synthesis); fixed with the new `s_space_sample`.
+- ✅ `sim/top_tb.vhd` mode 7, reverb (Claude, 2026-12-11): the PC turns it
+  on with control 0x00C0; `reverb_model` watches the reverb's real input
+  (`s_time_sample`, external names), runs a bit-exact model of all 12
+  filters + mix, checks every reverb output in place and records each
+  frame's value for the DAC (dry, then the model, then dry after the
+  button). Every mode also checks that ctrl_regs sends out the generics x
+  2**15 (27525 / 6554 / 8192). The UART check now expects version 5 (it
+  still said 4, so every mode would have failed). Limit: the shortest
+  comb is 1215 samples and the run is 60 frames, so the tail never
+  arrives (the DAC hears dry x 0.75); the tail is `reverb_stage_tb`'s job.
+  **All 8 modes pass in xsim** (`be8e6de`); a 1-LSB mutation in the model
+  fails mode 7.
+- ✅ `docs/uart.md`: register map v5 (0x11..0x13, control bit 6, live bit
+  11).
+- ✅ `model/record_effects.py` (Claude, 2026-12-11): `reverb_model.py`'s
+  four rooms (10_small_room .. 13_huge_dark, Freeverb room / damp
+  converted to the registers) and 14_delay_hall (control 0xD0); the reverb
+  defaults in BASE / RESTORE; tail 3 s. Runs on the board (12_hall).
+- ✅ `model/fx.py` + `fake_fpga.py` stage 5 (Claude, at the user's
+  request, 2026-12-11): `reverb_feedback` 0x11 (refuses above 0.98),
+  `reverb_damp` 0x12 (refuses above 0.4), `reverb_mix` 0x13 (Q1.15 0..1.0),
+  via `limited_q1_15`; control bit 6; `status` shows the reverb (live bit
+  11, `bits` now 12 digits); self-test checks the conversions, the
+  defaults, 0x0E / 0x0F / 0x14 NAK, bit 6 only with PC control, version
+  5. Checked on the board: write, read back, 0.99 refused, `status`.
+  **Merge note:** the web app branch (`webapp-spec`, not yet merged)
+  rewrote REGISTERS as `Register(...)` with `EXPECTED_VERSION = 4`.
+  Whichever merges second: convert the three reverb rows, set
+  `EXPECTED_VERSION = 5`.
+- ✅ **Board test (2026-12-11, this PC; listened, then written to the
+  flash with `program_flash.tcl`).** `create_project.tcl` re-run (picks up the new files), then
+  Generate Bitstream. **Timing met: WNS +0.143 ns** (was +0.699 with the
+  chorus; the reverb's adder chains are now the slowest path), **WHS
+  +0.031 ns**. **Block RAM 44 of 50 tiles** (39 RAMB36 + 10 RAMB18):
+
+  | Block | RAMB36 | RAMB18 | Tiles |
+  |---|---|---|---|
+  | Delay (32 768 x 24) | 24 | 0 | 24 |
+  | Reverb (8 combs 2048 x 24, 4 all-passes 1024 x 24) | 12 | 8 | 16 |
+  | Soft clip table | 2 | 0 | 2 |
+  | Mod delay (2048 x 24) | 1 | 1 | 1.5 |
+  | Tremolo sine table | 0 | 1 | 0.5 |
+
+  A 2048-deep RAMB36 is only 18 bits wide, so each 24-bit comb takes a
+  RAMB36 + a RAMB18 (the RAMB18 a third used); 1024-deep all-passes fit
+  one RAMB36 (36 wide). **6 tiles left:** another Block RAM user needs a
+  shorter delay (16 384 samples frees ~12) or the Nexys A7 (135 tiles).
+  - UART: version 5; control 0xC0 -> live = PC control + bit 11;
+    0x11..0x13 read back 27525 / 6554 / 8192; 0x0E and 0x14 NAK.
+  - Click test (USB loopback, out_gain 1.0, defaults): the dry click
+    drops to 0.772 x (expected 0.75 = 1 - mix); the tail is 13x louder
+    than reverb-off at 30..200 ms, ~95x at 200..500 ms, gone by ~1 s.
+    Decay 5..6 dB per 100 ms after 230 ms = **RT60 about 1.1 s** (feedback
+    0.84 round a ~31 ms comb is 1.5 dB a loop, ~1.2 s; damping takes the
+    treble faster). The first echo (25.3 ms) is hidden by the click's own
+    analogue ringing.
+  - Riff recordings (`record_effects.py`'s riff, raw register writes from
+    a scratch script since fx.py has no reverb names yet) in
+    `sim/out/effects/`: clean, the four rooms, delay into hall. Sound left
+    after the riff grows with the room: 0.00001 clean, 0.00002 small,
+    0.00003 medium, 0.00016 hall, 0.00037 huge, 0.00056 delay + hall.
+  - Loopback lesson: two silent runs were the cables, not the design:
+    the Pmod on the wrong port, then in / out swapped. A dry run that
+    is as quiet as the noise floor (~0.00002) means nothing is connected.
+- **Next:**
+  - GHDL runs on the laptop: `top_tb` can't run there (Clocking Wizard
+    IP), but re-run the block TBs after any change.
+  - The PR (`effect-reverb` -> main).
+- ✅ **Reset question answered (2026-12-06, commit `9e602b6`).** `output`
+  and `write_add` had no reset branch. New test 9 in `comb_filter_tb`
+  (reset mid-sample at every update edge 0..5, held 1..3 clocks) found a
+  real bug: a one-clock reset at edge 3 let `write_add` set `s_wr_en`,
+  which took effect after reset had ended, so the pointer came out of
+  reset at 1 instead of 0. Fix (user): a reset branch in `write_add`
+  (`null;`, the default keeps `s_wr_en` at '0'). `output` keeps no reset,
+  with a comment saying why. **Rule: reset the state (store, pointer) and
+  anything that can start a write; registers that only pass a sample on
+  don't need one.** In `allpass_filter`, `sums` drives `s_wr_en`, so it
+  needs the reset branch. Lessons: a valid that is set during reset can
+  still take effect after reset ends; an empty `if` branch is legal VHDL,
+  but `null;` shows it is empty on purpose. **12 234 checks pass in xsim
+  and in GHDL (laptop, 2026-12-08).**
+
 ## Effect #7: chorus / flanger — on the board (2026-12-04, branch `effect-chorus`)
 
 Spec effect #6. `rtl/mod_delay_stage.vhd` (user-written, mentor mode;
@@ -328,7 +509,7 @@ skeleton and comments by Claude).
   version 4. The Hardware Manager had lost the flash device after
   `create_project.tcl` rebuilt the project (it belongs to the hardware
   session, not the project); the script adds it back on its own.
-- **Next:** PR.
+- ✅ Merged to main in PR #50 (2026-12-04).
 
 ## Effect #6: delay / echo — on the board (2026-11-29, branch `effect-delay`)
 

@@ -27,6 +27,12 @@
 --                  |                   |
 --                  +-> delay mux (PC) <+
 --                            |
+--                  +---------+---------+
+--                  |                   |
+--               reverb              bypass
+--                  |                   |
+--                  +-> reverb mux (PC)<+
+--                            |
 --                            v
 --      da_sdin <- i2s_tx <- output_gain_stage <- soft_start
 --
@@ -67,10 +73,21 @@
 --
 -- Delay (effect #5): delay (delay_stage, a circular buffer in block RAM)
 -- adds an echo g_delay_ms later, repeating and fading by g_delay_feedback
--- each time, mixed in at g_delay_mix. Last of the effects, so the echoes
--- repeat the finished sound (distortion, tremolo, tone and chorus included), as a
--- delay pedal at the end of a chain does.
+-- each time, mixed in at g_delay_mix. After the other effects, so the
+-- echoes repeat the finished sound (distortion, tremolo, tone and chorus
+-- included), as a delay pedal near the end of a chain does.
 --   delay (PC only: no switch left) on -> echo, off -> passed straight
+--   through. Off at power-up and while the switches are in charge.
+--
+-- Reverb (effect #7): reverb (reverb_stage, Freeverb: 8 damped comb filters
+-- in parallel, then 4 all-passes in series, all in block RAM) adds the
+-- sound of a room. g_reverb_feedback is the room size (0.70 small .. 0.98
+-- huge: how long the tail lasts), g_reverb_damp how fast the treble dies
+-- in it (0.0 bright .. 0.4 dark), g_reverb_mix the reverb level (0.0 dry
+-- only .. 1.0 reverb only). Last of the effects, after the delay, so each
+-- echo gets the room too (the other way round, the delay would repeat the
+-- whole tail).
+--   reverb (PC only: no switch left) on -> room, off -> passed straight
 --   through. Off at power-up and while the switches are in charge.
 --
 -- Effects go before soft_start, so its mute and fade-in apply to the
@@ -132,6 +149,10 @@
 -- 0.25 Hz, 1 ms, 5 ms, 0.5, 0.5: a flanger sweeping 1 .. 6 ms). Rate as the
 -- tremolo's; base and depth x 48 samples per ms x 32 (UQ11.5: 5 fraction
 -- bits); feedback and mix x 2**15.
+-- g_reverb_feedback, g_reverb_damp and g_reverb_mix (real) are the
+-- power-up reverb settings, registers 0x11 .. 0x13 (defaults 0.84, 0.2,
+-- 0.25: Freeverb's middle room and damping, a quarter reverb), each x 2**15
+-- (Q1.15). reverb_stage clamps them (0.98, 0.4, 1.0).
 --
 -- Test tone: g_test_tone = true sends tone_gen's 1 kHz, -20 dBFS sine
 -- straight to i2s_tx instead of the audio path, to check the DAC and line
@@ -144,13 +165,14 @@
 --   ctrl_regs (registers: 0x00 control, 0x01 output gain, 0x02 drive,
 --   0x03 threshold, 0x04 tremolo depth, 0x05 tremolo rate, 0x06 delay
 --   time, 0x07 delay feedback, 0x08 delay mix, 0x09 .. 0x0D mod delay
---   rate, base, depth, feedback and mix, 0x10 live state, 0x7F version).
+--   rate, base, depth, feedback and mix, 0x10 live state, 0x11 .. 0x13
+--   reverb feedback, damp and mix, 0x7F version).
 -- ctrl_regs gives the effects their on/off bits (the switches while
 -- register 0x00 bit 7 is '0', which is how it starts; the PC's bits once
--- it sets bit 7; the delay and the mod delay have no switch, so only the
--- PC turns them on) and their settings (gains, threshold, tremolo, mod
--- delay, delay). With no PC commands the
--- pedal behaves exactly as with the switches and generics alone.
+-- it sets bit 7; the mod delay, the delay and the reverb have no switch,
+-- so only the PC turns them on) and their settings (gains, threshold,
+-- tremolo, mod delay, delay, reverb). With no PC commands the pedal
+-- behaves exactly as with the switches and generics alone.
 -- PC side: model/fx.py (write / read / status). Protocol and register map:
 -- docs/uart.md section 5. g_uart_clks_per_bit = s_clk / baud rate: 853 for
 -- 115 200 at 98.305 MHz (+0.04 %); top_tb makes it small.
@@ -183,7 +205,10 @@ entity top is
         g_mod_base_ms       : real                                  := 1.0;     -- shortest delay, ms (base + depth below 42.6 ms)
         g_mod_depth_ms      : real                                  := 5.0;     -- sweep size above the base, ms
         g_mod_feedback      : real                                  := 0.5;     -- swept repeats: 0.0 none .. below 1.0
-        g_mod_mix           : real                                  := 0.5      -- swept level: 0.0 dry only .. 1.0 wet only
+        g_mod_mix           : real                                  := 0.5;     -- swept level: 0.0 dry only .. 1.0 wet only
+        g_reverb_feedback   : real                                  := 0.84;    -- room size: 0.70 small .. 0.98 huge
+        g_reverb_damp       : real                                  := 0.2;     -- 0.0 bright .. 0.4 dark
+        g_reverb_mix        : real                                  := 0.25     -- 0.0 dry only .. 1.0 reverb only
     );
     port (
         clk100mhz     : in    std_logic; -- 100 MHz board clock (E3)
@@ -265,7 +290,7 @@ architecture rtl of top is
     -- delay -> the delay mux.
     signal s_delay_sample       : signed(23 downto 0);
     signal s_delay_sample_valid : std_logic;
-    -- The delay mux -> soft_start ("time": the time-based effects).
+    -- The delay mux -> reverb and the reverb mux ("time": the time-based effects).
     signal s_time_sample       : signed(23 downto 0);
     signal s_time_sample_valid : std_logic;
     -- soft_start -> output_gain_stage.
@@ -345,6 +370,17 @@ architecture rtl of top is
     -- The chorus mux -> delay and the delay mux.
     signal s_chorus_sample       : signed(23 downto 0);
     signal s_chorus_sample_valid : std_logic;
+    -- ctrl_regs -> the reverb.
+    signal s_fx_reverb       : std_logic;           -- '1' = reverb on
+    signal s_reverb_feedback : signed(17 downto 0); -- reverb feedback (room size), Q.15
+    signal s_reverb_damp     : signed(17 downto 0); -- reverb damping, Q.15
+    signal s_reverb_mix      : signed(17 downto 0); -- reverb mix, Q.15
+    -- reverb -> the reverb mux.
+    signal s_reverb_sample       : signed(23 downto 0);
+    signal s_reverb_sample_valid : std_logic;
+    -- The reverb mux -> soft_start ("space": the room).
+    signal s_space_sample       : signed(23 downto 0);
+    signal s_space_sample_valid : std_logic;
 
 begin
 
@@ -495,7 +531,23 @@ begin
             sample_out_valid => s_delay_sample_valid
         );
 
-    -- Soft start: mutes, then fades in, whatever the delay mux sends.
+    -- Reverb: Freeverb (8 combs, 4 all-passes, block RAM) on whatever the
+    -- delay mux sends, last of the effects, so each echo gets the room.
+    -- Feedback (room size), damping and mix come from ctrl_regs.
+    reverb : entity work.reverb_stage
+        port map (
+            clk              => s_clk,
+            reset            => s_reset,
+            sample_in        => s_time_sample,
+            sample_in_valid  => s_time_sample_valid,
+            feedback         => s_reverb_feedback,
+            damp             => s_reverb_damp,
+            mix              => s_reverb_mix,
+            sample_out       => s_reverb_sample,
+            sample_out_valid => s_reverb_sample_valid
+        );
+
+    -- Soft start: mutes, then fades in, whatever the reverb mux sends.
     soft_start_stage : entity work.soft_start
         generic map (
             g_mute_samples => g_mute_samples,
@@ -504,8 +556,8 @@ begin
         port map (
             clk              => s_clk,
             reset            => s_reset,
-            sample_in        => s_time_sample,
-            sample_in_valid  => s_time_sample_valid,
+            sample_in        => s_space_sample,
+            sample_in_valid  => s_space_sample_valid,
             sample_out       => s_soft_sample,
             sample_out_valid => s_soft_sample_valid
         );
@@ -588,19 +640,22 @@ begin
     -- 256, ms x 48 = samples, samples x 32 = UQ11.5).
     ctrl_stage : entity work.ctrl_regs
         generic map (
-            g_default_out_gain     => g_gain / 2 ** 2,
-            g_default_drive        => g_drive_gain / 2 ** 2,
-            g_default_threshold    => g_threshold / 2 ** 7,
-            g_default_depth        => integer(round(g_tremolo_depth * 32768.0)),
-            g_default_rate         => integer(round(g_tremolo_rate_hz * 2.0 ** 32 / 48000.0 / 256.0)),
-            g_default_delay        => integer(round(g_delay_ms / 1000.0 * 48000.0)),
-            g_default_feedback     => integer(round(g_delay_feedback * 32768.0)),
-            g_default_mix          => integer(round(g_delay_mix * 32768.0)),
-            g_default_mod_rate     => integer(round(g_mod_rate_hz * 2.0 ** 32 / 48000.0 / 256.0)),
-            g_default_mod_base     => integer(round(g_mod_base_ms / 1000.0 * 48000.0 * 32.0)),
-            g_default_mod_depth    => integer(round(g_mod_depth_ms / 1000.0 * 48000.0 * 32.0)),
-            g_default_mod_feedback => integer(round(g_mod_feedback * 32768.0)),
-            g_default_mod_mix      => integer(round(g_mod_mix * 32768.0))
+            g_default_out_gain        => g_gain / 2 ** 2,
+            g_default_drive           => g_drive_gain / 2 ** 2,
+            g_default_threshold       => g_threshold / 2 ** 7,
+            g_default_depth           => integer(round(g_tremolo_depth * 32768.0)),
+            g_default_rate            => integer(round(g_tremolo_rate_hz * 2.0 ** 32 / 48000.0 / 256.0)),
+            g_default_delay           => integer(round(g_delay_ms / 1000.0 * 48000.0)),
+            g_default_feedback        => integer(round(g_delay_feedback * 32768.0)),
+            g_default_mix             => integer(round(g_delay_mix * 32768.0)),
+            g_default_mod_rate        => integer(round(g_mod_rate_hz * 2.0 ** 32 / 48000.0 / 256.0)),
+            g_default_mod_base        => integer(round(g_mod_base_ms / 1000.0 * 48000.0 * 32.0)),
+            g_default_mod_depth       => integer(round(g_mod_depth_ms / 1000.0 * 48000.0 * 32.0)),
+            g_default_mod_feedback    => integer(round(g_mod_feedback * 32768.0)),
+            g_default_mod_mix         => integer(round(g_mod_mix * 32768.0)),
+            g_default_reverb_feedback => integer(round(g_reverb_feedback * 32768.0)),
+            g_default_reverb_damp     => integer(round(g_reverb_damp * 32768.0)),
+            g_default_reverb_mix      => integer(round(g_reverb_mix * 32768.0))
         )
         port map (
             clk               => s_clk,
@@ -633,7 +688,11 @@ begin
             mod_base          => s_mod_base,
             mod_depth         => s_mod_depth,
             mod_feedback      => s_mod_feedback,
-            mod_mix           => s_mod_mix
+            mod_mix           => s_mod_mix,
+            fx_reverb         => s_fx_reverb,
+            reverb_feedback   => s_reverb_feedback,
+            reverb_damp       => s_reverb_damp,
+            reverb_mix        => s_reverb_mix
         );
 
     -- Reset synchroniser: two flip-flops on s_clk.
@@ -726,6 +785,15 @@ begin
                            s_delay_sample;                            -- delay on
     s_time_sample_valid <= s_chorus_sample_valid when s_fx_delay = '0' else
                            s_delay_sample_valid;
+
+    -- Reverb mux, from the PC (ctrl_regs; no switch left): off -> the delay
+    -- mux's output, straight through; on -> the reverb's. The reverb runs
+    -- all the time, like the delay, so switching is instant (and turning it
+    -- on can bring in a tail that was already building).
+    s_space_sample       <= s_reverb_sample when s_fx_reverb = '1' else -- reverb on
+                            s_time_sample;                              -- reverb off
+    s_space_sample_valid <= s_reverb_sample_valid when s_fx_reverb = '1' else
+                            s_time_sample_valid;
 
     -- One set of I2S clocks for both Pmod rows.
     da_mclk <= s_mclk;
