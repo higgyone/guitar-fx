@@ -470,18 +470,20 @@ after the delay**, so each echo gets the room.
   together at 0x11 (0x10 is the live state). Writing them gives a NAK.
 - **No clamps in ctrl_regs.** `reverb_stage` clamps feedback to 0 .. 0.98
   (32 113: at 1.0 the combs never fade), damping to 0 .. 0.4 (13 107) and
-  mix to 0 .. 1.0 itself, so any 16-bit value is safe. fx.py should still
-  refuse values outside those ranges, to give a clear error.
+  mix to 0 .. 1.0 itself, so any 16-bit value is safe. fx.py still
+  refuses values outside those ranges (`limited_q1_15`), to give a clear
+  error instead of a setting the FPGA quietly changes.
 - **Feedback** sets the decay time (Freeverb's room size: feedback = room
   x 0.28 + 0.7, so room 0 .. 1 is 0.70 .. 0.98); **damping** makes the
   tail darker (Freeverb's damp x 0.4). The defaults are Freeverb's room
   0.5 and damp 0.5.
 - **Defaults in top:** `g_reverb_feedback`, `g_reverb_damp`,
   `g_reverb_mix` (reals, `integer(round(x * 32768.0))`).
-- **fx.py (to do):** `write reverb_feedback 0.9`, `write reverb_damp 0.3`,
-  `write reverb_mix 0.3`, then `write control 0xC0` to turn the reverb on
-  (PC control, the other effects off; 0xD0 adds the delay). Feedback,
-  damping and mix reuse the depth's Q1.15 conversion.
+- **fx.py:** `write reverb_feedback 0.9` (refuses above 0.98),
+  `write reverb_damp 0.3` (refuses above 0.4), `write reverb_mix 0.3`,
+  then `write control 0xC0` to turn the reverb on (PC control, the other
+  effects off; 0xD0 adds the delay). `status` shows the reverb line and
+  the three settings. The mix reuses the depth's conversion.
 - **Checked by** `ctrl_regs_tb` (defaults, decode of 0x0E / 0x0F / 0x14,
   `fx_reverb` under the switches and the PC, live bit 11, version 5, every
   writable register its own value) and `top_tb` mode 7 (the reverb turned

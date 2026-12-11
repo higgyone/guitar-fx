@@ -242,7 +242,7 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
-## Effect #8: reverb — on the board (2026-12-11, branch `effect-reverb`)
+## Effect #8: reverb — on the board, in flash (2026-12-11, branch `effect-reverb`)
 
 Spec effect #7. Freeverb, mono, at 48 kHz.
 - Model: `model/reverb_model.py` (user, other PC): the float reverb, rooms
@@ -357,11 +357,20 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
 - ✅ `model/record_effects.py` (Claude, 2026-12-11): `reverb_model.py`'s
   four rooms (10_small_room .. 13_huge_dark, Freeverb room / damp
   converted to the registers) and 14_delay_hall (control 0xD0); the reverb
-  defaults in BASE / RESTORE; tail 3 s. **Needs fx.py's reverb registers
-  first:** BASE writes `reverb_*` before every effect, so until then every
-  recording stops at the first write.
-- ✅ **Board test (2026-12-11, this PC; from JTAG, flash not yet
-  updated).** `create_project.tcl` re-run (picks up the new files), then
+  defaults in BASE / RESTORE; tail 3 s. Runs on the board (12_hall).
+- ✅ `model/fx.py` + `fake_fpga.py` stage 5 (Claude, at the user's
+  request, 2026-12-11): `reverb_feedback` 0x11 (refuses above 0.98),
+  `reverb_damp` 0x12 (refuses above 0.4), `reverb_mix` 0x13 (Q1.15 0..1.0),
+  via `limited_q1_15`; control bit 6; `status` shows the reverb (live bit
+  11, `bits` now 12 digits); self-test checks the conversions, the
+  defaults, 0x0E / 0x0F / 0x14 NAK, bit 6 only with PC control, version
+  5. Checked on the board: write, read back, 0.99 refused, `status`.
+  **Merge note:** the web app branch (`webapp-spec`, not yet merged)
+  rewrote REGISTERS as `Register(...)` with `EXPECTED_VERSION = 4`.
+  Whichever merges second: convert the three reverb rows, set
+  `EXPECTED_VERSION = 5`.
+- ✅ **Board test (2026-12-11, this PC; listened, then written to the
+  flash with `program_flash.tcl`).** `create_project.tcl` re-run (picks up the new files), then
   Generate Bitstream. **Timing met: WNS +0.143 ns** (was +0.699 with the
   chorus; the reverb's adder chains are now the slowest path), **WHS
   +0.031 ns**. **Block RAM 44 of 50 tiles** (39 RAMB36 + 10 RAMB18):
@@ -396,16 +405,9 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
     the Pmod on the wrong port, then in / out swapped. A dry run that
     is as quiet as the noise floor (~0.00002) means nothing is connected.
 - **Next:**
-  - `fx.py` (REGISTERS 0x11..0x13, control bit 6, live bit 11,
-    `EXPECTED_VERSION = 5`): best after the web app branch merges into
-    main (it rewrote REGISTERS as `Register(...)` and added
-    `EXPECTED_VERSION = 4`), then merge main into `effect-reverb` and add
-    the rows in the new form, named `reverb_feedback`, `reverb_damp`,
-    `reverb_mix`: `record_effects.py` already uses those names.
   - GHDL runs on the laptop: `top_tb` can't run there (Clocking Wizard
     IP), but re-run the block TBs after any change.
-  - Listen with the guitar; then `program_flash.tcl` (the flash still
-    holds the chorus build); then the PR.
+  - The PR (`effect-reverb` -> main).
 - ✅ **Reset question answered (2026-12-06, commit `9e602b6`).** `output`
   and `write_add` had no reset branch. New test 9 in `comb_filter_tb`
   (reset mid-sample at every update edge 0..5, held 1..3 clocks) found a
