@@ -189,7 +189,10 @@ FORMATS = {
     "q1_15": Format("", 2),  # tremolo_depth, delay_mix, mod_mix: 0.50
     "rate": Format("Hz", 2),  # tremolo_rate, mod_rate: 5.00 Hz (a step is ~0.003 Hz)
     "delay": Format("ms", 1),  # delay_time: 250.0 ms (a sample is ~0.021 ms)
-    "feedback": Format("", 2),  # delay_feedback, mod_feedback: 0.50
+    # delay_feedback, mod_feedback: 0.500. Three places, not two: fx.py takes
+    # up to 0.99997, and two places would show 0.995 and above as "1.00",
+    # the never-fading value it refuses.
+    "feedback": Format("", 3),
     "mod_ms": Format("ms", 2),  # mod_base, mod_depth: 1.00 ms (flanger bases go below 1 ms)
     "reverb_fb": Format("", 2),  # reverb_feedback: 0.84
     "reverb_damp": Format("", 2),  # reverb_damp: 0.20
@@ -512,7 +515,7 @@ def send_command(port: Port, byte1: int, value: int) -> bytes:
         code = reply[0]  # the byte as a number 0..255
         if code == NAK:
             # Unknown register, or a write to a read-only one: resending won't help.
-            raise RuntimeError(f"0x{byte1:02X}: NAK, unknown or read-only register")
+            raise NakError(f"0x{byte1:02X}: NAK, unknown or read-only register")
         if code == CAN:
             continue  # the FPGA says "broken, resend"
         if code == ACK:
@@ -524,6 +527,15 @@ def send_command(port: Port, byte1: int, value: int) -> bytes:
             return reply  # a write: ACK is everything
         # anything else is a byte we don't understand: try again.
     raise RuntimeError(f"no reply after {TRIES} tries (register 0x{byte1:02X})")
+
+
+class NakError(RuntimeError):
+    """The board answered NAK: it has no such register, or it is read-only.
+
+    A RuntimeError like "no reply", so callers that catch RuntimeError still
+    catch it; the web app tells them apart (a NAK means the board is there,
+    with a different register map: an older bitstream, say).
+    """
 
 
 # --- Step 3: write and read a register ---------------------------------------
@@ -724,45 +736,70 @@ def show_status(port: Port) -> None:
 
 
 # The Arty's USB-UART: an FTDI FT2232 (one half JTAG, the other the COM
-# port). Seen on both PCs (Q3.2, 2026-12-11).
+# port). Seen on both PCs (Q3.2, 2026-12-11). Other Digilent boards (the
+# Nexys A7) use the same chip and IDs, and on Linux both halves are ports,
+# so the IDs only pick the candidates: open_port then asks each one for its
+# version, and only a board running guitar-fx answers.
 ARTY_VID = 0x0403
 ARTY_PID = 0x6010
 
 
 def open_port(name: str | None) -> "serial.Serial":  # noqa: F821 (imported inside)
-    """Open the Arty's COM port: the one named, or the one with the Arty's USB IDs.
+    """Open the pedal's COM port: the one named, or the one that answers as guitar-fx.
+
+    With no name: every port with the FT2232's USB IDs is opened in turn and
+    asked for register 0x7F (version). The one port that answers is kept
+    open and returned; the others are closed.
 
     Args:
-        name: a port such as "COM15", or None to look for the Arty.
+        name: a port such as "COM15", or None to look for the pedal.
 
     Returns:
         The open pyserial port, at BAUD with the reply timeout.
 
     Raises:
-        SystemExit: no Arty (or several) found, or the port won't open. The
-            message lists the ports on this PC.
+        SystemExit: no port answered (or several did), or the named port
+            won't open. The message lists the ports on this PC.
     """
     import serial
     from serial.tools import list_ports
 
     ports = list_ports.comports()
     listed = ", ".join(f"{p.device} ({p.description})" for p in ports) or "none"
-    if name is None:
-        arty = [p.device for p in ports if (p.vid, p.pid) == (ARTY_VID, ARTY_PID)]
-        if len(arty) != 1:
-            problem = "no Arty found" if not arty else f"{len(arty)} Artys found"
-            raise SystemExit(
-                f"error: {problem} (USB {ARTY_VID:04X}:{ARTY_PID:04X}). Ports on this "
-                f"PC: {listed}. Pick one with --port, or use --fake."
-            )
-        name = arty[0]
-    try:
-        return serial.Serial(name, BAUD, timeout=REPLY_TIMEOUT_S)
-    except serial.SerialException as err:
-        raise SystemExit(
-            f"error: can't open {name}. Ports on this PC: {listed}. "
-            f"Pick one with --port, or use --fake."
-        ) from err
+    hint = f"Ports on this PC: {listed}. Pick one with --port, or use --fake."
+    if name is not None:
+        try:
+            return serial.Serial(name, BAUD, timeout=REPLY_TIMEOUT_S)
+        except serial.SerialException as err:
+            raise SystemExit(f"error: can't open {name}. {hint}") from err
+
+    candidates = [p.device for p in ports if (p.vid, p.pid) == (ARTY_VID, ARTY_PID)]
+    answered = []  # (device, open port) for each one that read back a version
+    for device in candidates:
+        try:
+            candidate = serial.Serial(device, BAUD, timeout=REPLY_TIMEOUT_S)
+        except serial.SerialException:
+            continue  # in use by another program, or gone: not ours to take
+        try:
+            read_reg(candidate, REGISTERS["version"].addr)
+            answered.append((device, candidate))
+        except (RuntimeError, OSError):  # no reply, NAK, or the port failed: not guitar-fx
+            candidate.close()
+    if len(answered) == 1:
+        return answered[0][1]
+    for _device, candidate in answered:
+        candidate.close()
+    if answered:
+        devices = ", ".join(device for device, _ in answered)
+        problem = f"{len(answered)} boards answered as guitar-fx ({devices})"
+    elif candidates:
+        problem = (
+            f"no board answered as guitar-fx on {', '.join(candidates)} "
+            "(is the guitar-fx bitstream loaded? another program using the port?)"
+        )
+    else:
+        problem = f"no Arty found (USB {ARTY_VID:04X}:{ARTY_PID:04X})"
+    raise SystemExit(f"error: {problem}. {hint}")
 
 
 def main() -> None:

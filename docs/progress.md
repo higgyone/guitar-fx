@@ -54,8 +54,8 @@ every session (either PC); update it at the end.**
   both). Check which variant it is (50T or 100T).
 - **Web app for the settings — version 1 done 2026-12-11** (spec in
   [webapp.md](webapp.md), branch `webapp-spec`, PR to main). main merged in
-  with the reverb (sliders, switch, live bit, `EXPECTED_VERSION = 5`); 86
-  tests on the fake, 54 on the board; tried in the browser on the board;
+  with the reverb (sliders, switch, live bit, `EXPECTED_VERSION = 5`); 91
+  tests on the fake, 61 on the board (after the review fixes); tried in the browser on the board;
   the Arty's port found by its USB IDs (0403:6010), so `--port` is
   optional in fx.py, the server and `record_effects.py`. Run:
   `.venv\Scripts\python webapp\server.py`, then http://127.0.0.1:8000.

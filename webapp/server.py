@@ -139,6 +139,15 @@ def board() -> Iterator[fx.Port]:
     try:
         with port_lock:  # nobody else uses the port until this block ends
             yield port
+    except fx.NakError as err:  # the board answered, but has no such register
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": str(err),
+                "hint": "the board answered but doesn't have this register: is its bitstream "
+                "older or newer than fx.py? GET /api/status shows both versions",
+            },
+        ) from err
     except RuntimeError as err:  # send_command gave up: NAK, or no reply after its retries
         raise HTTPException(
             status_code=503,
@@ -157,7 +166,9 @@ def board() -> Iterator[fx.Port]:
         ) from err
 
 
-def read_registers(names: list[str]) -> dict[str, int]:
+def read_registers(
+    names: list[str], optional: frozenset[str] = frozenset()
+) -> dict[str, int | None]:
     """Read several registers in one go, as one snapshot.
 
     One "with board()" for all of them, so nothing else (a write from
@@ -165,14 +176,23 @@ def read_registers(names: list[str]) -> dict[str, int]:
 
     Args:
         names: keys of fx.REGISTERS, already checked with check_name.
+        optional: names that may be missing: if the board NAKs one (it
+            doesn't have it: an older bitstream) it gives None instead of
+            failing the whole read.
 
     Returns:
-        {name: raw 16-bit value}, in the order asked for.
+        {name: raw 16-bit value, or None for an optional one the board NAKed},
+        in the order asked for.
     """
-    values = {}
+    values: dict[str, int | None] = {}
     with board() as p:
         for name in names:
-            values[name] = fx.read_reg(p, fx.REGISTERS[name].addr)
+            try:
+                values[name] = fx.read_reg(p, fx.REGISTERS[name].addr)
+            except fx.NakError:
+                if name not in optional:
+                    raise
+                values[name] = None
     return values
 
 
@@ -341,10 +361,16 @@ def get_status() -> dict:
         {"version": n, "version_expected": n, "version_ok": true / false,
          "live": {bit name: true / false}      what is really running,
          "control": {bit name: true / false}   what the PC asks for,
-         "settings": {name: {value, unit, text, raw}}}   (see shown()).
+         "settings": {name: {value, unit, text, raw}, or null if the board
+                      doesn't have that register (see version_ok)}}.
     """
-    values = read_registers(["version", "live", "control", *fx.SETTINGS])
-    settings = {name: shown(name, values[name]) for name in fx.SETTINGS}
+    # version, live and control are on every board; a setting the board
+    # doesn't have (a bitstream older than fx.py) is null rather than a
+    # failure, so the version warning still reaches the page.
+    values = read_registers(["version", "live", "control", *fx.SETTINGS], frozenset(fx.SETTINGS))
+    settings = {
+        name: None if values[name] is None else shown(name, values[name]) for name in fx.SETTINGS
+    }
     return {
         "version": values["version"],
         "version_expected": fx.EXPECTED_VERSION,

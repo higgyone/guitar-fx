@@ -197,13 +197,17 @@ def main() -> None:
 
     port_arg = ["--port", args.port] if args.port else []  # none: fx.py finds the Arty
 
-    def fx(reg: str, value: str) -> None:
-        # fx.py's "ok" is hidden; its error messages still show (stderr).
+    def write(reg: str, value: str) -> bool:
+        """Run fx.py write; True if it worked. Its "ok" is hidden, its errors still show."""
         result = subprocess.run(
             [sys.executable, str(FX_PY), *port_arg, "write", reg, value],
             stdout=subprocess.DEVNULL,
         )
-        if result.returncode != 0:
+        return result.returncode == 0
+
+    def fx(reg: str, value: str) -> None:
+        """Write a register, or stop: the recordings need every setting in place."""
+        if not write(reg, value):
             sys.exit(f"fx.py write {reg} {value} failed: stopped")
 
     fx("control", "0")  # checks the board answers before anything else
@@ -229,9 +233,15 @@ def main() -> None:
             rms = np.sqrt(np.mean(x**2))
             print(f"{name:28s} board peak {np.max(np.abs(x)):.3f}  rms {rms:.4f}")
     finally:  # hand the board back, even after a recording error or Ctrl+C
-        for reg, value in RESTORE.items():
-            fx(reg, value)
-        fx("control", "0")
+        # Every write is tried even if one fails, so one bad write doesn't
+        # leave the rest of the board half set up; the failures are listed.
+        failed = [
+            f"{reg} {value}"
+            for reg, value in [*RESTORE.items(), ("control", "0")]
+            if not write(reg, value)
+        ]
+        if failed:
+            sys.exit(f"could not put back: {', '.join(failed)} (check with fx.py status)")
     print(f"wrote {args.out}")
 
 

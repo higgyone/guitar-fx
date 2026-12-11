@@ -135,12 +135,16 @@ function buildCards() {
         cards.appendChild(article);
     }
 
-    // A release anywhere on the page ends any slider drag.
-    window.addEventListener("pointerup", () => {
+    // A release anywhere on the page ends any slider drag. So does a
+    // cancelled pointer: on a touch screen the browser can take a drag over
+    // to scroll the page, and then sends pointercancel, not pointerup.
+    const endDrags = () => {
         for (const state of Object.values(SENDING)) {
             state.dragging = false;
         }
-    });
+    };
+    window.addEventListener("pointerup", endDrags);
+    window.addEventListener("pointercancel", endDrags);
 }
 
 // Make one setting: its name and read-back label on one line, then the
@@ -175,11 +179,12 @@ function makeSetting(name) {
     box.setAttribute("aria-label", `${name} value`);
 
     // Slider: send on every move, and copy the value into the box as you go.
-    // dragging: set on press; cleared on "change" (fires on release) and by
-    // the one page-wide pointerup listener in buildCards (the pointer can
-    // leave the slider while dragging).
+    // dragging: set on press; cleared on "change" (fires on release), on
+    // lostpointercapture, and by the page-wide pointerup / pointercancel
+    // listeners in buildCards (the pointer can leave the slider while dragging).
     slider.addEventListener("pointerdown", () => (SENDING[name].dragging = true));
     slider.addEventListener("change", () => (SENDING[name].dragging = false));
+    slider.addEventListener("lostpointercapture", () => (SENDING[name].dragging = false));
     slider.addEventListener("input", () => {
         box.value = fixed(name, slider.value);
         sendSetting(name, slider.value);
@@ -246,13 +251,22 @@ async function sendSetting(name, text) {
 }
 
 // Put a setting's value from the status on the page: the label, slider and
-// box, unless someone is using the setting, or its last PUT reply came back
+// box (setting null: the board doesn't have it, so they are greyed out),
+// unless someone is using the setting, or its last PUT reply came back
 // after this status was asked for (askedAt): then the status may hold the
 // value from before the write, and would pull everything back for a second.
 // The next refresh brings it.
 function showSetting(name, setting, askedAt) {
     const slider = document.getElementById(`slider-${name}`);
     const box = document.getElementById(`box-${name}`);
+    if (setting === null) {
+        // The board doesn't have this register (an older bitstream: the
+        // version warning at the top says so). Nothing to show or set.
+        document.getElementById(`setting-${name}`).textContent = "not on this board";
+        slider.disabled = true;
+        box.disabled = true;
+        return;
+    }
     slider.disabled = false;
     box.disabled = false;
     if (settingBusy(name) || SENDING[name].lastReply > askedAt) {

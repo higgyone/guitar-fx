@@ -404,6 +404,23 @@ removed, a stray write to 0x01 on the board: all caught.
    PC control + the reverb switch -> "running: on" from the live bit,
    feedback 0.9 written and read back (raw 29491), 0.99 refused with
    fx.py's message, all put back. Q3.2 done (above).
+   **Review fixes (2026-12-11, an agent's review of PR #55):**
+   - An older bitstream (v4, no reverb registers) made `/api/status` a
+     503 on the first NAK, so the page's version warning never showed.
+     Now the settings are read as optional: one the board NAKs is `null`,
+     the page shows it as "not on this board" and greys it out, and the
+     warning appears. A NAK (`fx.NakError`) gets its own 503 hint ("the
+     board answered but doesn't have this register").
+   - `feedback` shows 3 places: with 2, 0.995 and above read "1.00",
+     the never-fading value fx.py refuses.
+   - `open_port` no longer trusts the USB IDs alone (the Nexys A7 has the
+     same FT2232; on Linux both halves are ports): it asks each candidate
+     for its version and keeps the one that answers.
+   - The page ends a slider drag on `pointercancel` / `lostpointercapture`
+     too (a touch screen turning the drag into a scroll).
+   - `record_effects.py` tries every put-back write even if one fails,
+     then lists the failures.
+   Fake: 91 tests; board: 61 passed, 30 skipped.
 7. Later: WebSocket for live state, presets.
 
 ## 9. Later

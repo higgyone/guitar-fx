@@ -93,6 +93,10 @@ class SilentPort:
     def reset_input_buffer(self) -> None:
         """Nothing waiting to throw away (fx.send_command will call this first)."""
 
+    def close(self) -> None:
+        """Record that it was let go of (fx.open_port closes ports that don't answer)."""
+        self.closed = True
+
 
 # --- GET /api/registers --------------------------------------------------------
 
@@ -183,6 +187,34 @@ def test_version_mismatch_is_reported(fake: FakeFpga) -> None:
     assert status["version"] == server.fx.EXPECTED_VERSION - 1
     assert status["version_expected"] == server.fx.EXPECTED_VERSION
     assert status["version_ok"] is False
+
+
+def test_older_board_without_the_reverb_still_shows_the_warning(fake: FakeFpga) -> None:
+    """A version 4 board (no 0x11..0x13): status still works, the reverb settings are null.
+
+    Found in review 2026-12-11: status read every setting in one go, so the
+    first NAK made the whole status a 503 and version_ok never reached the
+    page, the one case its warning is for.
+    """
+    fake.version = 4
+    for reg in (0x11, 0x12, 0x13):
+        del fake.regs[reg]  # as ctrl_regs v4: these registers don't exist
+    reply = client.get("/api/status")
+    assert reply.status_code == 200
+    status = reply.json()
+    assert status["version_ok"] is False
+    for name in ("reverb_feedback", "reverb_damp", "reverb_mix"):
+        assert status["settings"][name] is None
+    assert status["settings"]["delay_time"]["raw"] == 12000  # the rest still read
+
+
+def test_a_missing_register_has_its_own_hint(fake: FakeFpga) -> None:
+    """Reading a register the board NAKs says the board answered (not "is it plugged in?")."""
+    del fake.regs[0x11]
+    reply = client.get("/api/registers/reverb_feedback")
+    assert reply.status_code == 503
+    assert "NAK" in reply.json()["detail"]["error"]
+    assert "the board answered" in reply.json()["detail"]["hint"]
 
 
 def test_start_up_warns_about_a_version_mismatch(
@@ -556,7 +588,24 @@ def test_late_reply_does_not_shift_later_reads(fake: FakeFpga) -> None:
     assert reply.json()["raw"] == server.fx.EXPECTED_VERSION
 
 
+def test_feedback_near_one_does_not_show_as_one() -> None:
+    """0.996 is accepted (below 1.0), so it must not read back as "1.00", which fx.py refuses."""
+    raw = server.fx.to_raw("feedback", "0.996")
+    assert server.fx.from_raw("feedback", raw) == "0.996"
+    # Every value typed to three places reads back as typed. (Only the very
+    # top raws, 0.9995 and above, still round to 1.000: nobody types those.)
+    for typed in ("0.5", "0.95", "0.99", "0.995", "0.999"):
+        assert (
+            server.fx.from_raw("feedback", server.fx.to_raw("feedback", typed))
+            == f"{float(typed):.3f}"
+        )
+
+
 # --- Finding the Arty's port (fx.open_port, Q3.2) ------------------------------
+# open_port picks the ports with the FT2232's USB IDs, then asks each one
+# for its version: other Digilent boards share the IDs, and on Linux both
+# halves of the chip are ports, so only an answer proves it is the pedal.
+# SilentPort (above) stands in for a port with something else behind it.
 
 
 class ListedPort:
@@ -570,35 +619,78 @@ class ListedPort:
         self.description = f"stand-in {device}"
 
 
-@pytest.mark.parametrize(
-    "listed, problem",
-    [
-        ([ListedPort("COM1", None, None)], "no Arty found"),
-        ([ListedPort("COM3", 0x0403, 0x6001)], "no Arty found"),  # another FTDI chip
-        ([ListedPort("COM5", 0x0403, 0x6010), ListedPort("COM7", 0x0403, 0x6010)], "2 Artys found"),
-    ],
-)
-def test_open_port_needs_exactly_one_arty(
-    monkeypatch: pytest.MonkeyPatch, listed: list[ListedPort], problem: str
-) -> None:
-    """With no --port, no Arty or two Artys stop with the ports listed, before opening anything."""
-    from serial.tools import list_ports
+class AnsweringPort(FakeFpga):
+    """A port with the guitar-fx bitstream behind it: the fake FPGA, plus close()."""
 
-    monkeypatch.setattr(list_ports, "comports", lambda: listed)
-    with pytest.raises(SystemExit) as stop:
-        server.fx.open_port(None)
-    assert problem in str(stop.value)
-    assert listed[0].device in str(stop.value)  # the ports on this PC are listed
+    def close(self) -> None:
+        """Record that open_port let go of it."""
+        self.closed = True
 
 
-def test_open_port_opens_the_one_arty(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With no --port and one Arty among other ports, that one is opened at fx's baud rate."""
+FT2232 = (0x0403, 0x6010)
+
+
+def use_ports(monkeypatch: pytest.MonkeyPatch, ports: dict[str, tuple, object]) -> dict:
+    """Make list_ports and serial.Serial see stand-ins.
+
+    Args:
+        monkeypatch: pytest's monkeypatch.
+        ports: device -> (vid, pid, the object serial.Serial returns for it).
+
+    Returns:
+        The device -> object map, to look at afterwards.
+    """
     import serial
     from serial.tools import list_ports
 
-    listed = [ListedPort("COM1", None, None), ListedPort("COM15", 0x0403, 0x6010)]
+    listed = [ListedPort(device, vid, pid) for device, (vid, pid, _obj) in ports.items()]
     monkeypatch.setattr(list_ports, "comports", lambda: listed)
-    opened = []
-    monkeypatch.setattr(serial, "Serial", lambda name, baud, timeout: opened.append((name, baud)))
-    server.fx.open_port(None)
-    assert opened == [("COM15", server.fx.BAUD)]
+    monkeypatch.setattr(serial, "Serial", lambda device, baud, timeout: ports[device][2])
+    return {device: obj for device, (_vid, _pid, obj) in ports.items()}
+
+
+def test_open_port_keeps_the_one_that_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two FT2232 ports (the pedal, and say a Nexys): the one that answers is kept."""
+    objs = use_ports(
+        monkeypatch,
+        {
+            "COM1": (None, None, SilentPort()),  # not USB: not even tried
+            "COM5": (*FT2232, SilentPort()),
+            "COM15": (*FT2232, AnsweringPort()),
+        },
+    )
+    assert server.fx.open_port(None) is objs["COM15"]
+    assert getattr(objs["COM5"], "closed", False)
+    assert not getattr(objs["COM1"], "closed", False)  # never opened
+
+
+@pytest.mark.parametrize(
+    "ports, problem",
+    [
+        ({"COM1": (None, None, SilentPort())}, "no Arty found"),
+        ({"COM3": (0x0403, 0x6001, AnsweringPort())}, "no Arty found"),  # another FTDI chip
+        ({"COM5": (*FT2232, SilentPort())}, "no board answered as guitar-fx on COM5"),
+        (
+            {"COM5": (*FT2232, AnsweringPort()), "COM7": (*FT2232, AnsweringPort())},
+            "2 boards answered as guitar-fx (COM5, COM7)",
+        ),
+    ],
+)
+def test_open_port_needs_exactly_one_answer(
+    monkeypatch: pytest.MonkeyPatch, ports: dict, problem: str
+) -> None:
+    """No pedal, a board that doesn't answer, or two pedals: stop with the ports listed."""
+    objs = use_ports(monkeypatch, ports)
+    with pytest.raises(SystemExit) as stop:
+        server.fx.open_port(None)
+    assert problem in str(stop.value)
+    assert next(iter(ports)) in str(stop.value)  # the ports on this PC are listed
+    for device, (vid, pid, _obj) in ports.items():
+        if (vid, pid) == FT2232:
+            assert getattr(objs[device], "closed", False)  # nothing left open
+
+
+def test_open_port_named_skips_the_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """--port opens that port as it is, without asking it anything."""
+    objs = use_ports(monkeypatch, {"COM9": (None, None, SilentPort())})
+    assert server.fx.open_port("COM9") is objs["COM9"]
