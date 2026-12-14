@@ -305,6 +305,41 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
+## Effect #9: noise gate — designed (2026-12-14, branch `effect-noise-gate`)
+
+Spec effect #8 (noise gate / compressor). The gate first; a compressor
+could come later, reusing the same envelope detector with a different gain
+rule (it needs dB maths: a log table or a divide). No Block RAM.
+- **Place in the chain: first**, ADC → gate → distortion → … → delay →
+  reverb → soft_start. All the noise comes in at the input (pickups,
+  preamp, ADC); the digital effects add none. Before the distortion the
+  envelope still tells notes from hiss. Last would chop the delay and
+  reverb tails.
+- **Design (decided with the user, 2026-12-14):**
+
+  | Part | Design |
+  |---|---|
+  | `abs` | `abs(resize(x, 25))`: abs of −8 388 608 doesn't fit in 24 signed bits |
+  | Envelope | peak follower, `env += (abs(x) − env) >> n`: attack n = 6 (64 samples, 1.33 ms) when abs(x) > env, release n = 10 (1024, 21.3 ms) otherwise. Fixed. A 1.33 ms release would drop to ~0 between the low E's peaks (82 Hz, ~6 ms apart) and chatter; 21.3 ms sags ~25 % |
+  | Thresholds | open = `reg << 2` (**setting**, 16-bit register: −126 .. −30 dBFS, a step of 4); close = open >> 1 (6 dB hysteresis), fixed |
+  | State machine | CLOSED → OPEN (env > open); OPEN → HOLD (env < close); HOLD → OPEN (env > open); HOLD → CLOSED (hold ends) |
+  | Hold | 2400 samples (50 ms), 12-bit counter, fixed |
+  | Gain ramp | g in Q1.15 (1.0 = 32768), linear: up step 512 (64 samples, 1.33 ms), fixed; down step = **setting**, default 16 (2048 samples, 42.7 ms); `min` / `max` clamp the last step |
+  | Output | `x × g` (a gain_stage) |
+
+- Two settings only (threshold, fade-out step); the rest are generics.
+  Default threshold: about −60 dBFS = reg 2097 until the board's hiss is
+  measured. Registers 0x14 onwards in ctrl_regs.
+- Points that came up: the cutoff is on `env`, not `x` (a cutoff on `x`
+  would be crossover distortion); a well-set gate leaves the notes
+  untouched; set too high it cuts tails, loses quiet notes and "breathes".
+- **Next (user, laptop): the Python model** `model/noise_gate_model.py`,
+  as for the reverb: a float version to listen to and tune the threshold
+  and fade-out on a recorded riff, then a bit-exact fixed-point golden
+  model (the shifts, steps and integer maths above) for the testbench.
+  Then the VHDL (skeleton from Claude), the TB (Claude), ctrl_regs, top,
+  fx.py, the web app, the board.
+
 ## Effect #8: reverb — merged (PR #53, 2026-12-11), on the board, in flash
 
 Spec effect #7. Freeverb, mono, at 48 kHz.
@@ -475,6 +510,7 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
 - ✅ Web app finished with the reverb (2026-12-11), see "Web app for the
   settings" in the Later list. **Next:** the last spec effect (8; would
   be logged as #9), noise gate / compressor (no Block RAM: 6 tiles left).
+  The noise gate is designed (2026-12-14), see "Effect #9: noise gate".
 - ✅ **Reset question answered (2026-12-06, commit `9e602b6`).** `output`
   and `write_add` had no reset branch. New test 9 in `comb_filter_tb`
   (reset mid-sample at every update edge 0..5, held 1..3 clocks) found a
