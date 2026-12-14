@@ -371,10 +371,18 @@ rule (it needs dB maths: a log table or a divide). No Block RAM.
   every path taken, reset mid-sample at edges 0..5 held 1..3, latency 4.
   **181 965 checks pass in GHDL** at 3 clocks apart (2 apart fails). 19 of
   19 mutations caught (the last-hold-sample one only after test 4f).
-- **Next: ctrl_regs** (0x14 threshold, 0x15 fade step, a control bit, a
-  live bit, version 6; user, with the TB extended by Claude), then top
-  (the gate first in the chain), fx.py, the web app, the board (measure the
-  hiss to set the default threshold).
+- `rtl/ctrl_regs.vhd`: TODO markers (Claude, 2026-12-14; comments only,
+  compiles) at the ten places the gate touches. Decided: control bit 8 =
+  gate on, **PC only, off without the PC** (like the delay / reverb; turn it
+  on by default later, once the board's hiss is measured); 0x14 threshold
+  (default 2097 = -60 dBFS), 0x15 fade step (default 16); both straight to
+  noise_gate's `unsigned(15 downto 0)` ports (no zeros to add); live bit
+  12 = fx_gate; version 6. Ports `fx_gate`, `gate_threshold`, `gate_fade`.
+- **Next (user, laptop): fill in the ctrl_regs TODOs**, 1-2 first
+  (generics, ports: watch the last port's semicolon), then "check"; then
+  Claude extends `ctrl_regs_tb`. Then top (the gate first in the chain),
+  fx.py, the web app, the board (measure the hiss for the default
+  threshold).
 
 ## Effect #8: reverb — merged (PR #53, 2026-12-11), on the board, in flash
 
