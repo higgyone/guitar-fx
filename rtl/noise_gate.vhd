@@ -37,8 +37,10 @@
 --   edge 1: s_state, s_count (step 3), s_state_valid
 --   edge 2: s_gain (step 4), s_gain_valid
 --   edge 3: gain_stage: s_x x s_gain (step 5), sample_out_valid
--- Latency 4 clocks; samples must be at least 4 clocks apart (they are
--- about 2048 apart). No Block RAM; one multiplier (the gain_stage).
+-- Latency 4 clocks. Samples must be at least 3 clocks apart (they are
+-- about 2048 apart): the next sample overwrites s_x at its edge 0, which
+-- may be this sample's edge 3, where the gain_stage still reads the old
+-- s_x (noise_gate_tb: 2 apart fails). No Block RAM; one multiplier.
 
 library ieee;
     use ieee.std_logic_1164.all;
@@ -94,11 +96,10 @@ begin
 
     -- ---- Thresholds -------------------------------------------------------
 
-    -- TODO 1: s_open_th = threshold shifted left by g_threshold_shift, as a
-    --         25-bit signed number (it is never negative). Hint: resize the
-    --         unsigned threshold to 25 bits first, shift_left it, then
-    --         signed(...).
-    -- TODO 2: s_close_th = s_open_th shifted right by 1 (half: 6 dB lower).
+    -- In s_env's units: open = threshold << 2 (resized to 25 bits first, so
+    -- nothing falls off the top); close = half of open, 6 dB lower.
+    s_open_th  <= signed(shift_left(resize(threshold, 25), g_threshold_shift));
+    s_close_th <= shift_right(s_open_th, 1);
 
     -- ---- 1-2. abs and the envelope ----------------------------------------
 
@@ -113,19 +114,21 @@ begin
     begin
 
         if rising_edge(clk) then
-            s_env_valid <= '0'; -- default: nothing new
+            s_env_valid <= '0';                                               -- default: nothing new
 
             if (reset = '1') then
-            -- TODO 3: s_env back to 0
+                s_env <= (others => '0');
             elsif (sample_in_valid = '1') then
-            -- TODO 4: v_abs  := abs of sample_in, resized to 25 bits FIRST
-            --                   (abs(-2**23) doesn't fit in 24 bits)
-            -- TODO 5: v_diff := v_abs - s_env
-            -- TODO 6: if v_abs > s_env: s_env <= s_env + shift_right(v_diff, g_attack_shift)
-            --         else:             the same with g_release_shift
-            --         (shift_right on signed copies the sign bit: it rounds
-            --         down, the same as Python's >>)
-            -- TODO 7: s_x <= sample_in; s_env_valid <= '1'
+                v_abs  := abs(resize(sample_in, 25));                         -- resize first: abs(-2**23) needs 25 bits
+                v_diff := v_abs - s_env;
+                -- shift_right on signed rounds down, as Python's >>
+                if (v_abs > s_env) then                                       -- rising: attack
+                    s_env <= s_env + shift_right(v_diff, g_attack_shift);
+                else                                                          -- falling: release
+                    s_env <= s_env + shift_right(v_diff, g_release_shift);
+                end if;
+                s_x         <= sample_in;
+                s_env_valid <= '1';
             end if;
         end if;
 
@@ -139,18 +142,41 @@ begin
     begin
 
         if rising_edge(clk) then
-            s_state_valid <= '0'; -- default: nothing new
+            s_state_valid <= '0';                                  -- default: nothing new
 
             if (reset = '1') then
-            -- TODO 8: s_state <= st_closed; s_count <= 0
+                s_state <= st_closed;
+                s_count <= 0;
             elsif (s_env_valid = '1') then
-            -- TODO 9: case s_state is ... the three states, as the model:
-            --         st_closed: env > open  -> st_open
-            --         st_open:   env < close -> st_hold, s_count <= 0
-            --         st_hold:   env > open  -> st_open (checked FIRST)
-            --                    s_count = g_hold_samples - 1 -> st_closed
-            --                    else s_count <= s_count + 1
-            -- TODO 10: s_state_valid <= '1'
+
+                case s_state is
+
+                    when st_closed =>
+
+                        if (s_env > s_open_th) then                -- a note: open
+                            s_state <= st_open;
+                        end if;
+
+                    when st_open =>
+
+                        if (s_env < s_close_th) then               -- quiet: start the hold
+                            s_state <= st_hold;
+                            s_count <= 0;
+                        end if;
+
+                    when st_hold =>
+
+                        if (s_env > s_open_th) then                -- the note came back: checked first
+                            s_state <= st_open;
+                        elsif (s_count = g_hold_samples - 1) then  -- last hold sample: shut
+                            s_state <= st_closed;
+                        else
+                            s_count <= s_count + 1;
+                        end if;
+
+                end case;
+
+                s_state_valid <= '1';                              -- whatever the state
             end if;
         end if;
 
@@ -170,29 +196,46 @@ begin
     begin
 
         if rising_edge(clk) then
-            s_gain_valid <= '0'; -- default: nothing new
+            s_gain_valid <= '0';                                                    -- default: nothing new
 
             if (reset = '1') then
-            -- TODO 11: s_gain back to 0
+                s_gain <= (others => '0');
             elsif (s_state_valid = '1') then
-            -- TODO 12: if s_state = st_closed:
-            --              v_gain := s_gain - fade_step (both resized to
-            --              19 bits signed; fade_step is unsigned: add a '0'
-            --              on top before signed(...))
-            --              below 0 -> s_gain <= 0, else s_gain <= v_gain
-            --          else (st_open or st_hold):
-            --              v_gain := s_gain + g_ramp_up_step
-            --              above 32768 -> s_gain <= 32768, else v_gain
-            -- TODO 13: s_gain_valid <= '1'
+                if (s_state = st_closed) then
+                    -- '0' on top: fade_step is unsigned, so it can't read as negative
+                    v_gain := resize(s_gain, 19) - signed('0' & fade_step);
+                    if (v_gain < 0) then                                            -- past 0: stop at 0
+                        s_gain <= (others => '0');
+                    else
+                        s_gain <= resize(v_gain, 18);
+                    end if;
+                else
+                    v_gain := resize(s_gain, 19) + to_signed(g_ramp_up_step, 19);
+                    if (v_gain > 32768) then                                        -- past 1.0: stop at 1.0
+                        s_gain <= to_signed(32768, 18);
+                    else
+                        s_gain <= resize(v_gain, 18);
+                    end if;
+                end if;
+                s_gain_valid <= '1';                                                -- one clock: s_gain is new
             end if;
         end if;
 
     end process ramp;
 
--- ---- 5. Output: x x g -------------------------------------------------
+    -- ---- 5. Output: x x g -------------------------------------------------
 
--- TODO 14: a gain_stage (as soft_start's gain_stage0): sample_in => s_x,
---          started by s_gain_valid, gain => s_gain, straight out to
---          sample_out / sample_out_valid.
+    -- x x g, rounded and saturated, 1 clock; its valid is the gate's.
+
+    output_gain : entity work.gain_stage
+        port map (
+            clk              => clk,
+            reset            => reset,
+            sample_in        => s_x,
+            sample_in_valid  => s_gain_valid,
+            gain             => s_gain,
+            sample_out       => sample_out,
+            sample_out_valid => sample_out_valid
+        );
 
 end architecture rtl;

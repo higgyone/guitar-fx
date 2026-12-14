@@ -354,13 +354,27 @@ rule (it needs dB maths: a log table or a divide). No Block RAM.
   latency 4. Settings ports `threshold` and `fade_step`,
   `unsigned(15 downto 0)`. Compiles in GHDL, passes VSG (the TODO comments
   in the empty branches sit too far left until code is there).
-- **Next (user, laptop): fill in `rtl/noise_gate.vhd`**, TODOs 1-7 first
-  (thresholds, envelope), then "check" as with the reverb sections; then
-  8-10 (decide: the model's A4 as a `case`), 11-13 (ramp, in the 19-bit
-  v_gain), 14 (gain_stage). Then the TB (Claude, against `gate_fixed`),
-  ctrl_regs (0x14 threshold, 0x15 fade step, a control bit, live bit,
-  version 6), top (gate first in the chain), fx.py, the web app, the board
-  (measure the hiss to set the default threshold).
+- ✅ `rtl/noise_gate.vhd` filled in (user, 2026-12-14). Slips fixed:
+  `resize(abs(x), 25)` (abs first wraps -2**23 in 24 bits: the trap the
+  design started with; innermost runs first, so `abs(resize(x, 25))`);
+  `st_closed:` without `case ... when ... =>` (GHDL read it as a statement
+  label that hid the state name; the error showed up where the name was
+  used, the warning above it named the cause). Claude, on request: the
+  `case` wrapper, the tidy-up (TODO comments out, instance `output_gain`).
+  Compiles with `-Wall` clean. Samples need only be 3 clocks apart (the
+  gain_stage reads the old s_x on the edge the next sample overwrites it).
+- ✅ `sim/noise_gate_tb.vhd` (Claude): in-file model of `gate_fixed`, a
+  queue checked every clock; tests: starts shut, 33 golden values from
+  `gate_fixed` (opens at 200, hold exactly 2400, zero at 12739), -2**23
+  from reset, settings at their edges (threshold 0 / 65535, fade 65535 /
+  40000 / 0, a note on the last hold sample), random ~60 000 samples with
+  every path taken, reset mid-sample at edges 0..5 held 1..3, latency 4.
+  **181 965 checks pass in GHDL** at 3 clocks apart (2 apart fails). 19 of
+  19 mutations caught (the last-hold-sample one only after test 4f).
+- **Next: ctrl_regs** (0x14 threshold, 0x15 fade step, a control bit, a
+  live bit, version 6; user, with the TB extended by Claude), then top
+  (the gate first in the chain), fx.py, the web app, the board (measure the
+  hiss to set the default threshold).
 
 ## Effect #8: reverb — merged (PR #53, 2026-12-11), on the board, in flash
 
