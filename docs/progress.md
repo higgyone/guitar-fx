@@ -333,12 +333,34 @@ rule (it needs dB maths: a log table or a divide). No Block RAM.
 - Points that came up: the cutoff is on `env`, not `x` (a cutoff on `x`
   would be crossover distortion); a well-set gate leaves the notes
   untouched; set too high it cuts tails, loses quiet notes and "breathes".
-- **Next (user, laptop): the Python model** `model/noise_gate_model.py`,
-  as for the reverb: a float version to listen to and tune the threshold
-  and fade-out on a recorded riff, then a bit-exact fixed-point golden
-  model (the shifts, steps and integer maths above) for the testbench.
-  Then the VHDL (skeleton from Claude), the TB (Claude), ctrl_regs, top,
-  fx.py, the web app, the board.
+- ✅ `model/noise_gate_model.py` (user; skeleton and plumbing by Claude,
+  commit `d8a00c1`, 2026-12-14): `gate_float` (A) and the bit-exact golden
+  model `gate_fixed` (B), `threshold_reg` (-60 dBFS = 2097). Test signal:
+  the riff + 2 s silence with -75 dBFS hiss; writes clean / driven, gate
+  off / on WAVs and a plot to `sim/out/noise_gate/`. Gate open 84 %; the
+  hold is exactly 2400 samples; fixed vs float worst 399 LSB (the integer
+  envelope crosses the close threshold a sample or so apart, so the fade
+  starts a little differently). `gate_fixed` matched Claude's reference bit
+  for bit on the riff, 50 000 random full-scale samples (with -2**23) and
+  a fast fade. Slips fixed: the state machine was outside the `for` loop
+  (indentation), the hold compared with `HOLD_SAMPLES` (one too many: N
+  items count 0 .. N - 1), `int()` truncates (use `round()`, and
+  `np.round` returns a float). The user asked for the meter (env) / marks
+  (thresholds) / fader (g) picture again: it helped.
+- `rtl/noise_gate.vhd` skeleton (Claude, 2026-12-14): header (the five
+  steps, ports, timing), entity, every signal, four process shells and 14
+  TODOs. One step per edge: edge 0 `envelope` (s_env, s_x), edge 1
+  `decide` (state, count), edge 2 `ramp` (g), edge 3 the gain_stage;
+  latency 4. Settings ports `threshold` and `fade_step`,
+  `unsigned(15 downto 0)`. Compiles in GHDL, passes VSG (the TODO comments
+  in the empty branches sit too far left until code is there).
+- **Next (user, laptop): fill in `rtl/noise_gate.vhd`**, TODOs 1-7 first
+  (thresholds, envelope), then "check" as with the reverb sections; then
+  8-10 (decide: the model's A4 as a `case`), 11-13 (ramp, in the 19-bit
+  v_gain), 14 (gain_stage). Then the TB (Claude, against `gate_fixed`),
+  ctrl_regs (0x14 threshold, 0x15 fade step, a control bit, live bit,
+  version 6), top (gate first in the chain), fx.py, the web app, the board
+  (measure the hiss to set the default threshold).
 
 ## Effect #8: reverb — merged (PR #53, 2026-12-11), on the board, in flash
 
