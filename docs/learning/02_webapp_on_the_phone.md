@@ -188,6 +188,26 @@ PowerShell, repo root, on the PC (board plugged in, or `--fake`):
     .venv\Scripts\python webapp\server.py --fake --lan
 
 1. Allow Python on **Private** networks if Windows asks.
+
+   **Blank page on the phone, nothing in the PC's window?** Windows
+   probably has an old **Block** rule for Python (from a firewall pop-up
+   closed or cancelled earlier) and won't ask again. The phone's request
+   is dropped, so Safari waits on a blank page instead of showing an
+   error. Check (any PowerShell):
+
+       Get-NetFirewallApplicationFilter | Where-Object { $_.Program -like '*python*' } | ForEach-Object { $r = $_ | Get-NetFirewallRule; "$($_.Program) $($r.Action) $($r.Profile)" }
+
+   The program is the base Python the venv runs (e.g.
+   `...\Python314\python.exe`), not `.venv\Scripts\python.exe`. If
+   it says `Block Private`, switch it to Allow in an **administrator**
+   PowerShell (else "Access is denied"), with your path:
+
+       Get-NetFirewallApplicationFilter -Program 'C:\...\Python314\python.exe' | Get-NetFirewallRule | Where-Object { $_.Action -eq 'Block' -and $_.Direction -eq 'Inbound' } | Set-NetFirewallRule -Action Allow
+
+   Or: Windows Defender Firewall with Advanced Security, Inbound Rules,
+   the Python rules with the red icon, Allow the connection. Private
+   only: public Wi-Fi stays blocked. Then reload the page; the server
+   can keep running.
 2. Phone on the same Wi-Fi; open the Camera, point it at the QR code,
    tap the yellow link. The page should say "connected".
 3. Close the tab, open the address without `#token=...`: the token box
