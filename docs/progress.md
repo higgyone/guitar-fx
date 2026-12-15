@@ -77,7 +77,7 @@ every session (either PC); update it at the end.**
   delete named sounds from a bar under PC control; kept in
   `webapp/presets.json`, in git (commit it after saving on the page), 11
   starter presets; 28 new tests (174 in all, fake); tried in the
-  browser. Not yet on the board.
+  browser, and on the iPhone by the user (fake). Not yet on the board.
   **2026-12-06 (phone, spec only):** decided REST `GET`/`PUT
   /api/registers/{name}`, verbose errors 400 / 404 / 405 / 422 / 503,
   read-back rounded on the server, one lock round the COM port, the

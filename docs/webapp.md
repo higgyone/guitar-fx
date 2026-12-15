@@ -582,7 +582,9 @@ loaded preset's name is shown until a setting is changed by hand, then
 - Tried in the browser with the fake (a scratch copy of the file):
   load "Delay hall", change the delay (-> "(changed)"), save as "delay
   HALL" (asked to replace "Delay hall"; replaced in its place), delete
-  it, a bad name ("Lead!": the 400 is shown).
+  it, a bad name ("Lead!": the 400 is shown). **Tried by the user on the
+  iPhone 2026-12-15** (`--fake --lan`): presets load and save, with
+  Safari's own name and "are you sure" boxes.
 
 **Later, not now**
 
