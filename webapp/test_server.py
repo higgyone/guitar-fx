@@ -20,7 +20,9 @@ from fastapi.testclient import TestClient
 
 from fake_fpga import ACK, FakeFpga
 
-client = TestClient(server.app)
+# 127.0.0.1: the server refuses requests addressed to any other name
+# (server.check_request), and TestClient's own default, "testserver", is one.
+client = TestClient(server.app, base_url="http://127.0.0.1:8000")
 
 # The control register's bits, from docs/uart.md (ctrl_regs v5). Written out
 # here on purpose, not taken from fx.CONTROL_BITS: a test that copied the
@@ -232,6 +234,29 @@ def test_start_up_is_quiet_when_versions_match(capsys: pytest.CaptureFixture) ->
     """No warning when the board and fx.py agree."""
     server.check_version()
     assert "WARNING" not in capsys.readouterr().out
+
+
+def test_start_up_takes_pc_control(fake: FakeFpga, capsys: pytest.CaptureFixture) -> None:
+    """take_pc_control() (run at start-up unless --switches) sets bit 7 and only bit 7."""
+    fake.regs[0x00] = 0x0005  # distortion + tremolo already set: they must stay
+    server.take_pc_control()
+    assert fake.regs[0x00] == 0x0085
+    assert "PC control on" in capsys.readouterr().out
+    assert client.get("/api/status").json()["live"]["pc_control"] is True
+
+
+def test_start_up_pc_control_twice_changes_nothing(fake: FakeFpga) -> None:
+    """Already under PC control (a server restart): the register stays as it was."""
+    fake.regs[0x00] = 0x0181
+    server.take_pc_control()
+    assert fake.regs[0x00] == 0x0181
+
+
+def test_start_up_pc_control_with_no_board_only_warns(capsys: pytest.CaptureFixture) -> None:
+    """A board that doesn't answer: a warning, and the server still starts."""
+    server.port = SilentPort()
+    server.take_pc_control()
+    assert "WARNING: couldn't turn PC control on" in capsys.readouterr().out
 
 
 def test_unknown_register_is_404_and_never_reaches_the_board(fake: FakeFpga) -> None:

@@ -9,8 +9,19 @@ Run (repo root, PowerShell):
     .venv\Scripts\python webapp\server.py --fake          (no board: fake FPGA)
     .venv\Scripts\python webapp\server.py                (the Arty, found by its USB IDs)
     .venv\Scripts\python webapp\server.py --port COM15    (the Arty, port picked by hand)
+The server turns PC control on as it starts (Q6.4), so the page's effect
+switches work at once; add --switches to leave the board's switches in charge.
 then open http://127.0.0.1:8000 in a browser. http://127.0.0.1:8000/docs
-lists every endpoint and lets you try them by hand.
+lists every endpoint and lets you try them by hand (not with --lan: /docs
+then needs the token, which a browser can't add by itself).
+
+From the phone on the home Wi-Fi (docs/webapp.md Q1.2, Q5.1), add --lan:
+    .venv\Scripts\python webapp\server.py --fake --lan
+The server then listens on the home network too, makes up a new token
+(a password for this run), and prints the page's address and a QR code
+with the token in it: scan it with the iPhone's camera. Every /api/
+request must carry the token; the page and its files don't need it.
+Walk-through: docs/learning/02_webapp_on_the_phone.md.
 
 Endpoints (docs/webapp.md section 4):
     GET /api/registers          the register list (name, number, format, read-only, slider range)
@@ -28,15 +39,20 @@ Plumbing, not DSP: written by Claude (CLAUDE.md allows non-DSP tooling).
 """
 
 import argparse
+import io
+import ipaddress
+import secrets
+import socket
 import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import qrcode
 import uvicorn
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictBool, StrictFloat, StrictInt, StrictStr
 
@@ -88,6 +104,203 @@ port: fx.Port | None = None
 # protocol is one command at a time, but FastAPI runs requests at the same
 # time; whoever holds the lock talks to the board, everyone else waits.
 port_lock = threading.Lock()
+
+# Who may talk to the server (docs/webapp.md Q5.1). main() sets both at
+# start-up; the defaults are the localhost-only server.
+# allowed_hosts: the names / addresses a request may be addressed to (its
+# Host header, without the port). Anything else is refused with a 400, so a
+# web page on another site can't reach the server by pointing its own name
+# at 127.0.0.1 (DNS rebinding). With --lan, the PC's own network addresses
+# are added.
+allowed_hosts: set[str] = {"127.0.0.1", "localhost"}
+# lan_token: None = localhost only, no token. With --lan: the random token
+# printed at start-up; every request except the page itself must carry it
+# in an "Authorization: Bearer <token>" header, or it gets a 401.
+lan_token: str | None = None
+
+# Letters and digits that can't be mistaken for each other when typed from
+# the screen (no 0 / o, 1 / l / i) and are all lower case (the iPhone's
+# keyboard starts words with a capital).
+TOKEN_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+TOKEN_LENGTH = 10  # 31 ** 10 is about 8 * 10 ** 14 tokens: far too many to guess over Wi-Fi
+
+
+def make_token() -> str:
+    """Make a new random token for this run of the server.
+
+    secrets (not random): its numbers can't be predicted from earlier ones.
+
+    Returns:
+        TOKEN_LENGTH characters from TOKEN_ALPHABET, e.g. "k7mq2xh9ta".
+    """
+    return "".join(secrets.choice(TOKEN_ALPHABET) for _ in range(TOKEN_LENGTH))
+
+
+def needs_token(path: str) -> bool:
+    """Say whether a request for this path needs the token (with --lan).
+
+    Only the page ("/") and its files ("/static/...") work without it: they
+    hold nothing secret, and the page has to load before it can ask for
+    the token. Everything else needs it: the API, and /docs (which could
+    call the API).
+
+    Args:
+        path: the request's path, e.g. "/api/status".
+
+    Returns:
+        True if the token is needed.
+    """
+    return path != "/" and not path.startswith("/static/")
+
+
+def home_network_rank(address: str) -> int:
+    """How likely an address is to be the one the phone can reach: lower is likelier.
+
+    Home routers hand out 192.168.x.x nearly always, sometimes 10.x.x.x;
+    172.16 .. 172.31 is mostly virtual adapters (WSL, Hyper-V, Docker).
+    Anything else (e.g. a VPN's address) comes last.
+
+    Args:
+        address: an IPv4 address, e.g. "192.168.1.20".
+
+    Returns:
+        0 for 192.168.x.x, 1 for 10.x.x.x, 2 for 172.16-31.x.x, 3 otherwise.
+    """
+    ip = ipaddress.IPv4Address(address)
+    if ip in ipaddress.IPv4Network("192.168.0.0/16"):
+        return 0
+    if ip in ipaddress.IPv4Network("10.0.0.0/8"):
+        return 1
+    if ip in ipaddress.IPv4Network("172.16.0.0/12"):
+        return 2
+    return 3
+
+
+def lan_addresses() -> list[str]:
+    """Find this PC's IPv4 addresses on the home network.
+
+    Two ways, because neither finds everything on its own:
+    - the address the PC would send from to reach the outside world: a
+      UDP socket "connected" to a public address picks the route but sends
+      nothing (UDP has no handshake), then says which address it chose;
+    - the addresses Windows lists for this PC's name (every network
+      adapter: Wi-Fi, Ethernet, also VPNs and virtual ones).
+    Left out: 127.x.x.x (this PC only) and 169.254.x.x (an adapter that
+    got no address from a router: nothing can reach it).
+
+    Returns:
+        The addresses, likeliest first (home_network_rank; for equal
+        ranks the route's one first), with no repeats. Can be empty (no
+        network). The first is the one in the QR code.
+    """
+    found: list[str] = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))  # a documentation-only address: nothing is sent
+            found.append(probe.getsockname()[0])
+    except OSError:
+        pass  # no route out (no network): the list below may still have some
+    try:
+        for *_rest, sockaddr in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            found.append(sockaddr[0])
+    except OSError:
+        pass
+    addresses = []
+    for address in found:
+        ip = ipaddress.IPv4Address(address)
+        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or address in addresses:
+            continue
+        addresses.append(address)
+    # sorted keeps the order of equal ranks, so the route's address stays first among them.
+    return sorted(addresses, key=home_network_rank)
+
+
+def host_name_only(host_header: str) -> str:
+    """Take the port off a Host header and make it lower case.
+
+    Args:
+        host_header: e.g. "192.168.1.20:8000", "Localhost", "[::1]:8000".
+
+    Returns:
+        e.g. "192.168.1.20", "localhost", "[::1]".
+    """
+    host = host_header.strip().lower()
+    if host.startswith("["):  # an IPv6 address: its colons are inside the brackets
+        return host.split("]")[0] + "]"
+    return host.split(":")[0]
+
+
+def refuse(status_code: int, error: str, hint: str, headers: dict | None = None) -> JSONResponse:
+    """A verbose error reply from the request checks, the same shape as the endpoints' errors.
+
+    The checks run before FastAPI picks an endpoint, so they can't raise
+    HTTPException (nothing would catch it there): they return this instead.
+
+    Args:
+        status_code: e.g. 401.
+        error: what went wrong.
+        hint: what to do about it.
+        headers: extra reply headers, if any.
+
+    Returns:
+        A JSON reply {"detail": {"error": ..., "hint": ...}}.
+    """
+    return JSONResponse(
+        status_code=status_code, content={"detail": {"error": error, "hint": hint}}, headers=headers
+    )
+
+
+@app.middleware("http")
+async def check_request(request: Request, call_next) -> Response:  # noqa: ANN001 (FastAPI's own type)
+    """Check every request before it reaches an endpoint (docs/webapp.md Q5.1).
+
+    A "middleware": FastAPI runs it for every request, the page and the
+    static files too, before the endpoint. Two checks, in order:
+    1. the Host header (who the request was addressed to) must be in
+       allowed_hosts, else 400;
+    2. with --lan, the token must be there and right, else 401. The page
+       and its files are let through without it (needs_token).
+    async def (FastAPI's rule for middleware); it only compares strings, so
+    it never waits on the board.
+
+    Args:
+        request: the incoming request.
+        call_next: hands the request on to the endpoint and gives its reply.
+
+    Returns:
+        The endpoint's reply, or a 400 / 401 refusal.
+    """
+    host = host_name_only(request.headers.get("host", ""))
+    if host not in allowed_hosts:
+        return refuse(
+            400,
+            f"this server doesn't answer requests addressed to {host!r}",
+            "open the page at the address the server printed when it started",
+        )
+
+    if lan_token is not None and needs_token(request.url.path):
+        # "Bearer k7mq2xh9ta": the scheme, a space, the token. HTTP says the
+        # scheme's case doesn't matter ("bearer" counts too).
+        scheme, _space, given = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer":
+            return refuse(
+                401,
+                "this server was started with --lan, so every request needs its token, "
+                "and this one had none",
+                "scan the QR code the server printed, or type the token into the page",
+                headers={"WWW-Authenticate": "Bearer"},  # HTTP says a 401 names the scheme
+            )
+        # compare_digest takes as long for a near miss as for a far one, so
+        # the reply time doesn't tell a guesser how many characters were right.
+        if not secrets.compare_digest(given.encode(), lan_token.encode()):
+            return refuse(
+                401,
+                "wrong token",
+                "the server makes a new token each time it starts: if it restarted, "
+                "scan its new QR code or type the new token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    return await call_next(request)
 
 
 def check_name(name: str) -> None:
@@ -461,13 +674,99 @@ def check_version() -> None:
         print("*" * 70)
 
 
+def take_pc_control() -> None:
+    """Turn PC control on at start-up (control bit 7), unless --switches.
+
+    Decided 2026-12-15 (docs/webapp.md Q6.4): the server starts in charge,
+    so the page's effect switches work straight away. Only bit 7 changes:
+    the effect bits stay as they are (after a reset all 0, so the pedal
+    goes clean until an effect is turned on). The board's own switches
+    stop counting until PC control is turned off again (the page's
+    toggle, or --switches next time). A board that doesn't answer gets a
+    warning, not a stop: the page shows the problem too.
+    """
+    reg = fx.REGISTERS["control"].addr
+    try:
+        with port_lock:
+            old = fx.read_reg(port, reg)
+            fx.write_reg(port, reg, old | 1 << fx.CONTROL_BITS["pc_control"])
+            after = fx.read_reg(port, reg)  # read back: what the board really holds
+    except (RuntimeError, OSError) as err:
+        print(f"WARNING: couldn't turn PC control on: {err}")
+        return
+    if after >> fx.CONTROL_BITS["pc_control"] & 1:
+        print("PC control on: the page's switches decide (--switches keeps the board's)")
+    else:
+        print(f"WARNING: PC control didn't stick (control reads 0x{after:04X})")
+
+
+def open_to_lan() -> None:
+    """Get ready for --lan: allow the PC's own addresses, make a token, print how to connect.
+
+    Sets allowed_hosts and lan_token. Stops the server with a message if the
+    PC has no network address (nothing the phone could reach).
+    """
+    global lan_token  # the module's token, checked by check_request
+
+    addresses = lan_addresses()
+    if not addresses:
+        sys.exit(
+            "--lan: this PC has no network address (only 127.0.0.1), so the phone has "
+            "nothing to connect to. Is the PC on the Wi-Fi / Ethernet? Without --lan the "
+            "page still works on this PC."
+        )
+    hostname = socket.gethostname().lower()
+    # The PC's name too, e.g. http://yoga-laptop.local:8000: the iPhone can
+    # find a Windows PC by its name + ".local" (mDNS), handy if the router
+    # gives the PC a new address one day.
+    allowed_hosts.update(addresses)
+    allowed_hosts.update({hostname, f"{hostname}.local"})
+    lan_token = make_token()
+
+    first = f"http://{addresses[0]}:8000/#token={lan_token}"
+    print("=" * 70)
+    print("--lan: listening on the home network too. On the phone (same Wi-Fi), open")
+    for address in addresses:
+        print(f"    http://{address}:8000/#token={lan_token}")
+    print(f"or http://{addresses[0]}:8000 and type the token: {lan_token}")
+    print(f"On this PC: http://127.0.0.1:8000/#token={lan_token}")
+    print("(A new token every start. Windows firewall asks once: tick Private only.)")
+    print("(The request log is off with --lan, so this stays on screen.)")
+    print(f"Scan with the iPhone's camera (it holds {addresses[0]}):")
+    code = qrcode.QRCode(border=2)
+    code.add_data(first)
+    drawing = io.StringIO()  # drawn into text first, then printed in one go
+    # invert=True: drawn for a dark terminal (Windows Terminal's default),
+    # where "█" shows light, so the code's dark squares are spaces. On a
+    # light terminal it comes out as a negative; the iPhone camera usually
+    # reads that too.
+    code.print_ascii(out=drawing, invert=True)
+    try:
+        print(drawing.getvalue(), end="")
+    except UnicodeEncodeError:
+        # The block characters need a UTF-8 terminal; output sent to a file
+        # on Windows may not be one. The addresses above still work.
+        print("(couldn't draw the QR code in this terminal: use the address above)")
+    print("=" * 70)
+
+
 def main() -> None:
-    """Open the port (or the fake FPGA) and run the server on this PC only."""
+    """Open the port (or the fake FPGA) and run the server (this PC only, or --lan)."""
     global port  # main() sets the module's port, used by every request
 
     parser = argparse.ArgumentParser(description="Web app for the guitar-fx pedal.")
     parser.add_argument("--port", help="the Arty's COM port (default: found by its USB IDs)")
     parser.add_argument("--fake", action="store_true", help="use the fake FPGA (no board)")
+    parser.add_argument(
+        "--lan",
+        action="store_true",
+        help="also listen on the home network (for the phone), with a token; default: this PC only",
+    )
+    parser.add_argument(
+        "--switches",
+        action="store_true",
+        help="leave the board's switches in charge (default: turn PC control on at start-up)",
+    )
     args = parser.parse_args()
 
     if args.fake:
@@ -478,9 +777,20 @@ def main() -> None:
         port = fx.open_port(args.port)  # --port, or the Arty found by its USB IDs
 
     check_version()
+    if not args.switches:
+        take_pc_control()
 
-    # 127.0.0.1: only this PC can open the page (docs/webapp.md Q1.2).
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    if args.lan:
+        open_to_lan()
+        # 0.0.0.0: answer on every address this PC has (the Wi-Fi one too).
+        host = "0.0.0.0"
+    else:
+        # 127.0.0.1: only this PC can open the page (docs/webapp.md Q1.2).
+        host = "127.0.0.1"
+    # access_log: uvicorn prints one line per request. With --lan it is
+    # off: the page asks for the status every second, which would scroll the
+    # token and QR code off the screen within seconds.
+    uvicorn.run(app, host=host, port=8000, access_log=not args.lan)
 
 
 if __name__ == "__main__":
