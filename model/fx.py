@@ -16,6 +16,8 @@ Usage (repo root):
     .venv\Scripts\python model\fx.py write control 0xA0   (PC control, mod delay on)
     .venv\Scripts\python model\fx.py write reverb_feedback 0.9
     .venv\Scripts\python model\fx.py write control 0xC0   (PC control, reverb on)
+    .venv\Scripts\python model\fx.py write gate_threshold -55
+    .venv\Scripts\python model\fx.py write control 0x180  (PC control, noise gate on)
     .venv\Scripts\python model\fx.py read out_gain
     .venv\Scripts\python model\fx.py status
     the Arty's COM port is found by its USB IDs; --port COM5 picks one by
@@ -25,7 +27,8 @@ Steps 1..3 (conversions, send_command, write_reg / read_reg) user-written;
 step 4 (command line) and fake_fpga.py by Claude. Stage 2 (tremolo
 registers): conversions user-written, the rest by Claude. Stage 3 (delay
 registers) and stage 4 (mod delay registers): the same split. Stage 5
-(reverb registers): all by Claude (the user asked). No arguments:
+(reverb registers): all by Claude (the user asked). Stage 6 (noise gate
+registers): conversions user-written, the rest by Claude. No arguments:
 self-test.
 """
 
@@ -50,12 +53,14 @@ DELAY_MAX = 0x7FFF  # samples: the longest delay (15 bits, about 682.6 ms)
 MOD_FRAC = 32  # mod delay base / depth are UQ11.5: samples x 2**5
 REVERB_FEEDBACK_MAX = 0.98  # reverb_stage clamps the comb feedback here (1.0 never fades)
 REVERB_DAMP_MAX = 0.4  # reverb_stage clamps the damping here (Freeverb's damp x 0.4)
-EXPECTED_VERSION = 5  # ctrl_regs version (register 0x7F) this map is for: bump together
+GATE_THRESHOLD_SHIFT = 2  # noise_gate opens at register << 2 (2**23 = full scale)
+GATE_ONE = 2**15  # the gate's gain g at 1.0 (Q.15): the fade step takes g from here to 0
+EXPECTED_VERSION = 6  # ctrl_regs version (register 0x7F) this map is for: bump together
 
 # --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
 # name: Register(register number, format, read_only).
 # Formats: "bits", "q3_13", "q0_16", "q1_15", "rate", "delay", "feedback", "mod_ms",
-# "reverb_fb", "reverb_damp", "raw".
+# "reverb_fb", "reverb_damp", "gate_db", "gate_ms", "raw".
 
 
 @dataclass(frozen=True)
@@ -76,7 +81,7 @@ class Register:
 
 REGISTERS = {
     # control: bit 0 distortion, 1 soft, 2 tremolo, 3 tone, 4 delay, 5 mod delay,
-    # 6 reverb, 7 PC
+    # 6 reverb, 7 PC, 8 noise gate
     "control": Register(0x00, "bits"),
     "out_gain": Register(0x01, "q3_13"),
     "drive_gain": Register(0x02, "q3_13"),
@@ -95,6 +100,8 @@ REGISTERS = {
     "reverb_feedback": Register(0x11, "reverb_fb"),  # 0.0 .. 0.98 (room size; Q1.15)
     "reverb_damp": Register(0x12, "reverb_damp"),  # 0.0 .. 0.4 (darker tail; Q1.15)
     "reverb_mix": Register(0x13, "q1_15"),  # 0.0 dry .. 1.0 reverb only
+    "gate_threshold": Register(0x14, "gate_db"),  # dBFS it opens at; register = open level / 4
+    "gate_fade": Register(0x15, "gate_ms"),  # ms from 1.0 to 0 once shut; register = g step
     "version": Register(0x7F, "raw", read_only=True),  # ctrl_regs version, fixed in the bitstream
 }
 
@@ -115,13 +122,14 @@ LIVE_BITS = {
     "delay_on": 9,
     "mod_delay_on": 10,
     "reverb_on": 11,
+    "gate_on": 12,
 }
 
 # The control register (0x00, written by the PC), bit by bit: name -> bit
 # number. What the PC asks for; the board only follows it while pc_control
 # is 1. Not the live layout (delay is bit 4 here, bit 9 there).
-# delay, mod_delay and reverb have no board switch, so they only run under
-# PC control.
+# delay, mod_delay, reverb and gate have no board switch, so they only run
+# under PC control. gate is bit 8: added after bits 0..7 were taken.
 # Used by the web app (PUT /api/control/{bit}).
 CONTROL_BITS = {
     "distortion": 0,
@@ -132,12 +140,15 @@ CONTROL_BITS = {
     "mod_delay": 5,  # PC only: no switch
     "reverb": 6,  # PC only: no switch
     "pc_control": 7,  # 1 = the PC decides, 0 = the board's switches decide
+    "gate": 8,  # PC only: no switch
 }
 
-# The settings, in signal order (gain, tremolo, mod delay, delay, reverb): the order
+# The settings, in signal order (gate, gain, tremolo, mod delay, delay, reverb): the order
 # fx.py status and the web page show them in. A list, not a tuple: a test
 # compares it with == to a list.
 SETTINGS = [
+    "gate_threshold",
+    "gate_fade",
     "out_gain",
     "drive_gain",
     "threshold",
@@ -196,6 +207,8 @@ FORMATS = {
     "mod_ms": Format("ms", 2),  # mod_base, mod_depth: 1.00 ms (flanger bases go below 1 ms)
     "reverb_fb": Format("", 2),  # reverb_feedback: 0.84
     "reverb_damp": Format("", 2),  # reverb_damp: 0.20
+    "gate_db": Format("dBFS", 1),  # gate_threshold: -60.0 dBFS
+    "gate_ms": Format("ms", 1),  # gate_fade: 42.7 ms (16 reads back as 42.67)
     "raw": Format("", 0),  # printed as an integer: decimals unused
 }
 
@@ -592,6 +605,91 @@ def limited_q1_15(x: float, top: float, what: str) -> int:
     return q
 
 
+# --- Stage 6 conversions: the noise gate (user to write) --------------------
+# The same maths as top's generics (g_gate_threshold_dbfs, g_gate_fade_ms),
+# in Python, plus the way back. Check against top: -60 dBFS -> 2097,
+# 42.7 ms -> 16 (and top_tb's -40 dBFS -> 20972, 10 ms -> 68).
+# TODO (user) decide, and write in the docstrings, what happens at 0:
+#   - a threshold register of 0 opens on any signal: the gate never
+#     shuts (-inf dBFS). Refuse it, or allow it?
+#   - a fade step of 0 never fades: once shut, g stays where it was. And
+#     0 ms would divide by zero (a ZeroDivisionError, which callers don't
+#     catch: it must be a ValueError).
+#   raw_to_number feeds the web app's JSON, which has no -inf / inf: if a
+#   board can hold 0, the way back needs an answer for it too.
+
+
+def db_to_gate_reg(db: float) -> int:
+    """Convert a gate threshold in dBFS to the 16-bit value for register 0x14.
+
+    The gate opens when its envelope passes the register << 2
+    (GATE_THRESHOLD_SHIFT), in units where 2**23 is full scale.
+
+    Args:
+        db: the open level in dBFS, e.g. -60.0 (0 dBFS = full scale).
+
+    Returns:
+        The 16-bit value to send.
+
+    Raises:
+        ValueError: the register would be outside 16 bits (about -30 dBFS
+            is the top).
+    """
+    # TODO (user): 10 ** (db / 20) is the level as a fraction of full scale;
+    # x 2**23, then >> GATE_THRESHOLD_SHIFT (divide by 4), round once.
+    # Range check on the rounded value, as feedback_to_q1_15 does.
+    raise NotImplementedError("db_to_gate_reg: user to write")
+
+
+def gate_reg_to_db(value: int) -> float:
+    """Convert a 16-bit gate threshold read back from the FPGA to dBFS.
+
+    Args:
+        value: the 16-bit value, 0 .. 0xFFFF.
+
+    Returns:
+        The open level in dBFS (2097 -> about -60.0).
+    """
+    # TODO (user): the reverse: value x 4 / 2**23 is the fraction of full
+    # scale, then 20 x log10. And value 0 (see the note above).
+    raise NotImplementedError("gate_reg_to_db: user to write")
+
+
+def fade_ms_to_reg(ms: float) -> int:
+    """Convert a gate fade time in ms to the 16-bit step for register 0x15.
+
+    Once the gate shuts, its gain g falls from 1.0 (GATE_ONE = 32768) by
+    this step every sample, so the step is 32768 / (the fade in samples).
+
+    Args:
+        ms: the fade from 1.0 to 0, in ms, e.g. 42.7.
+
+    Returns:
+        The 16-bit value to send.
+
+    Raises:
+        ValueError: the step would be outside 16 bits (a very short fade),
+            or (your choice) a fade too long to be a step of 1.
+    """
+    # TODO (user): ms -> samples (SAMPLE_RATE), then GATE_ONE / samples,
+    # round once. Mind 0 and negative ms.
+    raise NotImplementedError("fade_ms_to_reg: user to write")
+
+
+def reg_to_fade_ms(value: int) -> float:
+    """Convert a 16-bit gate fade step read back from the FPGA to ms.
+
+    Args:
+        value: the 16-bit step, 0 .. 0xFFFF.
+
+    Returns:
+        The fade in ms (16 -> about 42.67).
+    """
+    # TODO (user): the reverse: GATE_ONE / value is the fade in samples, then
+    # ms. And value 0 (see the note above).
+    raise NotImplementedError("reg_to_fade_ms: user to write")
+
+
 # --- Step 4: the command line (written by Claude: plumbing, not DSP) ---------
 
 
@@ -633,6 +731,10 @@ def to_raw(fmt: str, text: str) -> int:
         return limited_q1_15(float(text), REVERB_FEEDBACK_MAX, "reverb feedback")
     if fmt == "reverb_damp":
         return limited_q1_15(float(text), REVERB_DAMP_MAX, "reverb damping")
+    if fmt == "gate_db":
+        return db_to_gate_reg(float(text))
+    if fmt == "gate_ms":
+        return fade_ms_to_reg(float(text))
     value = int(text, 0)  # base from the prefix: 0x.. hex, 0b.. binary, else decimal
     if not 0 <= value <= 0xFFFF:
         raise ValueError(f"{text} is not a 16-bit value")
@@ -669,6 +771,10 @@ def raw_to_number(fmt: str, value: int) -> float:
         return q1_15_to_depth(value)  # same scaling as the depth
     if fmt == "mod_ms":
         return reg_to_mod_ms(value)
+    if fmt == "gate_db":
+        return gate_reg_to_db(value)
+    if fmt == "gate_ms":
+        return reg_to_fade_ms(value)
     raise ValueError(f"no number for format {fmt!r}")  # bits, raw, or a typo
 
 
@@ -688,7 +794,7 @@ def from_raw(fmt: str, value: int) -> str:
     """
     # Not decimal numbers: FORMATS' decimals don't apply.
     if fmt == "bits":
-        return f"0b{value:012b}"  # 12 binary digits (bits 0..11): easy to see which are on
+        return f"0b{value:013b}"  # 13 binary digits (bits 0..12): easy to see which are on
     if fmt == "raw":
         return str(value)
 
@@ -721,6 +827,7 @@ def show_status(port: Port) -> None:
 
     print(f"guitar-fx version {version}")
     print(f"control:    {'PC' if is_set('pc_control') else 'switches'}")
+    print(f"gate:       {on('gate_on')} (PC only)")
     kind = "soft" if is_set("soft_clip") else "hard"
     print(f"distortion: {on('distortion_on')} ({kind} clip)")
     print(f"tremolo:    {on('tremolo_on')}")
@@ -877,7 +984,7 @@ def self_test() -> None:
     write_reg(fake, 0x03, 0x1234)
     assert read_reg(fake, 0x03) == 0x1234
     assert read_reg(fake, 0x01) == 0x1000  # out_gain written above
-    assert read_reg(fake, 0x7F) == 5  # version (5: the reverb registers)
+    assert read_reg(fake, 0x7F) == 6  # version (6: the noise gate registers)
     print("write_reg / read_reg ok")
 
     # Step 4: helpers.
@@ -996,8 +1103,7 @@ def self_test() -> None:
     assert from_raw("reverb_fb", 27525) == "0.84"  # FORMATS: 2 places
     fake = FakeFpga()
     assert [read_reg(fake, r) for r in range(0x11, 0x14)] == [27525, 6554, 8192]
-    assert read_reg(fake, 0x7F) == 5  # ctrl_regs version 5
-    for unused in (0x0E, 0x0F, 0x14):  # kept free so the reverb's three stay together
+    for unused in (0x0E, 0x0F):  # kept free so the reverb's three stay together
         try:
             read_reg(fake, unused)
             raise AssertionError(f"register 0x{unused:02X} did not NAK")
@@ -1010,6 +1116,41 @@ def self_test() -> None:
     write_reg(fake, 0x11, to_raw("reverb_fb", "0.9"))
     assert from_raw("reverb_fb", read_reg(fake, 0x11)) == "0.90"  # 29491 / 32768 = 0.89999
     print("reverb feedback / damp / mix ok")
+
+    # Stage 6: the noise gate. The plumbing first (no conversions needed).
+    fake = FakeFpga()
+    assert read_reg(fake, 0x7F) == 6  # ctrl_regs version 6
+    assert [read_reg(fake, r) for r in (0x14, 0x15)] == [2097, 16]  # top's defaults
+    try:
+        read_reg(fake, 0x16)  # the first unused register after the gate's
+        raise AssertionError("register 0x16 did not NAK")
+    except RuntimeError:
+        pass
+    write_reg(fake, 0x00, 0x100)  # gate bit without PC control: still off
+    assert read_reg(fake, 0x10) & 0x1000 == 0
+    write_reg(fake, 0x00, 0x180)  # PC control + gate
+    assert read_reg(fake, 0x10) == 0x1080  # gate on (bit 12), PC (bit 7)
+    assert from_raw("bits", 0x1080) == "0b1000010000000"  # 13 digits: bit 12 shows
+    print("noise gate registers / bits ok")
+    # The conversions (user's): top's numbers both ways.
+    assert db_to_gate_reg(-60.0) == 2097  # top's default
+    assert db_to_gate_reg(-40.0) == 20972  # top_tb's
+    assert abs(gate_reg_to_db(2097) - -60.0) < 0.01
+    assert fade_ms_to_reg(42.7) == 16  # top's default
+    assert fade_ms_to_reg(10.0) == 68  # top_tb's
+    assert abs(reg_to_fade_ms(16) - 42.667) < 0.001
+    assert from_raw("gate_db", 2097) == "-60.0 dBFS"
+    assert from_raw("gate_ms", 16) == "42.7 ms"
+    for fmt, bad in (("gate_db", "-30"), ("gate_db", "0"), ("gate_ms", "0.01"), ("gate_ms", "-5")):
+        try:
+            to_raw(fmt, bad)  # over 16 bits (-30 dBFS: 66 318; 0.01 ms: 68 267), or negative
+            raise AssertionError(f"{fmt} {bad} did not raise")
+        except ValueError:
+            pass
+    # TODO (user): once you've decided about 0 (see stage 6's note), add
+    # checks for it here: db_to_gate_reg(-200.0), fade_ms_to_reg(0.0),
+    # fade_ms_to_reg(5000.0), gate_reg_to_db(0), reg_to_fade_ms(0).
+    print("noise gate threshold / fade ok")
 
 
 if __name__ == "__main__":

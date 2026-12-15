@@ -48,8 +48,10 @@ class FakeFpga:
             0x11: 27525,  # reverb feedback 0.84
             0x12: 6554,  # reverb damp 0.2
             0x13: 8192,  # reverb mix 0.25
+            0x14: 2097,  # gate threshold -60 dBFS
+            0x15: 16,  # gate fade 42.7 ms
         }
-        self.version = 5
+        self.version = 6
         self.switches = 0b0000  # SW3 SW2 SW1 SW0, as on the board
         self._rx: list[int] = []  # bytes of the command being received
         self._tx = bytearray()  # reply bytes waiting to be read
@@ -94,10 +96,11 @@ class FakeFpga:
     def _live(self) -> int:
         """Register 0x10: the live state (effects, switches, PC control).
 
-        Bits: effects 0..3, SW0..SW2 4..6, PC 7, SW3 8, delay 9, mod 10, reverb 11.
+        Bits: effects 0..3, SW0..SW2 4..6, PC 7, SW3 8, delay 9, mod 10, reverb 11,
+        gate 12.
 
-        The delay, the mod delay and the reverb have no switch: each is on
-        only under PC control with its bit (4, 5, 6) set.
+        The delay, the mod delay, the reverb and the gate have no switch:
+        each is on only under PC control with its bit (4, 5, 6, 8) set.
 
         Returns:
             The 16-bit live-state value.
@@ -108,6 +111,7 @@ class FakeFpga:
         delay = (self.regs[0x00] >> 4) & 1 if pc else 0
         mod = (self.regs[0x00] >> 5) & 1 if pc else 0
         reverb = (self.regs[0x00] >> 6) & 1 if pc else 0
+        gate = (self.regs[0x00] >> 8) & 1 if pc else 0
         return (
             fx
             | ((sw & 0b111) << 4)
@@ -116,6 +120,7 @@ class FakeFpga:
             | (delay << 9)
             | (mod << 10)
             | (reverb << 11)
+            | (gate << 12)
         )
 
     def _reply(self, data: bytes) -> None:
