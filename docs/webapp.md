@@ -450,6 +450,100 @@ removed, a stray write to 0x01 on the board: all caught.
 
 - **Presets** (decided 2026-12-06: not in version 1): save the current
   settings under a name ("Shimmer") and load them again. Needs a file on
-  the server (e.g. JSON) to keep them between runs.
+  the server (e.g. JSON) to keep them between runs. **Started 2026-12-15:
+  section 10.**
 - **WebSocket** for the live state, replacing the 1 s status poll (Q6.3).
 - ~~**Home network** (Q1.2), after Q5.1.~~ Done 2026-12-15: `--lan` (section 5).
+
+## 10. Presets (version 2, started 2026-12-15, branch `webapp-presets`)
+
+A preset is a named sound: which effects are on and their settings,
+saved on the server and loaded again with one press, the way a gigging
+player switches from "Clean verse" to "Lead" between songs. Built from
+`main` (ctrl_regs v5); the noise gate (v6, `effect-noise-gate`) joins
+when both are merged, which should need no preset code: everything below
+works from `fx.SETTINGS` and `fx.CONTROL_BITS`, not a list of its own.
+
+Questions as before: **Q** with a `?`, a proposal after each. Answer them
+before any code is written.
+
+**What a preset holds**
+
+Q10.1 Which settings go in a preset? Proposal: **the effect switches
+(control bits 0 .. 6, and 8 later) and every effect setting, but not
+`out_gain` and not PC control.** `out_gain` is about what the output is
+plugged into (the PC's mic input, an amp), not the sound, so changing
+presets shouldn't change it; PC control must be on for a preset to mean
+anything, so loading one turns it on. ?
+
+Q10.2 Saved in units or raw registers? Proposal: **units, as fx.py's
+text takes them** (`{"delay_time": "250", "reverb_mix": "0.25", ...}`,
+`to_raw` converts on loading). Readable and hand-editable, and it
+survives a register format change (the delay register moving from
+samples to something else wouldn't break old presets). Raw values are
+exact but meaningless to read. ?
+
+Q10.3 A preset saved before a setting existed (e.g. no gate settings):
+leave that setting as it is on the board, or set the reset default?
+Proposal: **leave it**, and say so in the reply ("not in this preset:
+gate_threshold, gate_fade"). A setting the preset has but the board
+doesn't (an older bitstream): skip it, and say so too. ?
+
+**Where they live**
+
+Q10.4 One JSON file on the server: where, and in git or not? Proposal:
+**`webapp/presets.json`, ignored by git** (your sounds, not the code's),
+plus a few **built-in presets in the code** that can't be deleted or
+overwritten (e.g. "Clean", "Crunch", "Hall", from record_effects.py's
+list), so a fresh checkout isn't empty. ?
+
+Q10.5 Writing the file safely: a crash halfway through a write must not
+lose every preset. Proposal: write a new file next to it, then rename it
+over the old one (a rename is all or nothing). ?
+
+**Loading**
+
+Q10.6 Loading writes ~20 registers (about 20 ms over the UART). In what
+order, so you don't hear a half-changed sound? Proposal: **the settings
+first, the control register (which effects are on) last**, all in one
+locked block so the page's status poll can't read halfway. Clicks while
+a setting jumps (a delay time changing under a running echo) are left
+for the board to show; the switches already click today. ?
+
+Q10.7 After loading, read every register back and reply with what the
+board really holds (Q4.3, as every PUT does)? Proposal: **yes**, the
+same shape as `/api/status`, so the page just redraws. ?
+
+**API** (first draft, after Q10.1 .. Q10.7)
+
+```
+GET    /api/presets               names: built-in first, then yours
+GET    /api/presets/{name}        one preset's contents
+PUT    /api/presets/{name}        save what the board holds now under this name
+POST   /api/presets/{name}/load   write it to the board, reply with the status
+DELETE /api/presets/{name}        delete one of yours (built-ins: 403)
+```
+
+Q10.8 Saving: from what the board holds (read it all back) or from what
+the page sends? Proposal: **from the board**, so a preset is always
+something you heard. ?
+
+Q10.9 Names: which characters, how long, case? Proposal: **1 .. 30
+characters, letters, digits, space, `-` and `_`**, kept as typed, but
+"Hall" and "hall" count as the same name (no two presets that look
+alike). Saving over an existing name: the page asks first. ?
+
+**The page**
+
+Q10.10 Where on the page? Proposal: **a "Presets" bar under the PC
+control switch:** a drop-down of names, **Load**, **Save as...** (asks
+for a name), **Delete** (asks to be sure; greyed out for built-ins). The
+loaded preset's name is shown until a setting is changed by hand, then
+"(changed)". ?
+
+**Later, not now**
+
+- Next / previous preset from a board button or the rotary encoder (the
+  real gig use: hands on the guitar).
+- `fx.py preset load Hall` from the command line (needs the server not
+  running, as every fx.py command does).
