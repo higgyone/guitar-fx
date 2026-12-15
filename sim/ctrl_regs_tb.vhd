@@ -597,7 +597,7 @@ begin
         write_reg(16#11#, 27000);
         write_reg(16#13#, 16#2000#);
         check_reverb("reverb 27000, 0, 0.25", 27000, 0, 16#2000#);
-        -- noise gate: -50 dBFS (6631), a fast fade (300: 109 samples)
+        -- noise gate: 6631 (about -50 dBFS), a fast fade (300: 109 samples)
         write_reg(16#14#, 6631);
         write_reg(16#15#, 300);
         check_read(16#14#, 6631);

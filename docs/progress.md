@@ -425,9 +425,29 @@ rule (it needs dB maths: a log table or a divide). No Block RAM.
   top caught; the drive gain and soft clip left on `s_rx_sample` (the
   user's first-draft slip) are caught only by modes 9 / 10, the reason
   they exist.
-- **Next: fx.py** (version 6, registers 0x14 / 0x15, control bit 8, live
-  bit 12), then the web app, then the board: Vivado (top_tb in xsim too),
-  measure the hiss for the default threshold.
+- ✅ `model/fx.py` stage 6 (2026-12-15; plumbing and skeleton by Claude,
+  `db_to_gate_reg` by the user, the other three conversions finished by
+  Claude on request): `gate_threshold` 0x14 in dBFS (`db_to_gate_reg` /
+  `gate_reg_to_db`, -132 .. -30 dBFS), `gate_fade` 0x15 in ms
+  (`fade_ms_to_reg` / `reg_to_fade_ms`, 0.0105 .. 1365 ms), control bit
+  8, live bit 12, version 6, `status` gate line, `bits` 13 digits;
+  fake_fpga v6; uart.md "ctrl_regs v6". **0 refused both ways in** (a
+  threshold of 0 never shuts, a step of 0 never fades: bit 8 turns the
+  gate off), and **a read-back never raises**: a 0 on the board shows as
+  the nearest real setting, so one odd register can't break `status` or
+  the web page. Slips (user): rounded then shifted (`round(x) >> 2`:
+  -40 dBFS gave 20971, not top's 20972; divide inside one `round`); a
+  range check copied from `limited_q1_15` (`top` undefined), then
+  `2**15` as the 16-bit top. Self-test passes.
+- ✅ Web app (Claude): a "Noise gate" card first on the page (switch,
+  threshold slider -96 .. -31 dBFS, fade 2 .. 340 ms: long fades are
+  coarse, step 2 = 341 ms, step 1 = 683 ms); tests for the gate bit
+  under PC control only and the two settings in dBFS / ms; 151 tests
+  pass. Tried in the browser with the fake: version 6, the gate card,
+  switch -> running on, -50 -> -50.0 dBFS.
+- **Next: the board** (Vivado on the other PC): build, top_tb in xsim,
+  then listen: measure the hiss with the gate off to pick the default
+  threshold (-60 dBFS for now), and try the fade.
 
 ## Effect #8: reverb — merged (PR #53, 2026-12-11), on the board, in flash
 
