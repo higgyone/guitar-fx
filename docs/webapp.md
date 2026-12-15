@@ -277,7 +277,11 @@ WebSocket can replace it later.
 Q6.4 PC control (control bit 7): when you touch a setting, should the app
 turn on PC control by itself, or show a clear "PC / switches" toggle?
 **Decided 2026-12-06: a clear "PC / Switches" toggle** at the top of the
-page; the app never takes control by itself.
+page. **Changed 2026-12-15: the server turns PC control on as it starts**
+(only bit 7; the effect bits stay, all off after a reset), so the page's
+switches work at once, from the phone too. `--switches` leaves the
+board's switches in charge. The toggle stays; touching a setting still
+never takes control.
 
 Q6.5 With `input`, each PUT reply carries the read-back value (Q4.3).
 If the page moves the slider to each reply, an older reply can arrive

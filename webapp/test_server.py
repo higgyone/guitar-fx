@@ -236,6 +236,29 @@ def test_start_up_is_quiet_when_versions_match(capsys: pytest.CaptureFixture) ->
     assert "WARNING" not in capsys.readouterr().out
 
 
+def test_start_up_takes_pc_control(fake: FakeFpga, capsys: pytest.CaptureFixture) -> None:
+    """take_pc_control() (run at start-up unless --switches) sets bit 7 and only bit 7."""
+    fake.regs[0x00] = 0x0005  # distortion + tremolo already set: they must stay
+    server.take_pc_control()
+    assert fake.regs[0x00] == 0x0085
+    assert "PC control on" in capsys.readouterr().out
+    assert client.get("/api/status").json()["live"]["pc_control"] is True
+
+
+def test_start_up_pc_control_twice_changes_nothing(fake: FakeFpga) -> None:
+    """Already under PC control (a server restart): the register stays as it was."""
+    fake.regs[0x00] = 0x0181
+    server.take_pc_control()
+    assert fake.regs[0x00] == 0x0181
+
+
+def test_start_up_pc_control_with_no_board_only_warns(capsys: pytest.CaptureFixture) -> None:
+    """A board that doesn't answer: a warning, and the server still starts."""
+    server.port = SilentPort()
+    server.take_pc_control()
+    assert "WARNING: couldn't turn PC control on" in capsys.readouterr().out
+
+
 def test_unknown_register_is_404_and_never_reaches_the_board(fake: FakeFpga) -> None:
     """An unknown name is refused by the server itself, with a verbose reply."""
     reply = client.get("/api/registers/reverb_size")

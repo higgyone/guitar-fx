@@ -9,6 +9,8 @@ Run (repo root, PowerShell):
     .venv\Scripts\python webapp\server.py --fake          (no board: fake FPGA)
     .venv\Scripts\python webapp\server.py                (the Arty, found by its USB IDs)
     .venv\Scripts\python webapp\server.py --port COM15    (the Arty, port picked by hand)
+The server turns PC control on as it starts (Q6.4), so the page's effect
+switches work at once; add --switches to leave the board's switches in charge.
 then open http://127.0.0.1:8000 in a browser. http://127.0.0.1:8000/docs
 lists every endpoint and lets you try them by hand (not with --lan: /docs
 then needs the token, which a browser can't add by itself).
@@ -672,6 +674,32 @@ def check_version() -> None:
         print("*" * 70)
 
 
+def take_pc_control() -> None:
+    """Turn PC control on at start-up (control bit 7), unless --switches.
+
+    Decided 2026-12-15 (docs/webapp.md Q6.4): the server starts in charge,
+    so the page's effect switches work straight away. Only bit 7 changes:
+    the effect bits stay as they are (after a reset all 0, so the pedal
+    goes clean until an effect is turned on). The board's own switches
+    stop counting until PC control is turned off again (the page's
+    toggle, or --switches next time). A board that doesn't answer gets a
+    warning, not a stop: the page shows the problem too.
+    """
+    reg = fx.REGISTERS["control"].addr
+    try:
+        with port_lock:
+            old = fx.read_reg(port, reg)
+            fx.write_reg(port, reg, old | 1 << fx.CONTROL_BITS["pc_control"])
+            after = fx.read_reg(port, reg)  # read back: what the board really holds
+    except (RuntimeError, OSError) as err:
+        print(f"WARNING: couldn't turn PC control on: {err}")
+        return
+    if after >> fx.CONTROL_BITS["pc_control"] & 1:
+        print("PC control on: the page's switches decide (--switches keeps the board's)")
+    else:
+        print(f"WARNING: PC control didn't stick (control reads 0x{after:04X})")
+
+
 def open_to_lan() -> None:
     """Get ready for --lan: allow the PC's own addresses, make a token, print how to connect.
 
@@ -734,6 +762,11 @@ def main() -> None:
         action="store_true",
         help="also listen on the home network (for the phone), with a token; default: this PC only",
     )
+    parser.add_argument(
+        "--switches",
+        action="store_true",
+        help="leave the board's switches in charge (default: turn PC control on at start-up)",
+    )
     args = parser.parse_args()
 
     if args.fake:
@@ -744,6 +777,8 @@ def main() -> None:
         port = fx.open_port(args.port)  # --port, or the Arty found by its USB IDs
 
     check_version()
+    if not args.switches:
+        take_pc_control()
 
     if args.lan:
         open_to_lan()
