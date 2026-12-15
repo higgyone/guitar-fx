@@ -108,6 +108,18 @@ SLIDERS = {
     "reverb_mix": (0.0, 1.0, 0.01),
 }
 
+# Decimal places the page shows, where fewer than fx.FORMATS' are enough:
+# no more than the slider's step uses (drive_gain moves in 0.01s, so
+# "2.00", not "2.0000"). fx.FORMATS keeps more for fx.py, because one format
+# covers several registers (out_gain shares drive_gain's, and goes down to
+# 0.001). The feedbacks keep 3 on purpose: fx.FORMATS' comment.
+PAGE_DECIMALS = {
+    "out_gain": 3,  # slider step 0.001
+    "drive_gain": 2,  # 0.01
+    "threshold": 3,  # 0.001
+    "delay_time": 0,  # 1 ms
+}
+
 app = FastAPI(title="guitar-fx")
 
 # Set once at start-up by main(): the open serial port, or the fake FPGA.
@@ -470,16 +482,31 @@ def shown(name: str, raw: int) -> dict:
         raw: the 16-bit value read from the board.
 
     Returns:
-        {"value": number in the unit, rounded to fx.FORMATS' places,
-         "unit": "Hz" / "ms" / "", "text": fx.py's text, "raw": raw}.
-        "bits" and "raw" registers aren't scaled: value is the raw number.
+        {"value": number in the unit, rounded to page_decimals' places,
+         "unit": "Hz" / "ms" / "", "text": the number with those places and
+         the unit ("2.00", "250 ms"), "raw": raw}. "bits" and "raw"
+        registers aren't scaled: value is the raw number, text fx.py's.
     """
     fmt = fx.REGISTERS[name].fmt
     if fmt in ("bits", "raw"):
-        value: float = raw
-    else:
-        value = round(fx.raw_to_number(fmt, raw), fx.FORMATS[fmt].decimals)
-    return {"value": value, "unit": fx.FORMATS[fmt].unit, "text": fx.from_raw(fmt, raw), "raw": raw}
+        return {"value": raw, "unit": "", "text": fx.from_raw(fmt, raw), "raw": raw}
+    places = page_decimals(name)
+    number = fx.raw_to_number(fmt, raw)
+    unit = fx.FORMATS[fmt].unit
+    text = f"{number:.{places}f} {unit}".rstrip()
+    return {"value": round(number, places), "unit": unit, "text": text, "raw": raw}
+
+
+def page_decimals(name: str) -> int:
+    """The decimal places the page shows for a register (PAGE_DECIMALS, else fx.FORMATS').
+
+    Args:
+        name: a key of fx.REGISTERS.
+
+    Returns:
+        e.g. 2 for drive_gain.
+    """
+    return PAGE_DECIMALS.get(name, fx.FORMATS[fx.REGISTERS[name].fmt].decimals)
 
 
 def decode_bits(value: int, bits: dict[str, int]) -> dict[str, bool]:
@@ -525,7 +552,7 @@ def list_registers() -> list[dict]:
                 "format": register.fmt,
                 "read_only": register.read_only,
                 "unit": fx.FORMATS[register.fmt].unit,
-                "decimals": fx.FORMATS[register.fmt].decimals,  # the page's box shows this many
+                "decimals": page_decimals(name),  # the page's box shows this many
                 "slider": slider,
             }
         )

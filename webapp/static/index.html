@@ -29,6 +29,25 @@
         [role="group"] input[type="number"] {
             max-width: 7em;
         }
+        /* The PC control switch with its round "i" button beside it. */
+        .switch-row {
+            display: flex;
+            align-items: center;
+            gap: 0.6em;
+        }
+        .switch-row label {
+            margin-bottom: 0;
+        }
+        .info-button {
+            width: 1.7em;
+            height: 1.7em;
+            padding: 0;
+            margin: 0;
+            border-radius: 50%;
+            font-size: 0.8em;
+            font-weight: bold;
+            line-height: 1;
+        }
     </style>
 </head>
 <body>
@@ -42,12 +61,16 @@
             </p>
             <!-- Empty unless the board's version differs from fx.py's. -->
             <p><strong id="page-version-warning"></strong></p>
-            <!-- The PC / Switches toggle (Q6.4); app.js puts the switch in. -->
-            <div id="page-pc-switch"></div>
-            <small>
-                PC control on: the effects follow the switches below (after a reset
-                that is all off, so the pedal goes clean). Off: the board's switches
-                decide, and chorus, delay and reverb can't run (they have no board switch).
+            <!-- The PC / Switches toggle (Q6.4); app.js puts the switch in. The
+                 "i" button shows or hides what it means (app.js). -->
+            <div class="switch-row">
+                <div id="page-pc-switch"></div>
+                <button id="pc-info" type="button" class="info-button secondary outline"
+                    aria-expanded="false" aria-controls="pc-help" title="What is PC control?">i</button>
+            </div>
+            <small id="pc-help" hidden>
+                On: this page picks the effects. Off: the board's switches do, and
+                chorus, delay and reverb can't run (no switch).
             </small>
             <!-- Presets (docs/webapp.md section 10): app.js fills the drop-down
                  and wires up the buttons. type="button": not a form's submit. -->

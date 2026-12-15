@@ -77,7 +77,13 @@ every session (either PC); update it at the end.**
   pushes changes (a change in one tab shows in another in ~10 ms);
   Origin + token checks; 17 new tests (191 in all); tried in two browser
   tabs. Needs `pip install -r model\requirements.txt` (adds
-  websockets). Not yet on the phone or the board. History below.
+  websockets). Tried on the iPhone by the user (fake): live updates show.
+  Then (user's asks): the PC control help behind an "i" button, names
+  without underscores ("drive gain"), and no unused decimal places
+  (`server.PAGE_DECIMALS`: drive gain 2.00, out gain / threshold 3,
+  delay time whole ms; a test checks every setting against its slider
+  step; the feedbacks keep 3 on purpose). Not yet on the board. History
+  below.
   **Presets (version 2) built 2026-12-15** (Claude, branch
   `webapp-presets`, [webapp.md](webapp.md) section 10): save / load /
   delete named sounds from a bar under PC control; kept in

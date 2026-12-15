@@ -101,6 +101,12 @@ const SENDING = {};
 // 5 s keep-alive. So when the reply is in, the setting is shown from this.
 let lastStatus = null;
 
+// A register or bit name as the page shows it: "drive_gain" -> "drive gain".
+// Only on the page: the server and fx.py keep the underscores.
+function pretty(name) {
+    return name.replaceAll("_", " ");
+}
+
 // Make one element with some text in it. textContent (not innerHTML) puts
 // the text in as plain text, so nothing in it can be taken as HTML.
 function makeElement(tag, text, id) {
@@ -180,7 +186,7 @@ function makeSetting(name) {
     SENDING[name] = { inFlight: false, waiting: null, dragging: false, lastWrites: 0 };
 
     const block = document.createElement("div");
-    const line = makeElement("label", `${name}${unit}: `);
+    const line = makeElement("label", `${pretty(name)}${unit}: `);
     line.appendChild(makeElement("strong", "?", `setting-${name}`));
     block.appendChild(line);
 
@@ -194,7 +200,7 @@ function makeSetting(name) {
     slider.max = info.slider.max;
     slider.step = info.slider.step;
     slider.disabled = true;
-    slider.setAttribute("aria-label", name);
+    slider.setAttribute("aria-label", pretty(name));
 
     const box = document.createElement("input");
     box.type = "number";
@@ -202,7 +208,7 @@ function makeSetting(name) {
     box.step = "any"; // the number box takes anything fx.py accepts, not just slider steps
     box.inputMode = "decimal"; // the iPhone shows a number pad with a "." key
     box.disabled = true;
-    box.setAttribute("aria-label", `${name} value`);
+    box.setAttribute("aria-label", `${pretty(name)} value`);
 
     // Slider: send on every move, and copy the value into the box as you go.
     // dragging: set on press; cleared on "change" (fires on release), on
@@ -265,9 +271,9 @@ async function sendSetting(name, text) {
         state.lastWrites = result.body.writes;
         // The read-back goes in the label only (Q6.5), never the slider.
         document.getElementById(`setting-${name}`).textContent = result.body.text;
-        action.textContent = `Last change: ${name} ${result.body.text}`;
+        action.textContent = `Last change: ${pretty(name)} ${result.body.text}`;
     } else {
-        action.textContent = `Last change FAILED: ${name} = ${text}: ${result.error}`;
+        action.textContent = `Last change FAILED: ${pretty(name)} = ${text}: ${result.error}`;
     }
 
     if (state.waiting !== null) {
@@ -492,9 +498,9 @@ async function setControlBit(bit, input) {
     input.dataset.busy = "no";
     if (result.ok) {
         showSwitches(result.body.control);
-        action.textContent = `Last change: ${bit} ${wanted}`;
+        action.textContent = `Last change: ${pretty(bit)} ${wanted}`;
     } else {
-        action.textContent = `Last change FAILED: ${bit} ${wanted}: ${result.error}`;
+        action.textContent = `Last change FAILED: ${pretty(bit)} ${wanted}: ${result.error}`;
     }
     // If it failed, the next pushed status puts the switch back to the board's value.
 }
@@ -687,10 +693,10 @@ async function loadPreset() {
     // Q10.3: say what the preset left alone, or the board didn't take.
     let note = "";
     if (body.not_in_preset.length > 0) {
-        note += ` Not in this preset (left as they were): ${body.not_in_preset.join(", ")}.`;
+        note += ` Not in this preset (left as they were): ${body.not_in_preset.map(pretty).join(", ")}.`;
     }
     if (body.not_on_board.length > 0) {
-        note += ` Not on this board (skipped): ${body.not_on_board.join(", ")}.`;
+        note += ` Not on this board (skipped): ${body.not_on_board.map(pretty).join(", ")}.`;
     }
     action.textContent = `Loaded preset ${body.preset}.${note}`;
 }
@@ -746,6 +752,16 @@ async function deletePreset() {
 }
 
 // Wire up the bar's buttons; the names come with the first good status.
+// The "i" button next to PC control: show or hide what it means.
+function setUpPcInfo() {
+    const button = document.getElementById("pc-info");
+    const help = document.getElementById("pc-help");
+    button.addEventListener("click", () => {
+        help.hidden = !help.hidden;
+        button.setAttribute("aria-expanded", String(!help.hidden));
+    });
+}
+
 function setUpPresets() {
     document.getElementById("preset-load").addEventListener("click", loadPreset);
     document.getElementById("preset-save").addEventListener("click", savePreset);
@@ -761,6 +777,7 @@ async function start() {
         await new Promise((resolve) => setTimeout(resolve, 3 * REFRESH_MS));
     }
     buildCards();
+    setUpPcInfo();
     setUpPresets();
     connectLive();
 }
