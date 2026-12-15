@@ -95,10 +95,9 @@ entity ctrl_regs is
         g_default_reverb_feedback : natural := 27525; -- Q1.15: 0.84 (Freeverb's room 0.5)
         g_default_reverb_damp     : natural := 6554;  -- Q1.15: 0.2 (Freeverb's damp 0.5 x 0.4)
         g_default_reverb_mix      : natural := 8192;  -- Q1.15: 0.25
-        -- TODO 1: g_default_gate_threshold : natural := ____; -- -60 dBFS (open = reg << 2)
-        --         g_default_gate_fade      : natural := ____; -- Q.15 per sample: 42.7 ms
-        --         and g_version below: 5 -> ___ (and its comment)
-        g_version : natural := 5 -- read back at 0x7F (5: the reverb registers)
+        g_default_gate_threshold  : natural := 2097;  -- -60 dBFS: open = reg << 2 = 8388 of 2**23
+        g_default_gate_fade       : natural := 16;    -- Q.15 per sample: 42.7 ms
+        g_version                 : natural := 6      -- read back at 0x7F (6: the noise gate registers)
     );
     port (
         clk   : in    std_logic; -- s_clk, 98.305 MHz
