@@ -34,17 +34,19 @@ Endpoints (docs/webapp.md section 4):
     PUT    /api/presets/{name}       save what the board holds now under this name
     POST   /api/presets/{name}/load  write a preset to the board; replies as /api/status
     DELETE /api/presets/{name}       delete one
+    WebSocket /ws                    the status, pushed as it changes (section 11)
 
 Values go out as a number + unit, rounded to fx.FORMATS' decimal places
 (Q4.3), with fx.py's text and the raw register next to them.
 
 Presets (section 10): webapp/presets.json, in git.
-Later (docs/webapp.md section 9): a WebSocket for the live state.
+Live state (section 11): the page's WebSocket /ws, polled once for every page.
 
 Plumbing, not DSP: written by Claude (CLAUDE.md allows non-DSP tooling).
 """
 
 import argparse
+import asyncio
 import io
 import ipaddress
 import json
@@ -54,13 +56,15 @@ import secrets
 import socket
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import qrcode
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictBool, StrictFloat, StrictInt, StrictStr
@@ -113,6 +117,13 @@ port: fx.Port | None = None
 # protocol is one command at a time, but FastAPI runs requests at the same
 # time; whoever holds the lock talks to the board, everyone else waits.
 port_lock = threading.Lock()
+
+# Every register write the server makes, counted (docs/webapp.md Q11.8).
+# Only changed by write_register, inside the lock; every status and every
+# write reply carries it, so the page can tell a status read before its
+# write (an older count) from one read after, and not put the old value
+# back for a moment. Starts again at 0 when the server does.
+write_count = 0
 
 # Who may talk to the server (docs/webapp.md Q5.1). main() sets both at
 # start-up; the defaults are the localhost-only server.
@@ -388,10 +399,42 @@ def board() -> Iterator[fx.Port]:
         ) from err
 
 
+def write_register(p: fx.Port, reg: int, value: int) -> None:
+    """Write one register, count it, and wake the live loop (call it inside "with board()").
+
+    Every write the server makes goes through here, so write_count counts
+    them all (Q11.8) and every page hears about it at once (Q11.1).
+
+    Args:
+        p: the port, from "with board() as p".
+        reg: register number.
+        value: 16-bit value.
+    """
+    global write_count
+    fx.write_reg(p, reg, value)
+    write_count += 1
+    wake_live_loop()
+
+
 def read_registers(
     names: list[str], optional: frozenset[str] = frozenset()
 ) -> dict[str, int | None]:
-    """Read several registers in one go, as one snapshot.
+    """Read several registers in one go, as one snapshot (read_registers_counted, less the count).
+
+    Args:
+        names: keys of fx.REGISTERS, already checked with check_name.
+        optional: names that may be missing (see read_registers_counted).
+
+    Returns:
+        {name: raw 16-bit value, or None for an optional one the board NAKed}.
+    """
+    return read_registers_counted(names, optional)[0]
+
+
+def read_registers_counted(
+    names: list[str], optional: frozenset[str] = frozenset()
+) -> tuple[dict[str, int | None], int]:
+    """Read several registers in one go, as one snapshot, with the write count.
 
     One "with board()" for all of them, so nothing else (a write from
     another tab) can land in the middle.
@@ -403,11 +446,12 @@ def read_registers(
             failing the whole read.
 
     Returns:
-        {name: raw 16-bit value, or None for an optional one the board NAKed},
-        in the order asked for.
+        ({name: raw 16-bit value, or None for an optional one the board
+        NAKed}, in the order asked for; write_count when they were read).
     """
     values: dict[str, int | None] = {}
     with board() as p:
+        writes = write_count  # inside the lock: no write can come between this and the reads
         for name in names:
             try:
                 values[name] = fx.read_reg(p, fx.REGISTERS[name].addr)
@@ -415,7 +459,7 @@ def read_registers(
                 if name not in optional:
                     raise
                 values[name] = None
-    return values
+    return values, writes
 
 
 def shown(name: str, raw: int) -> dict:
@@ -529,9 +573,10 @@ def put_register(name: str, body: ValueBody) -> dict:
         body: {"value": "8"}, in the register's unit (Hz for a rate).
 
     Returns:
-        {"register": name, "value", "unit", "text", "raw"}: what the board
-        holds after the write, which can differ a little from what was sent
-        (8 Hz is stored as 7.9994 Hz, shown rounded as 8.0).
+        {"register": name, "value", "unit", "text", "raw", "writes"}: what
+        the board holds after the write, which can differ a little from what
+        was sent (8 Hz is stored as 7.9994 Hz, shown rounded as 8.0);
+        writes: this write's number (Q11.8).
     """
     check_name(name)
     register = fx.REGISTERS[name]
@@ -570,9 +615,10 @@ def put_register(name: str, body: ValueBody) -> dict:
             },
         ) from err
     with board() as p:
-        fx.write_reg(p, register.addr, raw)
+        write_register(p, register.addr, raw)
         after = fx.read_reg(p, register.addr)  # what the board really holds
-    return {"register": name, **shown(name, after)}
+        writes = write_count  # this write's number: the page's Q11.8 check
+    return {"register": name, **shown(name, after), "writes": writes}
 
 
 @app.get("/api/status")
@@ -584,12 +630,15 @@ def get_status() -> dict:
          "live": {bit name: true / false}      what is really running,
          "control": {bit name: true / false}   what the PC asks for,
          "settings": {name: {value, unit, text, raw}, or null if the board
-                      doesn't have that register (see version_ok)}}.
+                      doesn't have that register (see version_ok)},
+         "writes": n   the server's write count when this was read (Q11.8)}.
     """
     # version, live and control are on every board; a setting the board
     # doesn't have (a bitstream older than fx.py) is null rather than a
     # failure, so the version warning still reaches the page.
-    values = read_registers(["version", "live", "control", *fx.SETTINGS], frozenset(fx.SETTINGS))
+    values, writes = read_registers_counted(
+        ["version", "live", "control", *fx.SETTINGS], frozenset(fx.SETTINGS)
+    )
     settings = {
         name: None if values[name] is None else shown(name, values[name]) for name in fx.SETTINGS
     }
@@ -600,6 +649,7 @@ def get_status() -> dict:
         "live": decode_bits(values["live"], fx.LIVE_BITS),
         "control": decode_bits(values["control"], fx.CONTROL_BITS),
         "settings": settings,
+        "writes": writes,  # write_count when this was read (Q11.8)
     }
 
 
@@ -646,9 +696,10 @@ def put_control_bit(bit: str, body: SwitchBody) -> dict:
     with board() as p:
         old = fx.read_reg(p, reg)
         new = old | mask if body.on else old & ~mask  # set or clear just this bit
-        fx.write_reg(p, reg, new)
+        write_register(p, reg, new)
         after = fx.read_reg(p, reg)  # read back (Q4.3): what the board really holds
-    return {"control": decode_bits(after, fx.CONTROL_BITS), "raw": after}
+        writes = write_count
+    return {"control": decode_bits(after, fx.CONTROL_BITS), "raw": after, "writes": writes}
 
 
 # --- Presets (docs/webapp.md section 10) -------------------------------------
@@ -930,7 +981,7 @@ def load_preset(name: str) -> dict:
     with board() as p:
         for setting, raw in raws.items():
             try:
-                fx.write_reg(p, fx.REGISTERS[setting].addr, raw)
+                write_register(p, fx.REGISTERS[setting].addr, raw)
             except fx.NakError:
                 not_on_board.append(setting)  # this bitstream doesn't have it
         reg = fx.REGISTERS["control"].addr
@@ -939,7 +990,7 @@ def load_preset(name: str) -> dict:
             if bit in effects:
                 mask = 1 << fx.CONTROL_BITS[bit]
                 control = control | mask if effects[bit] else control & ~mask
-        fx.write_reg(p, reg, control | 1 << fx.CONTROL_BITS["pc_control"])
+        write_register(p, reg, control | 1 << fx.CONTROL_BITS["pc_control"])
     return {
         "preset": preset["name"],
         "not_in_preset": not_in_preset,
@@ -966,6 +1017,235 @@ def delete_preset(name: str) -> dict:
         deleted = presets.pop(index)
         write_presets(presets)
     return {"deleted": deleted["name"]}
+
+
+# --- Live state over a WebSocket (docs/webapp.md section 11) ----------------
+# The board can't tell the PC anything by itself (the UART only answers), so
+# the server still polls it, but once for every page, and pushes the status
+# to each page over its WebSocket (Q11.1). The loop runs only while at least
+# one page is connected (Q11.2). Writes stay PUT / POST (Q11.4); each one
+# wakes the loop to read and push at once.
+
+LIVE_POLL_S = 0.2  # live + control registers this often (a board switch shows in 1/5 s)
+SETTINGS_POLL_S = 1.0  # every setting this often (they only change by a write)
+KEEPALIVE_S = 5.0  # push at least this often, changed or not (Q11.7)
+TOKEN_WAIT_S = 5.0  # the page's first message (the token) must come within this (Q11.6)
+
+# Close codes: 4000 .. 4999 are free for an application's own use. The page
+# tells them apart: 4401 shows the token box.
+CLOSE_REFUSED = 4403  # wrong Host or Origin (Q11.5)
+CLOSE_WRONG_TOKEN = 4401  # wrong, missing or late token (Q11.6)
+
+
+class LivePage:
+    """One connected page: the newest message waiting for it.
+
+    Only the newest waits (a slow phone skips the in-between ones, as the
+    sliders do with their PUTs): offer() replaces it, send_all() sends it.
+    """
+
+    def __init__(self) -> None:
+        """Start with nothing to send."""
+        self.newest: str | None = None
+        self.waiting = asyncio.Event()
+
+    def offer(self, text: str) -> None:
+        """Hand the page a new message (replacing one not yet sent).
+
+        Args:
+            text: the JSON message.
+        """
+        self.newest = text
+        self.waiting.set()
+
+    async def send_all(self, websocket: WebSocket) -> None:
+        """Send each newest message as it comes, until the connection fails.
+
+        Args:
+            websocket: this page's connection.
+        """
+        while True:
+            await self.waiting.wait()
+            self.waiting.clear()
+            await websocket.send_text(self.newest)
+
+
+live_pages: set[LivePage] = set()
+live_task: asyncio.Task | None = None  # the poll loop, while it runs
+live_loop: asyncio.AbstractEventLoop | None = None  # the event loop it runs on
+live_wake: asyncio.Event | None = None  # set by a write: read and push now
+last_message: str | None = None  # the last message pushed, for a page that joins
+
+
+def wake_live_loop() -> None:
+    """Tell the poll loop a write happened, so every page hears about it now.
+
+    Called from the endpoints' threads (they are plain def, Q11.10), so it
+    goes through call_soon_threadsafe: an asyncio.Event may only be set
+    from its own event loop's thread.
+    """
+    loop, wake = live_loop, live_wake
+    if loop is not None and wake is not None and not loop.is_closed():
+        loop.call_soon_threadsafe(wake.set)
+
+
+def read_live_and_control() -> tuple[int, int]:
+    """Read just the live and control registers (the 200 ms poll).
+
+    Returns:
+        (live, control), raw.
+    """
+    values, _writes = read_registers_counted(["live", "control"])
+    return values["live"], values["control"]
+
+
+def error_message(err: Exception) -> dict:
+    """A failed read as a message for the pages (Q11.9): the 503's own words.
+
+    Args:
+        err: what the read raised.
+
+    Returns:
+        {"error": ..., "hint": ...}.
+    """
+    if isinstance(err, HTTPException) and isinstance(err.detail, dict):
+        return {"error": err.detail.get("error", str(err)), "hint": err.detail.get("hint", "")}
+    return {"error": f"server error: {err!r}", "hint": "see the server's window"}
+
+
+async def live_poll_loop() -> None:
+    """Poll the board and push to every connected page, until the last page goes.
+
+    Every LIVE_POLL_S: the live and control registers. Every
+    SETTINGS_POLL_S, or at once after a write: the whole status. A page is
+    sent the status when it changed, or KEEPALIVE_S after the last push.
+    Each board read runs in a thread (asyncio.to_thread) under port_lock,
+    so this loop never waits on the UART itself (Q11.10).
+    """
+    global last_message
+    status: dict | None = None  # the last full status read
+    last_full = last_push = float("-inf")
+    full_now = True
+    while live_pages:
+        now = time.monotonic()
+        try:
+            if full_now or status is None or now - last_full >= SETTINGS_POLL_S:
+                status = await asyncio.to_thread(get_status)
+                last_full = now
+            else:
+                live, control = await asyncio.to_thread(read_live_and_control)
+                # Fresh switches, the settings as last read. "writes" stays
+                # the full read's count: the settings are that old (Q11.8).
+                status = {
+                    **status,
+                    "live": decode_bits(live, fx.LIVE_BITS),
+                    "control": decode_bits(control, fx.CONTROL_BITS),
+                }
+            message = status
+        except Exception as err:  # noqa: BLE001 (any failure goes to the pages, the loop keeps going)
+            status = None  # read everything again next time
+            message = error_message(err)
+        text = json.dumps(message)
+        if text != last_message or now - last_push >= KEEPALIVE_S:
+            last_message = text
+            last_push = now
+            for page in live_pages:
+                page.offer(text)
+        full_now = False
+        try:
+            await asyncio.wait_for(live_wake.wait(), LIVE_POLL_S)
+            live_wake.clear()
+            full_now = True  # a write: the settings may have changed
+        except TimeoutError:
+            pass
+    last_message = None  # the next page to come gets a fresh read, not this
+
+
+def websocket_refusal(websocket: WebSocket) -> str | None:
+    """Check a WebSocket's Host and Origin before accepting it (Q11.5).
+
+    The http middleware (check_request) doesn't see WebSockets, so the Host
+    check is done here too. And a browser lets any web site open a
+    WebSocket to any address, sending the site's own address as Origin:
+    only the page this server serves may connect.
+
+    Args:
+        websocket: the connection asked for.
+
+    Returns:
+        Why it is refused, or None if it may connect.
+    """
+    host_header = websocket.headers.get("host", "")
+    if host_name_only(host_header) not in allowed_hosts:
+        return f"not addressed to this server ({host_header!r})"
+    origin = websocket.headers.get("origin", "")
+    if urlsplit(origin).netloc.lower() != host_header.lower():
+        return f"opened by another site ({origin!r}), not this server's page"
+    return None
+
+
+async def drain(websocket: WebSocket) -> None:
+    """Read (and ignore) anything the page sends, so a closed page is noticed.
+
+    Args:
+        websocket: this page's connection.
+    """
+    while True:
+        await websocket.receive_text()
+
+
+@app.websocket("/ws")
+async def live_websocket(websocket: WebSocket) -> None:
+    """Push the pedal's status to the page as it changes (docs/webapp.md section 11).
+
+    The page connects, sends {"token": "..."} as its first message (Q11.6;
+    "" without --lan), then gets messages only: a status (GET
+    /api/status's shape) when something changes and at least every
+    KEEPALIVE_S, or {"error", "hint"} while the board fails (Q11.9).
+
+    Args:
+        websocket: the connection.
+    """
+    global live_task, live_loop, live_wake
+    refusal = websocket_refusal(websocket)
+    if refusal is not None:
+        await websocket.close(code=CLOSE_REFUSED, reason=refusal)
+        return
+    await websocket.accept()
+    try:
+        first = await asyncio.wait_for(websocket.receive_json(), TOKEN_WAIT_S)
+    except (TimeoutError, ValueError, WebSocketDisconnect):  # none in time, not JSON, gone
+        first = None
+    token = first.get("token") if isinstance(first, dict) else None
+    if lan_token is not None and not (
+        isinstance(token, str) and secrets.compare_digest(token.encode(), lan_token.encode())
+    ):
+        await websocket.close(code=CLOSE_WRONG_TOKEN, reason="wrong token")
+        return
+    if first is None:  # no first message at all: not the page
+        await websocket.close(code=CLOSE_WRONG_TOKEN, reason='send {"token": ...} first')
+        return
+
+    page = LivePage()
+    live_pages.add(page)
+    if last_message is not None:
+        page.offer(last_message)  # something to show at once
+    # A new loop if none runs, or the last one ran on an event loop that has
+    # since closed (each test's TestClient has its own).
+    if live_task is None or live_task.done() or live_loop is not asyncio.get_running_loop():
+        live_loop = asyncio.get_running_loop()
+        live_wake = asyncio.Event()
+        live_task = asyncio.create_task(live_poll_loop())
+    else:
+        live_wake.set()  # a fresh read for the new page
+    sender = asyncio.create_task(page.send_all(websocket))
+    receiver = asyncio.create_task(drain(websocket))
+    try:
+        await asyncio.wait({sender, receiver}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        live_pages.discard(page)
+        sender.cancel()
+        receiver.cancel()
 
 
 @app.get("/")
@@ -1015,7 +1295,7 @@ def take_pc_control() -> None:
     try:
         with port_lock:
             old = fx.read_reg(port, reg)
-            fx.write_reg(port, reg, old | 1 << fx.CONTROL_BITS["pc_control"])
+            write_register(port, reg, old | 1 << fx.CONTROL_BITS["pc_control"])
             after = fx.read_reg(port, reg)  # read back: what the board really holds
     except (RuntimeError, OSError) as err:
         print(f"WARNING: couldn't turn PC control on: {err}")

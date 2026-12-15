@@ -1,15 +1,17 @@
 // guitar-fx web app: the page's JavaScript (docs/webapp.md section 6).
 //
-// Asks the server for /api/status about once a second (Q6.3) and shows it,
-// one card per effect in signal order (Q6.1). The switches (each effect on /
+// Keeps a WebSocket open to the server (/ws, docs/webapp.md section 11):
+// the server polls the board and pushes the status whenever it changes (and
+// at least every 5 s); the page shows it, one card per effect in signal
+// order (Q6.1). The switches (each effect on /
 // off, and PC control at the top) write with PUT /api/control/{bit}.
 //
 // Each setting has a slider, a number box and a read-back label. Both write
 // with PUT /api/registers/{name}: the slider on every move (Q6.2, the
 // "input" event), the number box when you press Enter or leave it. The
 // reply (what the board really holds, rounded by the server) only goes in
-// the label (Q6.5); the slider and the box move only from the status
-// refresh, and not while you are using them.
+// the label (Q6.5); the slider and the box move only from the pushed
+// status, and not while you are using them.
 //
 // Each card shows two things for an effect, which can differ:
 //   the switch = what the PC asks for (the control register);
@@ -49,7 +51,15 @@ const EFFECTS = [
 // and soft clip (in the distortion card).
 const SWITCH_BITS = ["pc_control", "soft_clip", ...EFFECTS.map((e) => e.controlBit).filter((b) => b !== null)];
 
-const REFRESH_MS = 1000; // wait this long after one status reply before asking again
+const REFRESH_MS = 1000; // retry the register list this often (x3) until the server answers
+
+// The live WebSocket (section 11). The server pushes at least every 5 s
+// (Q11.7); this long with nothing means the connection is lost (a phone
+// asleep, out of Wi-Fi range): drop it and connect again, waiting 1 s, then
+// 2, 4, up to RETRY_MAX_MS between tries.
+const LOST_MS = 10000;
+const RETRY_MAX_MS = 10000;
+const CLOSE_WRONG_TOKEN = 4401; // server.py: wrong, missing or late token
 
 // How long to wait for the server before giving up on a request. Over the
 // Wi-Fi (server.py --lan) a reply can go missing (phone asleep, out of
@@ -79,11 +89,17 @@ const REGISTERS = {};
 // after it. A slider fires dozens of "input" events a second; sending one at
 // a time and only the newest of those that piled up keeps the writes in
 // order and skips the in-between values (docs/webapp.md Q5.2, Q6.2).
-// lastReply: when its last PUT reply came back (performance.now()), so a
-// status asked for before that can't put the old value back (it may have
-// read the board before the write).
-// {name: {inFlight, waiting: "text" or null, dragging, lastReply: ms}}
+// lastWrites: the server's write count in its last PUT reply (Q11.8). A
+// status with a lower count was read before that write, so its value for
+// this setting is the old one: it is ignored, not put back for a moment.
+// {name: {inFlight, waiting: "text" or null, dragging, lastWrites: n}}
 const SENDING = {};
+
+// The newest status shown. A push can come in while a setting's own PUT is
+// still on its way (the WebSocket is quicker than the PUT's reply): the
+// setting is busy then and skips it, and nothing more may come until the
+// 5 s keep-alive. So when the reply is in, the setting is shown from this.
+let lastStatus = null;
 
 // Make one element with some text in it. textContent (not innerHTML) puts
 // the text in as plain text, so nothing in it can be taken as HTML.
@@ -161,7 +177,7 @@ function buildCards() {
 function makeSetting(name) {
     const info = REGISTERS[name];
     const unit = info.unit ? ` (${info.unit})` : "";
-    SENDING[name] = { inFlight: false, waiting: null, dragging: false, lastReply: 0 };
+    SENDING[name] = { inFlight: false, waiting: null, dragging: false, lastWrites: 0 };
 
     const block = document.createElement("div");
     const line = makeElement("label", `${name}${unit}: `);
@@ -218,7 +234,7 @@ function fixed(name, value) {
     return Number(value).toFixed(REGISTERS[name].decimals);
 }
 
-// Is this setting being used right now? Then the status refresh leaves its
+// Is this setting being used right now? Then a pushed status leaves its
 // slider and box alone, so it can't pull them back under your hand.
 function settingBusy(name) {
     const state = SENDING[name];
@@ -243,10 +259,10 @@ async function sendSetting(name, text) {
         body: JSON.stringify({ value: text }),
     });
     state.inFlight = false;
-    state.lastReply = performance.now();
 
     const action = document.getElementById("page-action");
     if (result.ok) {
+        state.lastWrites = result.body.writes;
         // The read-back goes in the label only (Q6.5), never the slider.
         document.getElementById(`setting-${name}`).textContent = result.body.text;
         action.textContent = `Last change: ${name} ${result.body.text}`;
@@ -258,16 +274,20 @@ async function sendSetting(name, text) {
         const next = state.waiting;
         state.waiting = null;
         sendSetting(name, next);
+    } else if (lastStatus !== null) {
+        // Catch up with a push skipped while this was busy (see lastStatus).
+        // Not if that push was read before this write: showSetting checks.
+        showSetting(name, lastStatus.settings[name], lastStatus.writes);
     }
 }
 
 // Put a setting's value from the status on the page: the label, slider and
 // box (setting null: the board doesn't have it, so they are greyed out),
-// unless someone is using the setting, or its last PUT reply came back
-// after this status was asked for (askedAt): then the status may hold the
-// value from before the write, and would pull everything back for a second.
-// The next refresh brings it.
-function showSetting(name, setting, askedAt) {
+// unless someone is using the setting, or the status was read before the
+// setting's last write (writes, the server's count, is lower: Q11.8): then
+// it holds the value from before, and would pull everything back for a
+// moment. A later status brings it.
+function showSetting(name, setting, writes) {
     const slider = document.getElementById(`slider-${name}`);
     const box = document.getElementById(`box-${name}`);
     if (setting === null) {
@@ -280,7 +300,7 @@ function showSetting(name, setting, askedAt) {
     }
     slider.disabled = false;
     box.disabled = false;
-    if (settingBusy(name) || SENDING[name].lastReply > askedAt) {
+    if (settingBusy(name) || writes < SENDING[name].lastWrites) {
         return;
     }
     document.getElementById(`setting-${name}`).textContent = setting.text;
@@ -302,9 +322,9 @@ function showSwitches(control) {
     }
 }
 
-// Put one status reply on the page.
-// askedAt: when this status was asked for (performance.now()).
-function showStatus(status, askedAt) {
+// Put one status (pushed, or a preset load's reply) on the page.
+function showStatus(status) {
+    lastStatus = status;
     document.getElementById("page-version").textContent = status.version;
     // The board and fx.py must agree on the register map (version 0x7F).
     const warning = document.getElementById("page-version-warning");
@@ -323,7 +343,7 @@ function showStatus(status, askedAt) {
             document.getElementById(`live-${effect.liveBit}`).textContent = ` running: ${running}`;
         }
         for (const name of effect.settings) {
-            showSetting(name, status.settings[name], askedAt);
+            showSetting(name, status.settings[name], status.writes);
         }
     }
     const clipping = status.live.soft_clip ? "soft" : "hard";
@@ -333,6 +353,7 @@ function showStatus(status, askedAt) {
 // After an error, put "?" back in every value, so old numbers don't look
 // current, and grey out the switches (they can't work without the board).
 function clearValues() {
+    lastStatus = null; // old: not to be shown again
     for (const bit of SWITCH_BITS) {
         document.getElementById(`switch-${bit}`).disabled = true;
     }
@@ -370,8 +391,8 @@ function askForToken() {
 }
 
 // The token box: keep what was typed (trimmed, lower case: the iPhone may
-// have capitalised it) and hide the box. The refresh loop (or the start-up
-// retry) uses it on its next request.
+// have capitalised it) and hide the box, then connect again at once with it
+// (the requests and the start-up retry use it too).
 function setUpTokenForm() {
     const form = document.getElementById("page-token-form");
     form.addEventListener("submit", (event) => {
@@ -381,6 +402,7 @@ function setUpTokenForm() {
         input.value = "";
         form.hidden = true;
         document.getElementById("page-message").textContent = "trying the token…";
+        reconnectNow();
     });
 }
 
@@ -452,8 +474,8 @@ async function askServer(url, options = {}) {
 // Send one switch to the server: PUT /api/control/{bit} with {"on": true / false}.
 // The switch is greyed out ("busy") until the reply; then every switch is set
 // from the control value the board really holds (read back by the server).
-// The result goes on its own line ("page-action"), which the once-a-second
-// refresh doesn't touch, so an error stays up until the next click.
+// The result goes on its own line ("page-action"), which a pushed status
+// doesn't touch, so an error stays up until the next click.
 async function setControlBit(bit, input) {
     markPresetChanged();
     const action = document.getElementById("page-action");
@@ -474,35 +496,94 @@ async function setControlBit(bit, input) {
     } else {
         action.textContent = `Last change FAILED: ${bit} ${wanted}: ${result.error}`;
     }
-    // If it failed, the next status refresh puts the switch back to the board's value.
+    // If it failed, the next pushed status puts the switch back to the board's value.
 }
 
-// Ask the server for the status once; show it, or say exactly what went wrong.
-// This line ("page-message") is about the connection only.
-async function refreshOnce() {
+// The live connection (section 11): open it, send the token as the first
+// message (Q11.6), then show every status the server pushes. Lost or
+// closed: "?" everywhere, and connect again after a wait that doubles each
+// time (RETRY_MAX_MS at most). The line "page-message" is about the
+// connection only.
+let liveSocket = null; // the open (or opening) WebSocket, or null
+let retryMs = 1000; // the wait before the next try
+let retryTimer = null; // the timer for that try, or null
+
+function connectLive() {
+    retryTimer = null;
     const message = document.getElementById("page-message");
-    const askedAt = performance.now();
-    const result = await askServer("/api/status");
-    if (result.ok) {
-        showStatus(result.body, askedAt);
+    // ws: for a page on http:, wss: (encrypted) for one on https:.
+    const scheme = window.location.protocol === "https:" ? "wss" : "ws";
+    const socket = new WebSocket(`${scheme}://${window.location.host}/ws`);
+    liveSocket = socket;
+    let watchdog = null;
+    // Nothing for LOST_MS (the server sends at least every 5 s): give up on
+    // this connection. Its handlers are taken off first, so a close that
+    // comes much later can't start a second reconnect.
+    const feedWatchdog = () => {
+        clearTimeout(watchdog);
+        watchdog = setTimeout(() => {
+            socket.onclose = null;
+            socket.onmessage = null;
+            socket.close();
+            lostLive("no word from the server for 10 s (Wi-Fi? is server.py still running?)");
+        }, LOST_MS);
+    };
+
+    socket.onopen = () => {
+        // The token as the first message: a WebSocket can't carry an
+        // Authorization header. "" without --lan (the server needs a first
+        // message either way).
+        socket.send(JSON.stringify({ token: sessionStorage.getItem(TOKEN_KEY) || "" }));
+        // A new connection may be a restarted server, whose write count
+        // starts again at 0: forget the old counts (Q11.8).
+        for (const state of Object.values(SENDING)) {
+            state.lastWrites = 0;
+        }
+        feedWatchdog();
+    };
+    socket.onmessage = async (event) => {
+        feedWatchdog();
+        retryMs = 1000; // it works: the next loss starts with a short wait again
+        const status = JSON.parse(event.data);
+        if (status.error !== undefined) {
+            // The board failed (Q11.9): the server's own words, as a failed GET did.
+            clearValues();
+            message.textContent = `error: ${status.error} (${status.hint})`;
+            return;
+        }
+        showStatus(status);
         message.textContent = "connected";
         if (presetNames === null) {
             await loadPresetNames();
         }
-    } else {
-        clearValues();
-        message.textContent = result.error;
-    }
+    };
+    socket.onclose = (event) => {
+        clearTimeout(watchdog);
+        if (event.code === CLOSE_WRONG_TOKEN) {
+            askForToken();
+            lostLive("the server wants its token (scan the QR code, or type it in)");
+        } else {
+            lostLive("lost the server (is server.py still running?)");
+        }
+    };
 }
 
-// Refresh, then wait, then refresh again. A new request only starts after the
-// last one has finished or timed out (TIMEOUT_MS), so a slow board can't make
-// requests pile up (setInterval would fire every second whether or not the
-// last one was done). A timed-out one may still be queued on the server for
-// the port; at most one every TIMEOUT_MS + REFRESH_MS, so a few at worst.
-async function refreshForever() {
-    await refreshOnce();
-    setTimeout(refreshForever, REFRESH_MS);
+// The connection has gone: say why, "?" everywhere, try again later.
+function lostLive(why) {
+    liveSocket = null;
+    clearValues();
+    document.getElementById("page-message").textContent = `${why}; trying again in ${retryMs / 1000} s`;
+    retryTimer = setTimeout(connectLive, retryMs);
+    retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
+}
+
+// Connect again now, not at the next retry (a token was just typed in).
+function reconnectNow() {
+    if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryMs = 1000;
+        connectLive();
+    }
 }
 
 // Get the slider ranges and units (GET /api/registers) once at the start;
@@ -599,7 +680,7 @@ async function loadPreset() {
         return;
     }
     const body = result.body;
-    showStatus(body, performance.now());
+    showStatus(body);
     currentPreset = body.preset;
     presetChanged = false;
     showPresetState();
@@ -681,7 +762,7 @@ async function start() {
     }
     buildCards();
     setUpPresets();
-    refreshForever();
+    connectLive();
 }
 
 start();

@@ -453,7 +453,7 @@ removed, a stray write to 0x01 on the board: all caught.
   the server (e.g. JSON) to keep them between runs. **Done 2026-12-15:
   section 10.**
 - **WebSocket** for the live state, replacing the 1 s status poll (Q6.3). **Started
-  2026-12-15: section 11.**
+  2026-12-15: section 11.** Done 2026-12-15.
 - ~~**Home network** (Q1.2), after Q5.1.~~ Done 2026-12-15: `--lan` (section 5).
 
 ## 10. Presets (version 2, started 2026-12-15, branch `webapp-presets`)
@@ -688,3 +688,48 @@ times made short for the test); a wrong / missing / late token closes
 with 4401; a foreign Origin refused; the board failing gives an error
 message, then status again when it's back; the loop stops after the last
 page. Then the browser, two tabs side by side, and the phone. **Decided 2026-12-15: as proposed.**
+
+**Built 2026-12-15 (Claude, branch `webapp-websocket`)**
+
+- `server.py`: `WebSocket /ws`. Its own Host and Origin checks (the http
+  middleware doesn't see WebSockets): refused with close code 4403. The
+  first message must be `{"token": ...}` within 5 s (`""` without
+  `--lan`), else 4401. Then `live_poll_loop` (one asyncio task, started
+  by the first page, ending after the last) reads live + control every
+  0.2 s and the whole status every 1 s or at once after a write, each
+  read in a thread under `port_lock`; it pushes when the JSON text
+  changed or 5 s after the last push. Each page has a `LivePage` holding
+  only the newest message (a slow phone skips the in-between ones).
+  Every write goes through `write_register` (counts it, wakes the loop
+  with `call_soon_threadsafe`); `write_count` is in every status and
+  every write reply. A board failure is pushed as `{"error", "hint"}`.
+  Needs the `websockets` package (uvicorn's WebSocket support): added to
+  `model/requirements.txt`, so **`pip install -r model\requirements.txt`
+  on the other PC**.
+- The page: no more 1 s poll. `connectLive` opens the socket, sends the
+  token, shows each push; 10 s of silence or a close: "?" everywhere,
+  the reason, and a retry after 1, 2, 4 .. 10 s (a 4401 shows the token
+  box; typing a token reconnects at once). Each setting remembers the
+  write count of its last PUT reply and ignores an older status (Q11.8);
+  the count is forgotten on each new connection (a restarted server
+  counts from 0).
+- **Bug found in the browser, fixed:** a push can arrive before the
+  PUT's own reply (the WebSocket is quicker), while the setting is still
+  busy and skips it; nothing more comes until the keep-alive, so the
+  slider stayed at the old value for up to 5 s (the 1 s poll used to hide
+  this). Now the newest status is kept (`lastStatus`) and the setting is
+  shown from it when its reply is in.
+- `test_live.py`: 17 tests (191 in all, fake, three runs clean): first
+  status, a PUT pushed at once (with the 1 s read and keep-alive made
+  long, so only the wake-up can do it), a board switch within a live
+  poll, nothing pushed until the keep-alive, the write count, two pages,
+  the loop stopping with the last page (no more board commands), a
+  failure pushed then the status back, four foreign Host / Origin
+  cases, wrong / missing token, the right token, no first message.
+  Mutations caught: no Origin check, no wake on write, no token check,
+  loop never stopping, push every poll, no write count.
+- Tried in the browser with the fake, two tabs: "Hall" loaded in one
+  showed in the other 7 ms later; no `/api/status` requests any more;
+  server stopped: "lost the server ... trying again in 4 s" and "?";
+  restarted: both tabs reconnected by themselves. Not yet on the phone
+  or the board.

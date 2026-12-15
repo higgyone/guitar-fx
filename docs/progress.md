@@ -71,7 +71,13 @@ every session (either PC); update it at the end.**
   the Arty's port found by its USB IDs (0403:6010), so `--port` is
   optional in fx.py, the server and `record_effects.py`. Run:
   `.venv\Scripts\python webapp\server.py`, then http://127.0.0.1:8000.
-  Later: a WebSocket for the live state. History below.
+  **Live state over a WebSocket (version 3) built 2026-12-15** (Claude,
+  branch `webapp-websocket`, built on `webapp-presets`, webapp.md
+  section 11): the server polls the board once for every page and
+  pushes changes (a change in one tab shows in another in ~10 ms);
+  Origin + token checks; 17 new tests (191 in all); tried in two browser
+  tabs. Needs `pip install -r model\requirements.txt` (adds
+  websockets). Not yet on the phone or the board. History below.
   **Presets (version 2) built 2026-12-15** (Claude, branch
   `webapp-presets`, [webapp.md](webapp.md) section 10): save / load /
   delete named sounds from a bar under PC control; kept in
