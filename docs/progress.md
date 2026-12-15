@@ -399,10 +399,32 @@ rule (it needs dB maths: a log table or a divide). No Block RAM.
   bit 8 off without the PC and on with it, live bit 12, version 6, every
   register its own value (19), reset. All 8 tests pass in GHDL; 13 of 13
   gate mutations caught.
-- **Next: top** (the gate first in the chain, ADC -> noise_gate ->
-  distortion; generics into ctrl_regs; a gate mux on fx_gate), then
-  top_tb, fx.py, the web app, the board (measure the hiss for the default
-  threshold).
+- ✅ `rtl/top.vhd` (user, 2026-12-15; TODO markers, header and tidy by
+  Claude): the gate first in the chain, i2s_rx -> noise_gate / bypass ->
+  gate mux (fx_gate, PC only) -> `s_in_sample`, which feeds all three
+  distortion inputs (drive gain, soft clip, dry). Generics
+  `g_gate_threshold_dbfs` (-60.0) and `g_gate_fade_ms` (42.7), converted
+  at build time: `10 ** (dB / 20) x 2**23 / 4` = 2097, `32768 / (ms x 48)`
+  = 16. Slips fixed: the mux first assigned `s_gate_sample` (the gate's
+  own output: two drivers and a loop; `ghdl -a` passes it, as `signed` is
+  a resolved type); the drive and soft clip inputs left on `s_rx_sample`
+  (the gate would only have worked with distortion off, where hiss
+  matters least); the fade first as samples (2050), then as `ms x 32768
+  / 1000 x 48000` (67 million: brackets, and left-to-right evaluation).
+  Effect numbers in top's header now match this file.
+- ✅ `sim/top_tb.vhd` extended (Claude): version 6; every mode checks the
+  gate settings ctrl_regs sends (top_tb uses -40 dBFS / 10 ms -> 20972 /
+  68, not the defaults, so a missed conversion shows); new modes 8 (gate),
+  9 (gate + hard clip) and 10 (gate + soft clip): the PC writes control
+  0x0180 / 0x0181 / 0x0183, `gate_model` runs the bit-exact gate on
+  `s_rx_sample`, checks every noise_gate output in place, and the DAC
+  must play dry, then the (distorted) gated value, then dry after the
+  button. The gate never shuts in a 60-frame run (hold 2400): that's
+  noise_gate_tb's job. **All 11 modes pass in GHDL** (Clocking Wizard
+  replaced by a pass-through stub).
+- **Next: fx.py** (version 6, registers 0x14 / 0x15, control bit 8, live
+  bit 12), then the web app, then the board: Vivado (top_tb in xsim too),
+  measure the hiss for the default threshold.
 
 ## Effect #8: reverb — merged (PR #53, 2026-12-11), on the board, in flash
 

@@ -55,7 +55,7 @@
 --   adds 4 clocks to every path, which the blocks after don't notice (they
 --   act on valid).
 
--- Distortion (effect #2), two kinds:
+-- Distortion (effects #2 hard, #3 soft), two kinds:
 --   hard: drive_gain_stage (a gain_stage, g_drive_gain) pushes the signal
 --         into clip_stage (hard_clip_stage, g_threshold).
 --   soft: soft_clip (soft_clip_stage, a tanh lookup table, drive
@@ -67,20 +67,20 @@
 --   distortion on, soft (SW1) on        -> soft clip
 --   distortion on, soft (SW1) off       -> hard clip
 --
--- Tremolo (effect #3): tremolo (tremolo_stage) turns the volume up and down
+-- Tremolo (effect #4): tremolo (tremolo_stage) turns the volume up and down
 -- g_tremolo_rate_hz times a second (power-up default; the PC can change it),
 -- dipping to 1 - g_tremolo_depth. It
 -- comes after the distortion: a clipper squashes level changes, so a
 -- tremolo in front of it would be mostly flattened out.
 --   tremolo (SW2, or the PC) on -> tremolo, off -> passed straight through
 --
--- Tone (effect #4): tone_filter (tone_stage, a biquad low-pass) cuts the
+-- Tone (effect #5): tone_filter (tone_stage, a biquad low-pass) cuts the
 -- treble above g_tone_cutoff_hz, 12 dB per octave. After the distortion,
 -- so it tames the fizz of whichever distortion is on, like a guitar's tone
 -- knob after a pedal.
 --   tone (SW3, or the PC) on -> filtered, off -> passed straight through
 --
--- Chorus / flanger (effect #6): mod_delay (mod_delay_stage, a short delay in
+-- Chorus / flanger (effect #7): mod_delay (mod_delay_stage, a short delay in
 -- block RAM) swept up and down by a triangle LFO, g_mod_rate_hz times a
 -- second, between g_mod_base_ms and g_mod_base_ms + g_mod_depth_ms. The
 -- delay is fractional (linear interpolation between two samples), so the
@@ -90,7 +90,7 @@
 --   mod delay (PC only: no switch left) on -> swept, off -> passed straight
 --   through. Off at power-up and while the switches are in charge.
 --
--- Delay (effect #5): delay (delay_stage, a circular buffer in block RAM)
+-- Delay (effect #6): delay (delay_stage, a circular buffer in block RAM)
 -- adds an echo g_delay_ms later, repeating and fading by g_delay_feedback
 -- each time, mixed in at g_delay_mix. After the other effects, so the
 -- echoes repeat the finished sound (distortion, tremolo, tone and chorus
@@ -98,7 +98,7 @@
 --   delay (PC only: no switch left) on -> echo, off -> passed straight
 --   through. Off at power-up and while the switches are in charge.
 --
--- Reverb (effect #7): reverb (reverb_stage, Freeverb: 8 damped comb filters
+-- Reverb (effect #8): reverb (reverb_stage, Freeverb: 8 damped comb filters
 -- in parallel, then 4 all-passes in series, all in block RAM) adds the
 -- sound of a room. g_reverb_feedback is the room size (0.70 small .. 0.98
 -- huge: how long the tail lasts), g_reverb_damp how fast the treble dies
