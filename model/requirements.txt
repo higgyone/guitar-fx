@@ -13,3 +13,4 @@ fastapi  # webapp/server.py: the web app's server
 uvicorn  # webapp/server.py: runs the FastAPI app
 httpx  # FastAPI's TestClient (web app tests)
 pytest  # webapp/test_server.py: .venv\Scripts\python -m pytest webapp -v
+qrcode  # webapp/server.py --lan: prints the page address as a QR code for the phone
