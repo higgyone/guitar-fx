@@ -371,17 +371,25 @@ rule (it needs dB maths: a log table or a divide). No Block RAM.
   every path taken, reset mid-sample at edges 0..5 held 1..3, latency 4.
   **181 965 checks pass in GHDL** at 3 clocks apart (2 apart fails). 19 of
   19 mutations caught (the last-hold-sample one only after test 4f).
-- `rtl/ctrl_regs.vhd`: TODO markers (Claude, 2026-12-14; comments only,
-  compiles) at the ten places the gate touches. Decided: control bit 8 =
-  gate on, **PC only, off without the PC** (like the delay / reverb; turn it
-  on by default later, once the board's hiss is measured); 0x14 threshold
-  (default 2097 = -60 dBFS), 0x15 fade step (default 16); both straight to
-  noise_gate's `unsigned(15 downto 0)` ports (no zeros to add); live bit
-  12 = fx_gate; version 6. Ports `fx_gate`, `gate_threshold`, `gate_fade`.
-- **Next (user, laptop): fill in the ctrl_regs TODOs**, 1-2 first
-  (generics, ports: watch the last port's semicolon), then "check"; then
-  Claude extends `ctrl_regs_tb`. Then top (the gate first in the chain),
-  fx.py, the web app, the board (measure the hiss for the default
+- ✅ `rtl/ctrl_regs.vhd` for the gate (user, 2026-12-15; TODO markers,
+  header and tidy by Claude): control bit 8 = gate on, **PC only, off
+  without the PC** (turn it on by default later, once the board's hiss is
+  measured); 0x14 threshold (default 2097 = -60 dBFS), 0x15 fade step
+  (default 16), both straight to noise_gate's `unsigned(15 downto 0)`
+  ports; live bit 12 = fx_gate; version 6. Slips fixed: the threshold
+  register declared 24 bits (the audio width crept in; `ghdl -a` passed,
+  only elaborating the TB showed "got 16, expect 24": build the TB, not
+  just the file); the two output lines (7b) left out (an undriven `out`
+  port compiles: 'U' in sim, 0 in synthesis). The header's "fx_* follow
+  bits 0..5" was stale since the reverb: now 0..6 and 8.
+- ✅ `sim/ctrl_regs_tb.vhd` extended (Claude): gate defaults, 0x11..0x15
+  valid, gate writes (0, 0x8000, 0xFFFF straight through), 0x16 ignored,
+  bit 8 off without the PC and on with it, live bit 12, version 6, every
+  register its own value (19), reset. All 8 tests pass in GHDL; 13 of 13
+  gate mutations caught.
+- **Next: top** (the gate first in the chain, ADC -> noise_gate ->
+  distortion; generics into ctrl_regs; a gate mux on fx_gate), then
+  top_tb, fx.py, the web app, the board (measure the hiss for the default
   threshold).
 
 ## Effect #8: reverb — merged (PR #53, 2026-12-11), on the board, in flash
