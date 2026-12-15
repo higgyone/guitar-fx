@@ -609,14 +609,9 @@ def limited_q1_15(x: float, top: float, what: str) -> int:
 # The same maths as top's generics (g_gate_threshold_dbfs, g_gate_fade_ms),
 # in Python, plus the way back. Check against top: -60 dBFS -> 2097,
 # 42.7 ms -> 16 (and top_tb's -40 dBFS -> 20972, 10 ms -> 68).
-# TODO (user) decide, and write in the docstrings, what happens at 0:
-#   - a threshold register of 0 opens on any signal: the gate never
-#     shuts (-inf dBFS). Refuse it, or allow it?
-#   - a fade step of 0 never fades: once shut, g stays where it was. And
-#     0 ms would divide by zero (a ZeroDivisionError, which callers don't
-#     catch: it must be a ValueError).
-#   raw_to_number feeds the web app's JSON, which has no -inf / inf: if a
-#   board can hold 0, the way back needs an answer for it too.
+# 0 is refused both ways in (a threshold of 0 never shuts, a step of 0
+# never fades: turn the gate off with control bit 8 instead), and a 0 read
+# back is shown as the nearest real setting, so a read-back never raises.
 
 
 def db_to_gate_reg(db: float) -> int:
@@ -632,13 +627,15 @@ def db_to_gate_reg(db: float) -> int:
         The 16-bit value to send.
 
     Raises:
-        ValueError: the register would be outside 16 bits (about -30 dBFS
-            is the top).
+        ValueError: the register would be outside 1 .. 0xFFFF: above about
+            -30.1 dBFS it doesn't fit in 16 bits, and below about -132.4
+            dBFS it rounds to 0, which opens on any signal (the gate would
+            never shut: turn it off with control bit 8 instead).
     """
-    # TODO (user): 10 ** (db / 20) is the level as a fraction of full scale;
-    # x 2**23, then >> GATE_THRESHOLD_SHIFT (divide by 4), round once.
-    # Range check on the rounded value, as feedback_to_q1_15 does.
-    raise NotImplementedError("db_to_gate_reg: user to write")
+    q = round(10 ** (db / 20) * 2**23 / 2**GATE_THRESHOLD_SHIFT)  # level x 2**23 / 4, rounded once
+    if q < 1 or q > 0xFFFF:  # checked after rounding
+        raise ValueError(f"gate threshold {db} dBFS is outside -132 .. -30 dBFS")
+    return q
 
 
 def gate_reg_to_db(value: int) -> float:
@@ -648,11 +645,14 @@ def gate_reg_to_db(value: int) -> float:
         value: the 16-bit value, 0 .. 0xFFFF.
 
     Returns:
-        The open level in dBFS (2097 -> about -60.0).
+        The open level in dBFS (2097 -> about -60.0). 0 (which fx.py never
+        writes: it opens on any signal) is shown as 1 is, about -126.4
+        dBFS, the lowest real setting: a read-back never raises, so one odd
+        register can't stop fx.py status or the web page's status.
     """
-    # TODO (user): the reverse: value x 4 / 2**23 is the fraction of full
-    # scale, then 20 x log10. And value 0 (see the note above).
-    raise NotImplementedError("gate_reg_to_db: user to write")
+    value = max(value, 1)  # 0: log10(0) has no answer; report the lowest setting
+    fraction = value * 2**GATE_THRESHOLD_SHIFT / 2**23  # 2097 -> 0.0009999
+    return 20 * math.log10(fraction)  # -> -60.0006
 
 
 def fade_ms_to_reg(ms: float) -> int:
@@ -668,12 +668,19 @@ def fade_ms_to_reg(ms: float) -> int:
         The 16-bit value to send.
 
     Raises:
-        ValueError: the step would be outside 16 bits (a very short fade),
-            or (your choice) a fade too long to be a step of 1.
+        ValueError: ms is 0 or negative, or the step would be outside
+            1 .. 0xFFFF: below about 0.0104 ms it doesn't fit in 16 bits,
+            and above about 1365 ms it rounds to 0, which never fades. As
+            the threshold, the rule is on the rounded step, so 682.7 ..
+            1365 ms are sent as 1 and read back as 682.7 ms.
     """
-    # TODO (user): ms -> samples (SAMPLE_RATE), then GATE_ONE / samples,
-    # round once. Mind 0 and negative ms.
-    raise NotImplementedError("fade_ms_to_reg: user to write")
+    if ms <= 0:  # first: 0 would divide by zero below
+        raise ValueError(f"gate fade {ms} ms is not above 0")
+    samples = ms / 1000 * SAMPLE_RATE  # 42.7 ms -> 2049.6
+    step = round(GATE_ONE / samples)  # -> 15.99, rounded once: 16
+    if step < 1 or step > 0xFFFF:  # checked after rounding
+        raise ValueError(f"gate fade {ms} ms is outside 0.0105 .. 1365 ms")
+    return step
 
 
 def reg_to_fade_ms(value: int) -> float:
@@ -683,11 +690,13 @@ def reg_to_fade_ms(value: int) -> float:
         value: the 16-bit step, 0 .. 0xFFFF.
 
     Returns:
-        The fade in ms (16 -> about 42.67).
+        The fade in ms (16 -> about 42.67). 0 (which fx.py never writes: it
+        never fades) is shown as 1 is, about 682.7 ms, the longest real
+        fade: a read-back never raises, as gate_reg_to_db.
     """
-    # TODO (user): the reverse: GATE_ONE / value is the fade in samples, then
-    # ms. And value 0 (see the note above).
-    raise NotImplementedError("reg_to_fade_ms: user to write")
+    value = max(value, 1)  # 0: an endless fade; report the longest setting
+    samples = GATE_ONE / value  # 16 -> 2048
+    return samples / SAMPLE_RATE * 1000  # -> 42.667 ms
 
 
 # --- Step 4: the command line (written by Claude: plumbing, not DSP) ---------
@@ -1147,9 +1156,23 @@ def self_test() -> None:
             raise AssertionError(f"{fmt} {bad} did not raise")
         except ValueError:
             pass
-    # TODO (user): once you've decided about 0 (see stage 6's note), add
-    # checks for it here: db_to_gate_reg(-200.0), fade_ms_to_reg(0.0),
-    # fade_ms_to_reg(5000.0), gate_reg_to_db(0), reg_to_fade_ms(0).
+    # 0 is refused (it would never shut / never fade), and a 0 read back is
+    # shown as the lowest real setting.
+    for bad in (-133.0, -200.0):  # rounds to 0
+        try:
+            db_to_gate_reg(bad)
+            raise AssertionError(f"gate threshold {bad} dBFS did not raise")
+        except ValueError:
+            pass
+    assert gate_reg_to_db(0) == gate_reg_to_db(1)
+    for bad in (0.0, 5000.0):  # divides by 0 / rounds to a step of 0
+        try:
+            fade_ms_to_reg(bad)
+            raise AssertionError(f"gate fade {bad} ms did not raise")
+        except ValueError:
+            pass
+    assert fade_ms_to_reg(1000.0) == 1  # 0.68 rounds to 1: read back as 682.7 ms
+    assert reg_to_fade_ms(0) == reg_to_fade_ms(1)
     print("noise gate threshold / fade ok")
 
 
