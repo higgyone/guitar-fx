@@ -6,7 +6,7 @@
   (cards are <article>, switches are <input type="checkbox" role="switch">),
   so the HTML needs almost no classes.
   Switches write with PUT /api/control/{bit}; sliders and number boxes
-  with PUT /api/registers/{name}. Works in iPhone Safari too (server.py
+  with PUT /api/registers/{name}; the presets bar uses /api/presets. Works in iPhone Safari too (server.py
   --lan): the viewport line below makes it phone-width, not a shrunk PC page.
 -->
 <html lang="en" data-theme="dark">
@@ -49,6 +49,17 @@
                 that is all off, so the pedal goes clean). Off: the board's switches
                 decide, and chorus, delay and reverb can't run (they have no board switch).
             </small>
+            <!-- Presets (docs/webapp.md section 10): app.js fills the drop-down
+                 and wires up the buttons. type="button": not a form's submit. -->
+            <div role="group">
+                <select id="preset-select" aria-label="Preset" disabled></select>
+                <button id="preset-load" type="button" disabled>Load</button>
+            </div>
+            <div role="group">
+                <button id="preset-save" type="button" class="secondary" disabled>Save as…</button>
+                <button id="preset-delete" type="button" class="secondary outline" disabled>Delete</button>
+            </div>
+            <small id="preset-state">Preset: none loaded</small>
             <!-- Only shown when the server asks for a token (started with --lan,
                  and the page was opened without the QR code's address). -->
             <form id="page-token-form" hidden>

@@ -29,11 +29,17 @@ Endpoints (docs/webapp.md section 4):
     PUT /api/registers/{name}   set one register: {"value": "8"}; replies with the read-back
     GET /api/status             what the pedal is doing: version, live bits, every setting
     PUT /api/control/{bit}      turn one effect (or PC control) on / off: {"on": true}
+    GET    /api/presets              the presets' names (section 10)
+    GET    /api/presets/{name}       one preset's contents
+    PUT    /api/presets/{name}       save what the board holds now under this name
+    POST   /api/presets/{name}/load  write a preset to the board; replies as /api/status
+    DELETE /api/presets/{name}       delete one
 
 Values go out as a number + unit, rounded to fx.FORMATS' decimal places
 (Q4.3), with fx.py's text and the raw register next to them.
 
-Later (docs/webapp.md section 9): presets, a WebSocket for the live state.
+Presets (section 10): webapp/presets.json, in git.
+Later (docs/webapp.md section 9): a WebSocket for the live state.
 
 Plumbing, not DSP: written by Claude (CLAUDE.md allows non-DSP tooling).
 """
@@ -41,6 +47,9 @@ Plumbing, not DSP: written by Claude (CLAUDE.md allows non-DSP tooling).
 import argparse
 import io
 import ipaddress
+import json
+import os
+import re
 import secrets
 import socket
 import sys
@@ -640,6 +649,323 @@ def put_control_bit(bit: str, body: SwitchBody) -> dict:
         fx.write_reg(p, reg, new)
         after = fx.read_reg(p, reg)  # read back (Q4.3): what the board really holds
     return {"control": decode_bits(after, fx.CONTROL_BITS), "raw": after}
+
+
+# --- Presets (docs/webapp.md section 10) -------------------------------------
+# A preset is a named sound: which effects are on, and every effect setting,
+# in its unit as fx.py's text takes it ({"delay_time": "250.0", ...}). Kept in
+# webapp/presets.json, which is in git, so the presets go between the two PCs
+# with git pull (Q10.4). Not in a preset (Q10.1): out_gain (it depends on what
+# the output is plugged into, not the sound) and pc_control (loading a preset
+# turns it on, or the preset couldn't be heard).
+
+PRESETS_FILE = Path(__file__).resolve().parent / "presets.json"
+
+# One lock round every read-change-write of the file, so two saves at once
+# can't each read the old file and the second undo the first.
+presets_lock = threading.Lock()
+
+# What a preset holds (Q10.1): the effect switches and the effect settings.
+PRESET_BITS = [bit for bit in fx.CONTROL_BITS if bit != "pc_control"]
+PRESET_SETTINGS = [name for name in fx.SETTINGS if name != "out_gain"]
+
+# A name: 1 .. 30 letters, digits, spaces, - and _ (Q10.9); not starting or
+# ending with a space, so "Hall" and "Hall " can't both exist.
+PRESET_NAME = re.compile(r"[A-Za-z0-9_-]([A-Za-z0-9 _-]{0,28}[A-Za-z0-9_-])?")
+
+
+def check_preset_name(name: str) -> None:
+    """Refuse a preset name that breaks Q10.9's rule, before anything else.
+
+    Args:
+        name: the name from the request's address, e.g. "Hall".
+
+    Raises:
+        HTTPException: 400, saying what is allowed.
+    """
+    if not PRESET_NAME.fullmatch(name):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "preset": name,
+                "error": f"{name!r} can't be a preset name",
+                "hint": "1 .. 30 letters, digits, spaces, - and _, "
+                "not starting or ending with a space",
+            },
+        )
+
+
+def read_presets() -> list[dict]:
+    """Read every preset from the file (call it holding presets_lock).
+
+    Returns:
+        The presets in the file's order: [{"name", "effects", "settings"}].
+        No file yet: an empty list.
+
+    Raises:
+        HTTPException: 500 if the file isn't JSON in the expected shape (a
+            hand edit gone wrong, or a git merge conflict left in it).
+    """
+    if not PRESETS_FILE.exists():
+        return []
+    try:
+        data = json.loads(PRESETS_FILE.read_text(encoding="utf-8"))
+        presets = data["presets"]
+        if not isinstance(presets, list) or not all(
+            isinstance(p, dict) and isinstance(p.get("name"), str) for p in presets
+        ):
+            raise ValueError("'presets' isn't a list of {\"name\": ...}")
+    except (ValueError, KeyError, TypeError) as err:  # json's JSONDecodeError is a ValueError
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "error": f"{PRESETS_FILE.name} can't be read: {err}",
+                "hint": "fix it by hand, or get the last committed one back: "
+                f"git checkout webapp/{PRESETS_FILE.name}",
+            },
+        ) from err
+    return presets
+
+
+def write_presets(presets: list[dict]) -> None:
+    """Write every preset to the file, safely (call it holding presets_lock).
+
+    Q10.5: write a new file next to the old one, then rename it over the
+    old one. os.replace is all or nothing, so a crash (or a full disk) part
+    way through leaves the old file whole, never half a file.
+
+    Args:
+        presets: the whole list, in the order to keep.
+    """
+    text = json.dumps({"presets": presets}, indent=2) + "\n"
+    new = PRESETS_FILE.with_name(PRESETS_FILE.name + ".new")
+    new.write_text(
+        text, encoding="utf-8", newline="\n"
+    )  # \n on Windows too: git sees no change of line ends
+    os.replace(new, PRESETS_FILE)
+
+
+def find_preset(presets: list[dict], name: str) -> int | None:
+    """Find a preset by name, ignoring case ("hall" finds "Hall", Q10.9).
+
+    Args:
+        presets: the list from read_presets.
+        name: the name to look for.
+
+    Returns:
+        Its index in the list, or None if there is no such preset.
+    """
+    for index, preset in enumerate(presets):
+        if preset["name"].casefold() == name.casefold():
+            return index
+    return None
+
+
+def no_such_preset(name: str) -> HTTPException:
+    """The 404 for a preset that isn't in the file.
+
+    Args:
+        name: the name asked for.
+
+    Returns:
+        The exception to raise.
+    """
+    return HTTPException(
+        status_code=404,
+        detail={
+            "preset": name,
+            "error": f"there is no preset called {name!r}",
+            "hint": "GET /api/presets lists them",
+        },
+    )
+
+
+def setting_text(name: str, raw: int) -> str:
+    """A setting's register value as text in its unit, that converts back to the same value.
+
+    fx.FORMATS' decimal places first (what the page shows, e.g. "8.0000");
+    more places only if those don't give the same register back, so a
+    preset loads exactly what was saved, not a rounded neighbour.
+
+    Args:
+        name: a key of fx.REGISTERS, not a "bits" or "raw" one.
+        raw: the 16-bit value read from the board.
+
+    Returns:
+        e.g. "250.0" for a delay_time of 250 ms.
+    """
+    fmt = fx.REGISTERS[name].fmt
+    number = fx.raw_to_number(fmt, raw)
+    for places in range(fx.FORMATS[fmt].decimals, 10):
+        text = f"{number:.{places}f}"
+        try:
+            if fx.to_raw(fmt, text) == raw:
+                return text
+        except ValueError:
+            pass  # rounded just past an end of the range: try more places
+    return repr(number)  # all of Python's digits: always converts back
+
+
+@app.get("/api/presets")
+def list_presets() -> list[str]:
+    """List the presets' names, in the file's order.
+
+    Returns:
+        e.g. ["Clean", "Crunch", "Hall"].
+    """
+    with presets_lock:
+        return [preset["name"] for preset in read_presets()]
+
+
+@app.get("/api/presets/{name}")
+def get_preset(name: str) -> dict:
+    """One preset's contents, as saved.
+
+    Args:
+        name: the preset's name, any case.
+
+    Returns:
+        {"name", "effects": {bit: true / false}, "settings": {name: "text"}}.
+    """
+    with presets_lock:
+        presets = read_presets()
+    index = find_preset(presets, name)
+    if index is None:
+        raise no_such_preset(name)
+    return presets[index]
+
+
+@app.put("/api/presets/{name}")
+def save_preset(name: str) -> dict:
+    """Save what the board holds now under this name (Q10.8: from the board).
+
+    A preset with the same name in another case is replaced, in its place
+    in the list, and takes the name as typed now; a new one goes at the
+    end. The page asks before replacing one (Q10.9); the server doesn't.
+    A setting the board doesn't have (an older bitstream) isn't saved.
+
+    Args:
+        name: the name, 1 .. 30 letters, digits, spaces, - and _.
+
+    Returns:
+        The saved preset: {"name", "effects", "settings"}.
+    """
+    check_preset_name(name)
+    values = read_registers(["control", *PRESET_SETTINGS], frozenset(PRESET_SETTINGS))
+    control = decode_bits(values["control"], fx.CONTROL_BITS)
+    preset = {
+        "name": name,
+        "effects": {bit: control[bit] for bit in PRESET_BITS},
+        "settings": {
+            setting: setting_text(setting, values[setting])
+            for setting in PRESET_SETTINGS
+            if values[setting] is not None
+        },
+    }
+    with presets_lock:
+        presets = read_presets()
+        index = find_preset(presets, name)
+        if index is None:
+            presets.append(preset)
+        else:
+            presets[index] = preset
+        write_presets(presets)
+    return preset
+
+
+@app.post("/api/presets/{name}/load")
+def load_preset(name: str) -> dict:
+    """Write a preset to the board, then read everything back (Q10.6, Q10.7).
+
+    Every value is converted (fx.to_raw) before the board is touched, so a
+    bad value in the file stops the load with nothing changed. Then, in one
+    "with board()", so the page's status poll can't read a half-loaded
+    sound: the settings first, the control register last (the effects go
+    on with their new settings already in place), with PC control on.
+
+    Q10.3: a setting the preset doesn't have (saved before it existed) is
+    left as the board has it; one the board doesn't have (an older
+    bitstream, or a name fx.py doesn't know) is skipped. Both are listed.
+
+    Args:
+        name: the preset's name, any case.
+
+    Returns:
+        What GET /api/status returns (the page redraws from it), plus
+        "preset": its name, "not_in_preset": [settings and effects left as
+        they were], "not_on_board": [ones skipped].
+    """
+    with presets_lock:
+        presets = read_presets()
+    index = find_preset(presets, name)
+    if index is None:
+        raise no_such_preset(name)
+    preset = presets[index]
+    settings = preset.get("settings", {})
+    effects = preset.get("effects", {})
+
+    raws: dict[str, int] = {}
+    not_on_board: list[str] = []
+    for setting, text in settings.items():
+        if setting not in PRESET_SETTINGS:
+            not_on_board.append(setting)  # fx.py doesn't know it (or it's out_gain, by hand)
+            continue
+        try:
+            raws[setting] = fx.to_raw(fx.REGISTERS[setting].fmt, str(text))
+        except ValueError as err:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "preset": preset["name"],
+                    "register": setting,
+                    "value": str(text),
+                    "error": str(err),  # fx.py's own message
+                    "hint": f"fix it in webapp/{PRESETS_FILE.name}, or save the preset again",
+                },
+            ) from err
+    not_on_board += [bit for bit in effects if bit not in PRESET_BITS]
+    not_in_preset = [s for s in PRESET_SETTINGS if s not in settings]
+    not_in_preset += [bit for bit in PRESET_BITS if bit not in effects]
+
+    with board() as p:
+        for setting, raw in raws.items():
+            try:
+                fx.write_reg(p, fx.REGISTERS[setting].addr, raw)
+            except fx.NakError:
+                not_on_board.append(setting)  # this bitstream doesn't have it
+        reg = fx.REGISTERS["control"].addr
+        control = fx.read_reg(p, reg)  # effects not in the preset keep their state
+        for bit in PRESET_BITS:
+            if bit in effects:
+                mask = 1 << fx.CONTROL_BITS[bit]
+                control = control | mask if effects[bit] else control & ~mask
+        fx.write_reg(p, reg, control | 1 << fx.CONTROL_BITS["pc_control"])
+    return {
+        "preset": preset["name"],
+        "not_in_preset": not_in_preset,
+        "not_on_board": not_on_board,
+        **get_status(),
+    }
+
+
+@app.delete("/api/presets/{name}")
+def delete_preset(name: str) -> dict:
+    """Delete a preset. The page asks first; git still has it if it was committed.
+
+    Args:
+        name: the preset's name, any case.
+
+    Returns:
+        {"deleted": its name as saved}.
+    """
+    with presets_lock:
+        presets = read_presets()
+        index = find_preset(presets, name)
+        if index is None:
+            raise no_such_preset(name)
+        deleted = presets.pop(index)
+        write_presets(presets)
+    return {"deleted": deleted["name"]}
 
 
 @app.get("/")

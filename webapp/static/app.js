@@ -230,6 +230,7 @@ function settingBusy(name) {
 // Only one PUT per setting at a time: a value that comes while one is on its
 // way waits, and replaces any value already waiting (only the newest goes).
 async function sendSetting(name, text) {
+    markPresetChanged();
     const state = SENDING[name];
     if (state.inFlight) {
         state.waiting = text;
@@ -454,6 +455,7 @@ async function askServer(url, options = {}) {
 // The result goes on its own line ("page-action"), which the once-a-second
 // refresh doesn't touch, so an error stays up until the next click.
 async function setControlBit(bit, input) {
+    markPresetChanged();
     const action = document.getElementById("page-action");
     const wanted = input.checked ? "on" : "off";
     input.dataset.busy = "yes";
@@ -484,6 +486,9 @@ async function refreshOnce() {
     if (result.ok) {
         showStatus(result.body, askedAt);
         message.textContent = "connected";
+        if (presetNames === null) {
+            await loadPresetNames();
+        }
     } else {
         clearValues();
         message.textContent = result.error;
@@ -519,6 +524,155 @@ async function loadRegisters() {
     return true;
 }
 
+// --- Presets (docs/webapp.md section 10, Q10.10) ----------------------------
+// A bar under PC control: a drop-down of the presets, Load, Save as... and
+// Delete. The server keeps them (webapp/presets.json); the page only shows
+// the names. Below the bar: the loaded preset's name, then "(changed)" once
+// a switch or a setting is moved by hand.
+
+// The preset loaded (or saved) last, as the server spells it; null = none.
+let currentPreset = null;
+let presetChanged = false; // moved anything by hand since?
+let presetNames = null; // null until the first GET /api/presets has worked
+
+// Show the loaded preset's name, and whether it has been changed since.
+function showPresetState() {
+    const state = document.getElementById("preset-state");
+    if (currentPreset === null) {
+        state.textContent = "Preset: none loaded";
+    } else {
+        state.textContent = `Preset: ${currentPreset}${presetChanged ? " (changed)" : ""}`;
+    }
+}
+
+// A switch or a setting was moved by hand: the sound is no longer the preset.
+function markPresetChanged() {
+    if (currentPreset !== null && !presetChanged) {
+        presetChanged = true;
+        showPresetState();
+    }
+}
+
+// Grey out the bar's buttons while one of them is waiting for the server,
+// so a second press can't land in the middle.
+function presetButtonsBusy(busy) {
+    const empty = presetNames === null || presetNames.length === 0;
+    document.getElementById("preset-select").disabled = busy || empty;
+    document.getElementById("preset-load").disabled = busy || empty;
+    document.getElementById("preset-delete").disabled = busy || empty;
+    document.getElementById("preset-save").disabled = busy || presetNames === null;
+}
+
+// Fill the drop-down from GET /api/presets, keeping the choice (or picking
+// `choose`). Returns true if it worked.
+async function loadPresetNames(choose) {
+    const result = await askServer("/api/presets");
+    if (!result.ok) {
+        return false;
+    }
+    presetNames = result.body;
+    const select = document.getElementById("preset-select");
+    const keep = choose || select.value;
+    select.replaceChildren(...presetNames.map((name) => makeElement("option", name)));
+    if (presetNames.includes(keep)) {
+        select.value = keep;
+    }
+    presetButtonsBusy(false);
+    return true;
+}
+
+// The path for one preset. encodeURIComponent: a space in a name goes as %20.
+function presetUrl(name) {
+    return `/api/presets/${encodeURIComponent(name)}`;
+}
+
+// Load: write the chosen preset to the board; the reply is a full status,
+// so the page redraws at once (Q10.7).
+async function loadPreset() {
+    const name = document.getElementById("preset-select").value;
+    const action = document.getElementById("page-action");
+    presetButtonsBusy(true);
+    const result = await askServer(`${presetUrl(name)}/load`, { method: "POST" });
+    presetButtonsBusy(false);
+    if (!result.ok) {
+        action.textContent = `Loading preset ${name} FAILED: ${result.error}`;
+        return;
+    }
+    const body = result.body;
+    showStatus(body, performance.now());
+    currentPreset = body.preset;
+    presetChanged = false;
+    showPresetState();
+    // Q10.3: say what the preset left alone, or the board didn't take.
+    let note = "";
+    if (body.not_in_preset.length > 0) {
+        note += ` Not in this preset (left as they were): ${body.not_in_preset.join(", ")}.`;
+    }
+    if (body.not_on_board.length > 0) {
+        note += ` Not on this board (skipped): ${body.not_on_board.join(", ")}.`;
+    }
+    action.textContent = `Loaded preset ${body.preset}.${note}`;
+}
+
+// Save as...: ask for a name, then the server saves what the board holds
+// now (Q10.8). Ask first before replacing a preset (Q10.9: "Hall" and
+// "hall" are the same name).
+async function savePreset() {
+    const action = document.getElementById("page-action");
+    const typed = window.prompt("Save the sound on the board now as:", currentPreset || "");
+    if (typed === null) {
+        return; // Cancel
+    }
+    const name = typed.trim();
+    const same = presetNames.find((other) => other.toLowerCase() === name.toLowerCase());
+    if (same !== undefined && !window.confirm(`Replace the preset "${same}"?`)) {
+        return;
+    }
+    presetButtonsBusy(true);
+    const result = await askServer(presetUrl(name), { method: "PUT" });
+    presetButtonsBusy(false);
+    if (!result.ok) {
+        action.textContent = `Saving preset ${name} FAILED: ${result.error}`;
+        return;
+    }
+    currentPreset = result.body.name;
+    presetChanged = false;
+    showPresetState();
+    await loadPresetNames(result.body.name);
+    action.textContent = `Saved preset ${result.body.name} (commit webapp/presets.json to keep it in git).`;
+}
+
+// Delete: ask to be sure, then delete the chosen preset.
+async function deletePreset() {
+    const name = document.getElementById("preset-select").value;
+    const action = document.getElementById("page-action");
+    if (!window.confirm(`Delete the preset "${name}"?`)) {
+        return;
+    }
+    presetButtonsBusy(true);
+    const result = await askServer(presetUrl(name), { method: "DELETE" });
+    presetButtonsBusy(false);
+    if (!result.ok) {
+        action.textContent = `Deleting preset ${name} FAILED: ${result.error}`;
+        return;
+    }
+    if (currentPreset !== null && currentPreset.toLowerCase() === name.toLowerCase()) {
+        currentPreset = null; // the loaded one has gone
+        showPresetState();
+    }
+    await loadPresetNames();
+    action.textContent = `Deleted preset ${result.body.deleted}.`;
+}
+
+// Wire up the bar's buttons; the names come with the first good status.
+function setUpPresets() {
+    document.getElementById("preset-load").addEventListener("click", loadPreset);
+    document.getElementById("preset-save").addEventListener("click", savePreset);
+    document.getElementById("preset-delete").addEventListener("click", deletePreset);
+    presetButtonsBusy(false);
+    showPresetState();
+}
+
 async function start() {
     takeTokenFromAddress();
     setUpTokenForm();
@@ -526,6 +680,7 @@ async function start() {
         await new Promise((resolve) => setTimeout(resolve, 3 * REFRESH_MS));
     }
     buildCards();
+    setUpPresets();
     refreshForever();
 }
 

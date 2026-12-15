@@ -71,7 +71,13 @@ every session (either PC); update it at the end.**
   the Arty's port found by its USB IDs (0403:6010), so `--port` is
   optional in fx.py, the server and `record_effects.py`. Run:
   `.venv\Scripts\python webapp\server.py`, then http://127.0.0.1:8000.
-  Later: presets, a WebSocket for the live state. History below.
+  Later: a WebSocket for the live state. History below.
+  **Presets (version 2) built 2026-12-15** (Claude, branch
+  `webapp-presets`, [webapp.md](webapp.md) section 10): save / load /
+  delete named sounds from a bar under PC control; kept in
+  `webapp/presets.json`, in git (commit it after saving on the page), 11
+  starter presets; 28 new tests (174 in all, fake); tried in the
+  browser. Not yet on the board.
   **2026-12-06 (phone, spec only):** decided REST `GET`/`PUT
   /api/registers/{name}`, verbose errors 400 / 404 / 405 / 422 / 503,
   read-back rounded on the server, one lock round the COM port, the

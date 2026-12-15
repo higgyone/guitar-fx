@@ -444,13 +444,13 @@ removed, a stray write to 0x01 on the board: all caught.
    - `record_effects.py` tries every put-back write even if one fails,
      then lists the failures.
    Fake: 91 tests; board: 61 passed, 30 skipped.
-7. Later: WebSocket for live state, presets.
+7. Later: WebSocket for live state, presets (presets: done 2026-12-15, section 10).
 
 ## 9. Later
 
 - **Presets** (decided 2026-12-06: not in version 1): save the current
   settings under a name ("Shimmer") and load them again. Needs a file on
-  the server (e.g. JSON) to keep them between runs. **Started 2026-12-15:
+  the server (e.g. JSON) to keep them between runs. **Done 2026-12-15:
   section 10.**
 - **WebSocket** for the live state, replacing the 1 s status poll (Q6.3).
 - ~~**Home network** (Q1.2), after Q5.1.~~ Done 2026-12-15: `--lan` (section 5).
@@ -550,6 +550,39 @@ control switch:** a drop-down of names, **Load**, **Save as...** (asks
 for a name), **Delete** (asks to be sure; greyed out for built-ins). The
 loaded preset's name is shown until a setting is changed by hand, then
 "(changed)". **Decided 2026-12-15: as proposed.**
+
+**Built 2026-12-15 (Claude, branch `webapp-presets`)**
+
+- `server.py`: the five endpoints above. `PRESET_BITS` / `PRESET_SETTINGS`
+  come from `fx.CONTROL_BITS` / `fx.SETTINGS` (less `pc_control` and
+  `out_gain`), so a new effect's settings join presets with no change here.
+  Values are saved with the page's decimal places, or more if those
+  don't give the same register back (`setting_text`: a delay of 8
+  samples is 0.1667 ms, and "0.2" would load as 10), so a preset loads
+  exactly what was saved. Names are matched with `casefold()`.
+- `webapp/presets.json` (in git): 11 starter presets from
+  record_effects.py's list (Clean, Hard clip, Soft clip, Tremolo,
+  Flanger, Chorus, Delay, Small room, Hall, Delay hall, Crunch chorus
+  delay), made by saving each sound from the fake through the server
+  itself, so every value is one fx.py accepts. **After a save or delete
+  on the page, commit `webapp/presets.json`** (git sees the change).
+- The page: the bar under PC control (drop-down + Load; Save as… and
+  Delete), the browser's own `prompt` / `confirm` boxes for the name and
+  "are you sure". The line under it: "Preset: Hall", "(changed)" after
+  any switch or setting is moved by hand.
+- `test_presets.py`: 28 tests (174 in all, fake): saving from the board,
+  what is in a preset, case-blind names, good / bad names, 404s, a broken
+  file (500 naming `git checkout`), the round trip, exact values, out_gain
+  untouched, settings before control, a bad value changing nothing,
+  Q10.3's two lists (a register deleted from the fake stands in for an
+  older bitstream), delete, and every committed preset loading. Each
+  test has its own presets file in `tmp_path`; the committed file is
+  only read. Mutations: case-sensitive names, out_gain in presets and
+  plain rounding are all caught.
+- Tried in the browser with the fake (a scratch copy of the file):
+  load "Delay hall", change the delay (-> "(changed)"), save as "delay
+  HALL" (asked to replace "Delay hall"; replaced in its place), delete
+  it, a bad name ("Lead!": the 400 is shown).
 
 **Later, not now**
 
