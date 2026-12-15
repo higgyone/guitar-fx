@@ -151,6 +151,39 @@ def test_lan_token_without_bearer_is_401(lan: None, header: str) -> None:
     assert "had none" in reply.json()["detail"]["error"]
 
 
+@pytest.mark.parametrize("scheme", ["Bearer", "bearer", "BEARER"])
+def test_lan_scheme_case_doesnt_matter(lan: None, scheme: str) -> None:
+    """HTTP says the scheme's case doesn't matter; the token's does (see above)."""
+    reply = client_for(PC_ADDRESS).get(
+        "/api/status", headers={"Authorization": f"{scheme} {TOKEN}"}
+    )
+    assert reply.status_code == 200
+
+
+@pytest.mark.parametrize("method", ["OPTIONS", "HEAD", "DELETE", "POST"])
+def test_lan_every_method_needs_the_token(lan: None, method: str) -> None:
+    """Not just GET and PUT: any method on the API without the token is a 401."""
+    reply = client_for(PC_ADDRESS).request(method, "/api/status")
+    assert reply.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/static",  # the folder itself, not a file in it
+        "/static/../api/status",
+        "/static/%2e%2e/api/status",
+        "/static/..%2fapi/status",
+        "/%2Fapi/status",
+    ],
+)
+def test_lan_path_tricks_dont_reach_the_api(lan: None, path: str) -> None:
+    """Paths dressed up to look like /static/ never give the API's reply without the token."""
+    reply = client_for(PC_ADDRESS).get(path)
+    assert reply.status_code in (401, 404)
+    assert "settings" not in reply.text  # not the status reply
+
+
 def test_lan_right_token_works(lan: None) -> None:
     """With the right token, reads and writes work from the phone's side."""
     phone = client_for(PC_ADDRESS)
@@ -210,6 +243,54 @@ def test_token_shape() -> None:
         assert confusing not in server.TOKEN_ALPHABET
 
 
+def fake_network(monkeypatch: pytest.MonkeyPatch, route: str, listed: list[str]) -> None:
+    """Make lan_addresses see a made-up PC.
+
+    Args:
+        monkeypatch: pytest's monkeypatch.
+        route: the address the UDP probe reports (the route to the outside).
+        listed: the addresses getaddrinfo lists for the PC's name.
+    """
+
+    class Probe:
+        """Stands in for the UDP socket."""
+
+        def __enter__(self) -> "Probe":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            pass
+
+        def connect(self, address: tuple) -> None:
+            pass
+
+        def getsockname(self) -> tuple:
+            return (route, 50000)
+
+    monkeypatch.setattr(server.socket, "socket", lambda *args: Probe())
+    monkeypatch.setattr(
+        server.socket,
+        "getaddrinfo",
+        lambda *args: [(None, None, None, "", (address, 0)) for address in listed],
+    )
+
+
+def test_lan_addresses_home_network_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A VPN's route address goes after the home one; 127.x, 169.254.x and repeats go."""
+    fake_network(
+        monkeypatch,
+        route="100.64.3.7",  # a VPN: the route to the outside goes through it
+        listed=["127.0.0.1", "169.254.12.3", "172.20.0.1", "10.0.0.5", PC_ADDRESS, PC_ADDRESS],
+    )
+    assert server.lan_addresses() == [PC_ADDRESS, "10.0.0.5", "172.20.0.1", "100.64.3.7"]
+
+
+def test_lan_addresses_route_first_among_equals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two 192.168 addresses (Wi-Fi and Ethernet): the route's one stays first."""
+    fake_network(monkeypatch, route="192.168.0.9", listed=[PC_ADDRESS, "192.168.0.9"])
+    assert server.lan_addresses() == ["192.168.0.9", PC_ADDRESS]
+
+
 def test_lan_addresses_leave_out_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
     """127.x and repeats are dropped; the route's address comes first."""
 
@@ -250,3 +331,55 @@ def test_lan_addresses_without_a_network(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(server.socket, "socket", no_network)
     monkeypatch.setattr(server.socket, "getaddrinfo", no_network)
     assert server.lan_addresses() == []
+
+
+# --- open_to_lan (what --lan does at start-up) ---------------------------------
+
+
+@pytest.fixture
+def restore_checks() -> Iterator[None]:
+    """Put allowed_hosts and lan_token back after a test that runs open_to_lan."""
+    saved_hosts = set(server.allowed_hosts)
+    yield
+    server.allowed_hosts.clear()
+    server.allowed_hosts.update(saved_hosts)
+    server.lan_token = None
+
+
+def test_open_to_lan(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, restore_checks: None
+) -> None:
+    """Allows the PC's addresses and name, sets a token, prints the addresses and a QR code."""
+    monkeypatch.setattr(server, "lan_addresses", lambda: [PC_ADDRESS, "10.0.0.5"])
+    monkeypatch.setattr(server.socket, "gethostname", lambda: "Yoga-Laptop")
+    monkeypatch.setattr(server, "make_token", lambda: TOKEN)
+    server.open_to_lan()
+    assert server.lan_token == TOKEN
+    assert server.allowed_hosts == {
+        "127.0.0.1",
+        "localhost",
+        PC_ADDRESS,
+        "10.0.0.5",
+        "yoga-laptop",
+        "yoga-laptop.local",
+    }
+    out = capsys.readouterr().out
+    assert f"http://{PC_ADDRESS}:8000/#token={TOKEN}" in out
+    assert f"http://10.0.0.5:8000/#token={TOKEN}" in out
+    assert f"http://127.0.0.1:8000/#token={TOKEN}" in out
+    assert "█" in out  # the QR code was drawn
+    assert "Private only" in out
+    # And the requests now follow: the PC's name works with the token.
+    reply = client_for("yoga-laptop.local").get("/api/status", headers=bearer(TOKEN))
+    assert reply.status_code == 200
+
+
+def test_open_to_lan_with_no_network_stops(
+    monkeypatch: pytest.MonkeyPatch, restore_checks: None
+) -> None:
+    """No address the phone could use: stop with a message, no token set."""
+    monkeypatch.setattr(server, "lan_addresses", lambda: [])
+    with pytest.raises(SystemExit) as stop:
+        server.open_to_lan()
+    assert "no network address" in str(stop.value)
+    assert server.lan_token is None

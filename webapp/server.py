@@ -10,7 +10,8 @@ Run (repo root, PowerShell):
     .venv\Scripts\python webapp\server.py                (the Arty, found by its USB IDs)
     .venv\Scripts\python webapp\server.py --port COM15    (the Arty, port picked by hand)
 then open http://127.0.0.1:8000 in a browser. http://127.0.0.1:8000/docs
-lists every endpoint and lets you try them by hand.
+lists every endpoint and lets you try them by hand (not with --lan: /docs
+then needs the token, which a browser can't add by itself).
 
 From the phone on the home Wi-Fi (docs/webapp.md Q1.2, Q5.1), add --lan:
     .venv\Scripts\python webapp\server.py --fake --lan
@@ -36,6 +37,8 @@ Plumbing, not DSP: written by Claude (CLAUDE.md allows non-DSP tooling).
 """
 
 import argparse
+import io
+import ipaddress
 import secrets
 import socket
 import sys
@@ -44,6 +47,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import qrcode
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
@@ -147,20 +151,45 @@ def needs_token(path: str) -> bool:
     return path != "/" and not path.startswith("/static/")
 
 
-def lan_addresses() -> list[str]:
-    """Find this PC's IPv4 addresses on the home network (not 127.x.x.x).
+def home_network_rank(address: str) -> int:
+    """How likely an address is to be the one the phone can reach: lower is likelier.
 
-    Two ways, because neither finds everything on its own:
-    - the addresses Windows lists for this PC's name (every network
-      adapter: Wi-Fi, Ethernet, also VPNs and virtual ones);
-    - the address the PC would send from to reach the outside world: a
-      UDP socket "connected" to a public address picks the route but sends
-      nothing (UDP has no handshake), then says which address it chose.
+    Home routers hand out 192.168.x.x nearly always, sometimes 10.x.x.x;
+    172.16 .. 172.31 is mostly virtual adapters (WSL, Hyper-V, Docker).
+    Anything else (e.g. a VPN's address) comes last.
+
+    Args:
+        address: an IPv4 address, e.g. "192.168.1.20".
 
     Returns:
-        The addresses, the route's one first (most likely the Wi-Fi /
-        Ethernet one the phone can reach), with no repeats. Can be empty
-        (no network).
+        0 for 192.168.x.x, 1 for 10.x.x.x, 2 for 172.16-31.x.x, 3 otherwise.
+    """
+    ip = ipaddress.IPv4Address(address)
+    if ip in ipaddress.IPv4Network("192.168.0.0/16"):
+        return 0
+    if ip in ipaddress.IPv4Network("10.0.0.0/8"):
+        return 1
+    if ip in ipaddress.IPv4Network("172.16.0.0/12"):
+        return 2
+    return 3
+
+
+def lan_addresses() -> list[str]:
+    """Find this PC's IPv4 addresses on the home network.
+
+    Two ways, because neither finds everything on its own:
+    - the address the PC would send from to reach the outside world: a
+      UDP socket "connected" to a public address picks the route but sends
+      nothing (UDP has no handshake), then says which address it chose;
+    - the addresses Windows lists for this PC's name (every network
+      adapter: Wi-Fi, Ethernet, also VPNs and virtual ones).
+    Left out: 127.x.x.x (this PC only) and 169.254.x.x (an adapter that
+    got no address from a router: nothing can reach it).
+
+    Returns:
+        The addresses, likeliest first (home_network_rank; for equal
+        ranks the route's one first), with no repeats. Can be empty (no
+        network). The first is the one in the QR code.
     """
     found: list[str] = []
     try:
@@ -176,9 +205,12 @@ def lan_addresses() -> list[str]:
         pass
     addresses = []
     for address in found:
-        if not address.startswith("127.") and address != "0.0.0.0" and address not in addresses:
-            addresses.append(address)
-    return addresses
+        ip = ipaddress.IPv4Address(address)
+        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or address in addresses:
+            continue
+        addresses.append(address)
+    # sorted keeps the order of equal ranks, so the route's address stays first among them.
+    return sorted(addresses, key=home_network_rank)
 
 
 def host_name_only(host_header: str) -> str:
@@ -245,8 +277,10 @@ async def check_request(request: Request, call_next) -> Response:  # noqa: ANN00
         )
 
     if lan_token is not None and needs_token(request.url.path):
-        given = request.headers.get("authorization", "")
-        if not given.startswith("Bearer "):
+        # "Bearer k7mq2xh9ta": the scheme, a space, the token. HTTP says the
+        # scheme's case doesn't matter ("bearer" counts too).
+        scheme, _space, given = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer":
             return refuse(
                 401,
                 "this server was started with --lan, so every request needs its token, "
@@ -256,7 +290,7 @@ async def check_request(request: Request, call_next) -> Response:  # noqa: ANN00
             )
         # compare_digest takes as long for a near miss as for a far one, so
         # the reply time doesn't tell a guesser how many characters were right.
-        if not secrets.compare_digest(given.removeprefix("Bearer ").encode(), lan_token.encode()):
+        if not secrets.compare_digest(given.encode(), lan_token.encode()):
             return refuse(
                 401,
                 "wrong token",
@@ -669,15 +703,18 @@ def open_to_lan() -> None:
     print(f"or http://{addresses[0]}:8000 and type the token: {lan_token}")
     print(f"On this PC: http://127.0.0.1:8000/#token={lan_token}")
     print("(A new token every start. Windows firewall asks once: tick Private only.)")
-    print("Scan with the iPhone's camera:")
-    import qrcode  # only needed here
-
+    print("(The request log is off with --lan, so this stays on screen.)")
+    print(f"Scan with the iPhone's camera (it holds {addresses[0]}):")
     code = qrcode.QRCode(border=2)
     code.add_data(first)
+    drawing = io.StringIO()  # drawn into text first, then printed in one go
+    # invert=True: drawn for a dark terminal (Windows Terminal's default),
+    # where "█" shows light, so the code's dark squares are spaces. On a
+    # light terminal it comes out as a negative; the iPhone camera usually
+    # reads that too.
+    code.print_ascii(out=drawing, invert=True)
     try:
-        # invert: a dark terminal prints "█" as light, so the code's dark
-        # squares are printed as spaces (the camera needs dark on light).
-        code.print_ascii(invert=True)
+        print(drawing.getvalue(), end="")
     except UnicodeEncodeError:
         # The block characters need a UTF-8 terminal; output sent to a file
         # on Windows may not be one. The addresses above still work.
@@ -715,7 +752,10 @@ def main() -> None:
     else:
         # 127.0.0.1: only this PC can open the page (docs/webapp.md Q1.2).
         host = "127.0.0.1"
-    uvicorn.run(app, host=host, port=8000)
+    # access_log: uvicorn prints one line per request. With --lan it is
+    # off: the page asks for the status every second, which would scroll the
+    # token and QR code off the screen within seconds.
+    uvicorn.run(app, host=host, port=8000, access_log=not args.lan)
 
 
 if __name__ == "__main__":

@@ -233,6 +233,14 @@ libraries widening the door, so don't open doors that aren't needed.
   `#` part into `sessionStorage`, asks for it on a 401, and gives every
   request a 5 s timeout. Tests: `webapp/test_lan.py`. Walk-through:
   [learning/02_webapp_on_the_phone.md](learning/02_webapp_on_the_phone.md).
+  **Review 2026-12-15 (an agent), all fixed:** addresses sorted home
+  ranges first (a VPN's route address no longer goes in the QR code),
+  169.254.x.x left out; request log off with `--lan` (it scrolled the
+  token away); `qrcode` imported at the top; the QR drawn into text then
+  printed whole; the timeout an `AbortController` (all Safaris), and a
+  timed-out PUT says it may still have been applied; "bearer" in any case;
+  `/docs` needs the token with `--lan` (noted); tests for `open_to_lan`,
+  methods, path tricks, address order. 143 tests on the fake.
 
 Q5.2 Two browser tabs move the same slider at once: what happens? Does the
 server need a lock round the COM port? (Hint: FastAPI can run requests

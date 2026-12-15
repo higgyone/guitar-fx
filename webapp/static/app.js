@@ -398,22 +398,31 @@ async function askServer(url, options = {}) {
     if (token) {
         headers.Authorization = `Bearer ${token}`;
     }
-    const request = { ...options, headers: headers };
-    if (AbortSignal.timeout) {
-        request.signal = AbortSignal.timeout(TIMEOUT_MS); // (Safari 16 and later)
-    }
+    // The timeout: an AbortController can cancel the fetch; a timer does
+    // that after TIMEOUT_MS. (Works in every Safari; AbortSignal.timeout is
+    // shorter but only in Safari 16 and later.) Cancelling only stops the
+    // page waiting: a request that reached the server still runs there, so
+    // a timed-out PUT may still have changed the setting.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    const request = { ...options, headers: headers, signal: controller.signal };
 
     let reply;
     try {
         reply = await fetch(url, request);
     } catch (err) {
-        if (err.name === "TimeoutError") {
+        if (err.name === "AbortError") {
+            const maybe = request.method === "PUT" ? " It may still have been applied: check the value." : "";
             return {
                 ok: false,
-                error: `no answer from the server within ${TIMEOUT_MS / 1000} s (Wi-Fi? is server.py still running?)`,
+                error:
+                    `no answer from the server within ${TIMEOUT_MS / 1000} s ` +
+                    `(Wi-Fi? is server.py still running?).${maybe}`,
             };
         }
         return { ok: false, error: "no answer from the server (is server.py running? same Wi-Fi?)" };
+    } finally {
+        clearTimeout(timer); // answered (or failed) in time: the timer isn't needed
     }
     if (reply.status === 401) {
         askForToken();
@@ -482,8 +491,10 @@ async function refreshOnce() {
 }
 
 // Refresh, then wait, then refresh again. A new request only starts after the
-// last one has finished, so a slow board can't make requests pile up
-// (setInterval would fire every second whether or not the last one was done).
+// last one has finished or timed out (TIMEOUT_MS), so a slow board can't make
+// requests pile up (setInterval would fire every second whether or not the
+// last one was done). A timed-out one may still be queued on the server for
+// the port; at most one every TIMEOUT_MS + REFRESH_MS, so a few at worst.
 async function refreshForever() {
     await refreshOnce();
     setTimeout(refreshForever, REFRESH_MS);

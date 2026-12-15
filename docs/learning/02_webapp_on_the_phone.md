@@ -35,8 +35,13 @@ Everything else in this lesson is about doing that safely.
 **Which address does the phone use?** The server works it out
 (`lan_addresses`) and prints it. Trick used: a UDP socket "connected" to
 an outside address makes Windows pick the network card it would send
-from, without sending anything (UDP has no handshake). A PC with a VPN or
-Hyper-V has more than one; all are printed, the likeliest first.
+from, without sending anything (UDP has no handshake). A PC with a VPN,
+WSL or Hyper-V has more than one, so the server sorts them: home router
+ranges first (`192.168.x.x`, then `10.x.x.x`), virtual adapters
+(`172.16 .. 172.31`) and anything else (a VPN) last, and leaves out
+`169.254.x.x` (an adapter no router gave an address to). All are
+printed; the QR code holds the first. If the phone can't connect, try
+the others, or compare with `ipconfig`.
 
 Check it yourself: `ipconfig` in PowerShell, "IPv4 Address" under your
 Wi-Fi or Ethernet adapter.
@@ -88,7 +93,11 @@ other errors: what was wrong and what to do.
   character at a time. `compare_digest` takes the same time either way.
 - **The page and its files need no token** (`needs_token`): they hold
   nothing secret, and the page must load before it can ask for the token.
-  Everything else does, `/docs` too (it can call the API).
+  Everything else does, `/docs` too (it can call the API). So `/docs`
+  only works without `--lan`: a browser can't add the header by itself.
+- **The request log is off with `--lan`**: uvicorn normally prints a line
+  per request, and the page's once-a-second status would push the token
+  and QR code off the screen.
 
 **Middleware.** Rather than add a check to every endpoint (and one day
 forget one), `check_request` is a FastAPI **middleware**: a function that
@@ -158,10 +167,13 @@ What the page needed for a phone:
   has "Done", which counts as leaving the box, so the value is sent.
 - `autocapitalize="none" autocorrect="off"` on the token box, so iOS
   doesn't "correct" the token.
-- A **5 s timeout** on every request (`AbortSignal.timeout`, Safari 16+).
-  On the PC a hung request was unlikely; over Wi-Fi a reply can go
-  missing (the phone dozes, walks out of range), and without a limit a
-  switch would stay greyed out for minutes.
+- A **5 s timeout** on every request: an `AbortController` (it can cancel
+  a `fetch`) and a `setTimeout` that cancels it. On the PC a hung request
+  was unlikely; over Wi-Fi a reply can go missing (the phone dozes,
+  walks out of range), and without a limit a switch would stay greyed
+  out for minutes. Cancelling only stops the *page* waiting: a request
+  that reached the server still runs, so a timed-out change says it "may
+  still have been applied".
 - Slider drags that the phone turns into a page scroll end on
   `pointercancel` (added in the 2026-12-11 review).
 - Nothing needs Web Serial or USB on the phone: those don't exist in iOS
