@@ -52,6 +52,14 @@ every session (either PC); update it at the end.**
   settings (its clock is 100 MHz, like the Arty's), and the part in
   `create_project.tcl` (a board choice in the script, so one repo builds
   both). Check which variant it is (50T or 100T).
+- **Web app from the iPhone (added 2026-12-15).** Simplest first: the
+  existing server on the PC, listening on `0.0.0.0`, opened from the
+  phone's Safari over the home Wi-Fi (Q1.2; answer Q5.1 first). Without
+  the PC: iOS has no Web Serial and blocks USB-UART cables, so an ESP32
+  Wi-Fi bridge (talks to the Arty's UART, serves the page, WebSocket
+  instead of the server's REST calls). Fallback: a BLE-UART module
+  (e.g. HM-10) and the Bluefy browser (has Web Bluetooth). The VHDL UART
+  stays unchanged either way.
 - **Web app for the settings — version 1 done 2026-12-11** (spec in
   [webapp.md](webapp.md), branch `webapp-spec`, PR to main). main merged in
   with the reverb (sliders, switch, live bit, `EXPECTED_VERSION = 5`); 91
