@@ -452,7 +452,8 @@ removed, a stray write to 0x01 on the board: all caught.
   settings under a name ("Shimmer") and load them again. Needs a file on
   the server (e.g. JSON) to keep them between runs. **Done 2026-12-15:
   section 10.**
-- **WebSocket** for the live state, replacing the 1 s status poll (Q6.3).
+- **WebSocket** for the live state, replacing the 1 s status poll (Q6.3). **Started
+  2026-12-15: section 11.**
 - ~~**Home network** (Q1.2), after Q5.1.~~ Done 2026-12-15: `--lan` (section 5).
 
 ## 10. Presets (version 2, started 2026-12-15, branch `webapp-presets`)
@@ -592,3 +593,98 @@ loaded preset's name is shown until a setting is changed by hand, then
   real gig use: hands on the guitar).
 - `fx.py preset load Hall` from the command line (needs the server not
   running, as every fx.py command does).
+
+## 11. WebSocket live state (version 3, started 2026-12-15, branch `webapp-websocket`)
+
+Today every open page asks `GET /api/status` once a second (Q6.3): 19
+register reads each time, per page. Two pages (the PC and the phone) are
+twice the UART traffic, a change made in one shows in the other up to a
+second later, and over the Wi-Fi each poll is a new request.
+
+A WebSocket is one connection the page opens and keeps open; either end
+can send a message at any time. The board still can't tell the PC
+anything by itself (the UART only answers), so **the server still has to
+poll the board**; what changes is that it does it once for every page,
+and pushes the status to the pages. Built on `webapp-presets` (same
+files).
+
+Questions as before: **Q** with a `?`, a proposal after each. **All
+decided 2026-12-15, all as proposed.**
+
+**What the server does**
+
+Q11.1 How often does the server read the board, and what does it push?
+Proposal: **one poll loop for all pages: the live and control registers
+every 200 ms** (2 reads, cheap: a flipped board switch shows in a fifth
+of a second), **every setting once a second; push the full status only
+when something changed**, and at once after any write (a PUT, a switch,
+a preset load), so every page sees a change straight away. **Decided 2026-12-15: as proposed.**
+
+Q11.2 Poll when no page is open? Proposal: **no**: the loop starts with
+the first page and stops after the last one goes, so the board is quiet
+(and fx.py's own numbers are easier to follow) when nobody is looking. **Decided 2026-12-15: as proposed.**
+
+Q11.3 Each push: the whole status, or only what changed? Proposal: **the
+whole status**, the same shape as `GET /api/status` (about 2 KB). The
+page's `showStatus` stays as it is, and a page that missed a message is
+right again at the next one. **Decided 2026-12-15: as proposed.**
+
+Q11.4 Writes over the WebSocket too, or only reads? Proposal: **the
+WebSocket only pushes (server -> page); writes stay `PUT` / `POST` as
+now**, with their verbose errors and tests. `GET /api/status` stays too
+(fx.py-free checks, the tests, a fallback). **Decided 2026-12-15: as proposed.**
+
+**Safety (section 5)**
+
+Q11.5 A browser doesn't apply the same-origin rule to WebSockets: any web
+site you visit could open `ws://127.0.0.1:8000/ws` and read the pedal's
+state ("cross-site WebSocket hijacking"). Proposal: **check the `Origin`
+header** (the page's own address: the allowed hosts, as the Host check)
+and refuse anything else, as well as the Host check every request
+already has. **Decided 2026-12-15: as proposed.**
+
+Q11.6 The token (`--lan`): the browser's WebSocket can't add an
+`Authorization` header. Proposal: **the page sends the token as its
+first message**; the server pushes nothing until it is right, and closes
+the connection (code 4401, "wrong token") if it isn't, or if it doesn't
+come within 5 s. Not in the address (`/ws?token=...`): addresses end up
+in logs. **Decided 2026-12-15: as proposed.**
+
+**When things go wrong**
+
+Q11.7 How does the page know the connection is alive when nothing
+changes? Proposal: **the server sends the status at least every 5 s**
+even if nothing changed; **10 s with no message: the page says "lost",
+shows "?" as today, and reconnects.** Reconnect: after 1 s, then 2, 4, up
+to 10 s between tries (the phone waking up, the server restarted). **Decided 2026-12-15: as proposed.**
+
+Q11.8 A push read before a write, arriving after its reply, would put
+the old value back for a moment (today's `lastReply` / `askedAt` rule,
+Q6.5). Proposal: **the server counts writes** (one counter, +1 inside
+the board lock at each write); every status and every write reply carries
+it; **the page ignores a setting's value from a status older than that
+setting's last write reply.** Same idea as now, but exact (no clocks). **Decided 2026-12-15: as proposed.**
+
+Q11.9 The board fails (unplugged) while pages are connected. Proposal:
+**push `{"error": ..., "hint": ...}`** (the 503's words) instead of a
+status, keep the connection, try again at the next poll; the page shows
+it as it shows a failed status today. **Decided 2026-12-15: as proposed.**
+
+**Inside the server**
+
+Q11.10 The endpoints are plain `def` run in threads (the serial port
+waits); a WebSocket is `async`. Proposal: **the poll loop is one asyncio
+task; each board read runs in a thread (`asyncio.to_thread`)**, under the
+same `port_lock`, so the event loop is never stuck waiting on the UART
+and the PUTs still can't land in the middle of a read. Writes tell the
+loop "push now" through an `asyncio.Event`. **Decided 2026-12-15: as proposed.**
+
+**Tests**
+
+Q11.11 Proposal: **pytest with TestClient's `websocket_connect`**, on the
+fake: first message is a status; a PUT from "another page" is pushed;
+nothing pushed when nothing changes, then the 5 s keep-alive (with the
+times made short for the test); a wrong / missing / late token closes
+with 4401; a foreign Origin refused; the board failing gives an error
+message, then status again when it's back; the loop stops after the last
+page. Then the browser, two tabs side by side, and the phone. **Decided 2026-12-15: as proposed.**
