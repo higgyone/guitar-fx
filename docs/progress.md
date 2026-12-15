@@ -421,7 +421,10 @@ rule (it needs dB maths: a log table or a divide). No Block RAM.
   must play dry, then the (distorted) gated value, then dry after the
   button. The gate never shuts in a 60-frame run (hold 2400): that's
   noise_gate_tb's job. **All 11 modes pass in GHDL** (Clocking Wizard
-  replaced by a pass-through stub).
+  replaced by a pass-through stub). 11 of 11 gate-wiring mutations of
+  top caught; the drive gain and soft clip left on `s_rx_sample` (the
+  user's first-draft slip) are caught only by modes 9 / 10, the reason
+  they exist.
 - **Next: fx.py** (version 6, registers 0x14 / 0x15, control bit 8, live
   bit 12), then the web app, then the board: Vivado (top_tb in xsim too),
   measure the hiss for the default threshold.
