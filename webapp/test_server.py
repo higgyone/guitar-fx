@@ -20,7 +20,9 @@ from fastapi.testclient import TestClient
 
 from fake_fpga import ACK, FakeFpga
 
-client = TestClient(server.app)
+# 127.0.0.1: the server refuses requests addressed to any other name
+# (server.check_request), and TestClient's own default, "testserver", is one.
+client = TestClient(server.app, base_url="http://127.0.0.1:8000")
 
 # The control register's bits, from docs/uart.md (ctrl_regs v5). Written out
 # here on purpose, not taken from fx.CONTROL_BITS: a test that copied the

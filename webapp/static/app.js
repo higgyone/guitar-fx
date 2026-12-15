@@ -51,10 +51,19 @@ const SWITCH_BITS = ["pc_control", "soft_clip", ...EFFECTS.map((e) => e.controlB
 
 const REFRESH_MS = 1000; // wait this long after one status reply before asking again
 
-// Known and accepted for now (code review 2026-12-06): fetch has no timeout,
-// so a server that hangs leaves a switch greyed out until it answers (unlikely
-// on localhost); after an error the switches keep their last positions, greyed
-// out, while the values show "?".
+// How long to wait for the server before giving up on a request. Over the
+// Wi-Fi (server.py --lan) a reply can go missing (phone asleep, out of
+// range); without a limit a switch would stay greyed out for minutes.
+const TIMEOUT_MS = 5000;
+
+// Known and accepted for now (code review 2026-12-06): after an error the
+// switches keep their last positions, greyed out, while the values show "?".
+
+// The token (server.py --lan): kept in sessionStorage under this name.
+// sessionStorage belongs to this one browser tab and is forgotten when the
+// tab closes (docs/webapp.md Q5.1); localStorage would keep it for anyone
+// who later uses this browser.
+const TOKEN_KEY = "guitar-fx-token";
 
 // Element ids are prefixed so names can't clash: "live-tremolo_on" for a
 // live bit, "setting-delay_time" for a setting's read-back label,
@@ -175,6 +184,7 @@ function makeSetting(name) {
     box.type = "number";
     box.id = `box-${name}`;
     box.step = "any"; // the number box takes anything fx.py accepts, not just slider steps
+    box.inputMode = "decimal"; // the iPhone shows a number pad with a "." key
     box.disabled = true;
     box.setAttribute("aria-label", `${name} value`);
 
@@ -340,6 +350,39 @@ function clearValues() {
     document.getElementById("live-soft_clip").textContent = "clipping: ?";
 }
 
+// The QR code the server prints opens the page as
+// http://192.168.1.20:8000/#token=k7mq2xh9ta. The part after "#" (the
+// "fragment") stays in the browser: it is never sent to the server, so the
+// token doesn't end up in any log. Keep the token, then take it out of the
+// address bar, so it isn't on show or shared with a copied link.
+function takeTokenFromAddress() {
+    const match = window.location.hash.match(/^#token=([a-z0-9]+)$/);
+    if (match) {
+        sessionStorage.setItem(TOKEN_KEY, match[1]);
+        history.replaceState(null, "", window.location.pathname); // same page, no "#token=..."
+    }
+}
+
+// Show the token box (the server said 401: no token, or a wrong one).
+function askForToken() {
+    document.getElementById("page-token-form").hidden = false;
+}
+
+// The token box: keep what was typed (trimmed, lower case: the iPhone may
+// have capitalised it) and hide the box. The refresh loop (or the start-up
+// retry) uses it on its next request.
+function setUpTokenForm() {
+    const form = document.getElementById("page-token-form");
+    form.addEventListener("submit", (event) => {
+        event.preventDefault(); // stay on the page (a form would normally load a new one)
+        const input = document.getElementById("page-token-input");
+        sessionStorage.setItem(TOKEN_KEY, input.value.trim().toLowerCase());
+        input.value = "";
+        form.hidden = true;
+        document.getElementById("page-message").textContent = "trying the token…";
+    });
+}
+
 // Ask the server something and get back either its JSON reply or a clear
 // error message. Used by every request, so they all report errors the same
 // three ways (docs/webapp.md Q4.2):
@@ -347,12 +390,33 @@ function clearValues() {
 //   2. the reply isn't JSON (e.g. a bare "Internal Server Error");
 //   3. the server's own verbose error (status 4xx / 5xx, with "detail").
 // Returns { ok: true, body } or { ok: false, error: "text to show" }.
-async function askServer(url, options) {
+// With --lan, every request carries the token in an "Authorization: Bearer
+// <token>" header (the standard header for this); a 401 reply shows the token box.
+async function askServer(url, options = {}) {
+    const headers = { ...options.headers }; // a copy, plus the token if there is one
+    const token = sessionStorage.getItem(TOKEN_KEY);
+    if (token) {
+        headers.Authorization = `Bearer ${token}`;
+    }
+    const request = { ...options, headers: headers };
+    if (AbortSignal.timeout) {
+        request.signal = AbortSignal.timeout(TIMEOUT_MS); // (Safari 16 and later)
+    }
+
     let reply;
     try {
-        reply = await fetch(url, options);
+        reply = await fetch(url, request);
     } catch (err) {
-        return { ok: false, error: "no answer from the server (is server.py running?)" };
+        if (err.name === "TimeoutError") {
+            return {
+                ok: false,
+                error: `no answer from the server within ${TIMEOUT_MS / 1000} s (Wi-Fi? is server.py still running?)`,
+            };
+        }
+        return { ok: false, error: "no answer from the server (is server.py running? same Wi-Fi?)" };
+    }
+    if (reply.status === 401) {
+        askForToken();
     }
 
     let body;
@@ -445,6 +509,8 @@ async function loadRegisters() {
 }
 
 async function start() {
+    takeTokenFromAddress();
+    setUpTokenForm();
     while (!(await loadRegisters())) {
         await new Promise((resolve) => setTimeout(resolve, 3 * REFRESH_MS));
     }

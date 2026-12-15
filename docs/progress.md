@@ -60,6 +60,10 @@ every session (either PC); update it at the end.**
   instead of the server's REST calls). Fallback: a BLE-UART module
   (e.g. HM-10) and the Bluefy browser (has Web Bluetooth). The VHDL UART
   stays unchanged either way.
+  **Step 1 built 2026-12-15 (Claude, branch `webapp-lan`):**
+  `webapp\server.py --lan` (token + QR code + Host check, Q5.1); try it
+  from the phone with [learning/02_webapp_on_the_phone.md](learning/02_webapp_on_the_phone.md)
+  section 8 (Windows firewall: Private only).
 - **Web app for the settings — version 1 done 2026-12-11** (spec in
   [webapp.md](webapp.md), branch `webapp-spec`, PR to main). main merged in
   with the reverb (sliders, switch, live bit, `EXPECTED_VERSION = 5`); 91

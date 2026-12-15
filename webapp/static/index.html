@@ -6,13 +6,16 @@
   (cards are <article>, switches are <input type="checkbox" role="switch">),
   so the HTML needs almost no classes.
   Switches write with PUT /api/control/{bit}; sliders and number boxes
-  with PUT /api/registers/{name}.
+  with PUT /api/registers/{name}. Works in iPhone Safari too (server.py
+  --lan): the viewport line below makes it phone-width, not a shrunk PC page.
 -->
 <html lang="en" data-theme="dark">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>guitar-fx</title>
+    <!-- No icon: stops the browser asking for /favicon.ico (a 401 with --lan). -->
+    <link rel="icon" href="data:,">
     <link rel="stylesheet" href="/static/pico.min.css">
     <style>
         /* A setting's slider and number box share a row (Pico's role="group",
@@ -20,6 +23,11 @@
            vertically rather than leaving it at the top. */
         [role="group"] {
             align-items: center;
+        }
+        /* Keep the number box narrow, so on a phone's narrow screen the
+           slider gets most of the row (it's the part you drag). */
+        [role="group"] input[type="number"] {
+            max-width: 7em;
         }
     </style>
 </head>
@@ -41,6 +49,18 @@
                 that is all off, so the pedal goes clean). Off: the board's switches
                 decide, and chorus, delay and reverb can't run (they have no board switch).
             </small>
+            <!-- Only shown when the server asks for a token (started with --lan,
+                 and the page was opened without the QR code's address). -->
+            <form id="page-token-form" hidden>
+                <label>
+                    Token (printed in the server's window when it started)
+                    <!-- autocapitalize / autocorrect off: the iPhone would
+                         otherwise "fix" the token as you type it. -->
+                    <input id="page-token-input" type="text" autocomplete="off"
+                        autocapitalize="none" autocorrect="off" spellcheck="false">
+                </label>
+                <button type="submit">Use this token</button>
+            </form>
             <!-- The result of the last switch or setting change; the refresh doesn't overwrite it. -->
             <p id="page-action"></p>
         </header>

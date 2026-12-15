@@ -222,6 +222,17 @@ libraries widening the door, so don't open doors that aren't needed.
   browser could otherwise try to reach the server (DNS rebinding).
 - Tests to add with it: 401 without / with a wrong token, 200 with it;
   a request with a foreign `Host` header refused.
+- **Built 2026-12-15 (Claude, branch `webapp-lan`):** `server.py --lan`
+  listens on `0.0.0.0`, adds the PC's addresses and name (`<name>.local`)
+  to the allowed hosts, makes a 10-character token (new every start) and
+  prints the addresses and a QR code of `http://<PC>:8000/#token=...`
+  (the iPhone camera opens it). One middleware, `check_request`, does both
+  checks for every request: Host (400, all the time) then the token
+  (`Authorization: Bearer`, 401, with `--lan` only; the page and
+  `/static/` go without it). The page takes the token from the address's
+  `#` part into `sessionStorage`, asks for it on a 401, and gives every
+  request a 5 s timeout. Tests: `webapp/test_lan.py`. Walk-through:
+  [learning/02_webapp_on_the_phone.md](learning/02_webapp_on_the_phone.md).
 
 Q5.2 Two browser tabs move the same slider at once: what happens? Does the
 server need a lock round the COM port? (Hint: FastAPI can run requests
@@ -429,4 +440,4 @@ removed, a stray write to 0x01 on the board: all caught.
   settings under a name ("Shimmer") and load them again. Needs a file on
   the server (e.g. JSON) to keep them between runs.
 - **WebSocket** for the live state, replacing the 1 s status poll (Q6.3).
-- **Home network** (Q1.2), after Q5.1.
+- ~~**Home network** (Q1.2), after Q5.1.~~ Done 2026-12-15: `--lan` (section 5).
