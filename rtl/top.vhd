@@ -97,6 +97,11 @@
 -- is last in the chain, so effects see the guitar's real level whatever the
 -- output is plugged into.
 --
+-- TODO 7 (Claude, once 1..6 are done): header for the gate: the chain
+-- diagram (i2s_rx -> gate mux -> the three distortion inputs), a
+-- "Noise gate (effect #9)" paragraph, the two generics, 0x14 / 0x15 in the
+-- register list.
+
 -- Signal names: each sample / valid pair is named after the block that
 -- drives it (s_rx_sample is i2s_rx's output, s_gain_sample is
 -- output_gain_stage's, and so on).
@@ -209,6 +214,10 @@ entity top is
         g_reverb_feedback   : real                                  := 0.84;    -- room size: 0.70 small .. 0.98 huge
         g_reverb_damp       : real                                  := 0.2;     -- 0.0 bright .. 0.4 dark
         g_reverb_mix        : real                                  := 0.25     -- 0.0 dry only .. 1.0 reverb only
+    -- TODO 1: two gate generics, real like the reverb's (mind the ";"
+    -- the line above will then need):
+    --   g_gate_threshold_dbfs, default -60.0 (open level in dBFS)
+    --   g_gate_fade_ms,        default 42.7  (fade from 1 to 0 when shut)
     );
     port (
         clk100mhz     : in    std_logic; -- 100 MHz board clock (E3)
@@ -381,6 +390,12 @@ architecture rtl of top is
     -- The reverb mux -> soft_start ("space": the room).
     signal s_space_sample       : signed(23 downto 0);
     signal s_space_sample_valid : std_logic;
+-- TODO 2: signals for the gate, each with a comment like those above:
+--   ctrl_regs -> the gate: s_fx_gate, s_gate_threshold, s_gate_fade
+--     (types: the ctrl_regs ports they connect to)
+--   noise_gate -> the gate mux: s_gate_sample, s_gate_sample_valid
+--   the gate mux -> the distortion inputs: a sample / valid pair
+--     named after what it is (e.g. s_in_sample)
 
 begin
 
@@ -425,6 +440,15 @@ begin
             sample_out       => s_rx_sample,
             sample_out_valid => s_rx_sample_valid
         );
+
+    -- TODO 3: the noise gate instance (entity work.noise_gate), fed from
+    -- i2s_rx, its two settings from ctrl_regs. Its own generics stay at
+    -- their defaults (no generic map needed). A comment above it like the
+    -- other blocks'.
+
+    -- TODO 5 (here and below): drive_gain_stage, soft_clip and the
+    -- distortion mux's dry branch take the gate mux's output instead of
+    -- s_rx_sample (4 places: sample_in x2, and the mux's sample and valid).
 
     -- Distortion, part 1, drive: a gain (s_drive_gain from ctrl_regs) that
     -- pushes the signal up into the clip. Default x2.0 (g_drive_gain).
@@ -638,6 +662,13 @@ begin
     -- to the 16-bit register formats (dropping n fraction bits = / 2**n; the
     -- reals scaled and rounded: gains 0..1 x 32768 = Q1.15, rates = step /
     -- 256, ms x 48 = samples, samples x 32 = UQ11.5).
+    -- TODO 6: the gate in ctrl_regs' maps:
+    --   generic map: g_default_gate_threshold and g_default_gate_fade, from
+    --     TODO 1's generics. The register is the open level / 4 in 2**23
+    --     units (your threshold_reg in the model); the step is 32768 / the
+    --     fade in samples. Round both, like the lines above. Check: -60.0
+    --     -> 2097, 42.7 -> 16.
+    --   port map: fx_gate, gate_threshold, gate_fade.
     ctrl_stage : entity work.ctrl_regs
         generic map (
             g_default_out_gain        => g_gain / 2 ** 2,
@@ -734,6 +765,13 @@ begin
     s_tone_raw        <= tone_sw;
     s_reset_raw       <= reset_btn or not s_locked;
     led_locked        <= s_locked;
+
+    -- TODO 4: the gate mux, from ctrl_regs' fx_gate (PC only): '1' -> the
+    -- gate's output, '0' -> s_rx_sample straight through. Sample and valid
+    -- switch together, like the reverb mux at the end. The gate runs all
+    -- the time, so its envelope is ready when it's switched on.
+    -- (Then think: the comment below says the paths' different delays are
+    -- fine. Still true with the gate in front?)
 
     -- Distortion mux, from ctrl_regs' bits (switch or PC): distortion off ->
     -- dry, straight from i2s_rx (soft ignored); distortion on -> soft picks
