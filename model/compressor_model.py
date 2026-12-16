@@ -192,7 +192,7 @@ LOG2_TABLE: list[int] = [
 EXP2_TABLE: list[int] = [
     round(2 ** ((i + 0.5) / 2**TABLE_BITS) * G_ONE) for i in range(2**TABLE_BITS)
 ]
-""" 64 entries, round(2 ** ((i + 0.5) / 64) * G_ONE), i = 0 .. 63 (32946 .. 65182)."""
+"""64 entries, 2 to the power of the middle of slot i, in Q.15 units: 32946 .. 65182."""
 
 
 def log2_fixed(env: int) -> int:
@@ -224,7 +224,7 @@ def log2_fixed(env: int) -> int:
 def exp2_fixed(v: int) -> int:
     """2 ** (v / LOG_ONE) as a gain in Q.15 units (32768 = 1.0).
 
-    TODO (user):
+    How:
         w = v >> LOG_FRAC_BITS                      (whole part, rounds down)
         f = v & (LOG_ONE - 1)                       (fraction, 0 .. 1023)
         m = EXP2_TABLE[f >> (LOG_FRAC_BITS - TABLE_BITS)]   (Q.15, 1.0 .. ~2.0)
@@ -236,7 +236,10 @@ def exp2_fixed(v: int) -> int:
     Returns:
         int: the gain, Q.15 units (0 .. 2**15 * 2**4 for +24 dB).
     """
-    raise NotImplementedError("TODO (user): exp2_fixed")
+    w = v >> LOG_FRAC_BITS  # whole part: rounds down, so -0.3 gives -1
+    f = v & (LOG_ONE - 1)  # fraction, 0 .. LOG_ONE - 1: always 0 or more
+    m = EXP2_TABLE[f >> (LOG_FRAC_BITS - TABLE_BITS)]  # 2**f, Q.15: 1.0 .. ~2.0
+    return m << w if w >= 0 else m >> -w  # times 2**w: a shift
 
 
 def check_tables() -> None:
