@@ -335,6 +335,116 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
+## Effect #10: compressor — designed (2026-12-16, branch `effect-compressor`)
+
+The other half of spec effect #8 (noise gate / compressor). A compressor
+turns loud notes down and (with make-up gain) quiet ones up, so the
+picking sounds even and a held note seems to ring longer: as it dies away
+the compressor keeps turning it back up (sustain). New idea: a **gain
+curve in decibels**, so the hardware needs log and exp: a leading-one
+count plus small lookup tables, or a divide.
+
+Same plan as the gate: decide the design here, then the Python model
+(user: float, then a bit-exact fixed-point golden model), then the RTL
+skeleton (Claude) and RTL (user), the TB (Claude), ctrl_regs, top, fx.py,
+the web app. Questions marked **Q** with a `?`, a proposal after each.
+**All decided 2026-12-16**, all as proposed; the detector (QC.2 / QC.3)
+talked through first.
+
+**Summary:** after the gate, before the distortion. Own peak follower
+(attack `>> 8` 5.3 ms, release `>> 13` 171 ms, generics). log2 (leading
+one + 64-entry table) → hard-knee curve in log2 units → exp2 (table +
+shift). Settings: threshold 0x16, ratio as slope `1 - 1/R` in Q0.16 0x17,
+make-up 0x18 (0 .. +24 dB); gain-reduction meter 0x19 (read-only).
+Control bit 9, live bit 13, PC only, version 7.
+**Next: `model/compressor_model.py` (user)**, float first, then the
+bit-exact fixed-point model.
+
+**Where it goes**
+
+QC.1 Place in the chain? Proposal: **after the gate, before the
+distortion** (ADC → gate → compressor → distortion → …), as on most
+pedalboards: an even level into the distortion gives an even drive, and
+the gate first stops the make-up gain lifting the hiss between notes.
+After the distortion it would do little (a clipper already squashes the
+level). **Decided 2026-12-16: after the gate, before the distortion.**
+
+**Measuring the level**
+
+QC.2 The detector: reuse the gate's envelope, or its own? Proposal: **its
+own peak follower, the gate's design with slower times**: attack `>> 8`
+(256 samples, 5.3 ms: lets the pick's click through, which keeps the
+attack of a note sounding natural), release `>> 13` (8192 samples, 171 ms:
+slow enough not to follow the low E's waveform, or the gain would wobble
+at 82 Hz and distort it). Generics, not settings. The gate's 21 ms release
+would make the compressor "pump". **Decided 2026-12-16: its own peak
+follower, attack `>> 8`, release `>> 13`.** (Talked through: over one
+low E cycle, 12 ms, the gate's `>> 10` release sags 44 % between peaks, so
+the gain would wobble at 82 Hz; `>> 13` sags 7 %.)
+
+QC.3 Peak or RMS (average power)? Proposal: **peak** (the gate's follower,
+already built and tested). RMS needs a square and a square root, and
+sounds smoother, but a peak detector is what most guitar compressors use.
+**Decided 2026-12-16: peak now, RMS possibly later.** RMS is cheap here
+once the log2 exists: follow `x²` instead of `|x|`, then
+`log2(sqrt(m)) = log2(m) / 2` is a shift by one bit; it needs a slower
+average (x² ripples at twice the note's frequency). Keep the detector a
+separate stage in the RTL, so it can be swapped.
+
+**The gain curve**
+
+Above the threshold T, a ratio R means: for every R dB the input rises,
+the output rises 1 dB. In dB: `gain_dB = -(1 - 1/R) × (level_dB - T)`
+above T, 0 below. Linear maths can't do that cheaply (a power `x^(1/R)`);
+in dB it is a subtract and a multiply.
+
+QC.4 How to get to dB and back? Proposal: **log2 / exp2, the integer way**:
+log2 of the envelope = the position of its highest 1 bit (a leading-one
+count, 0 .. 23) plus a fraction from a small table on the next bits (e.g.
+64 entries); back again with an exp2 table on the fraction and a shift
+for the whole part. Work in "log2 units" (1 unit = 6.02 dB) throughout:
+no 20·log10 in the hardware. Error under 0.1 dB with a 64-entry table
+(to be checked in the model). The alternative, a ratio of infinity only (a
+limiter: gain = T / level), needs a divide (~24 clocks, fine at ~2000
+clocks per sample) but no ratio knob. **Decided 2026-12-16: as proposed.**
+
+QC.5 Hard or soft knee (the corner at the threshold: sudden, or a gentle
+bend over a few dB)? Proposal: **hard knee first**; a soft knee is a later
+refinement (a quadratic over the knee width). **Decided 2026-12-16: as proposed.**
+
+QC.6 Smoothing the gain: the envelope is already smooth, so the gain can
+follow it sample by sample. Proposal: **no extra smoothing**; check in the
+model that the gain doesn't step audibly (the envelope moves at most 1/256
+of the difference per sample). **Decided 2026-12-16: as proposed.**
+
+**Settings (registers)**
+
+QC.7 Which settings? Proposal: **threshold (dBFS), ratio, make-up gain
+(dB)**, registers 0x16 .. 0x18; attack and release as generics (fixed).
+Ratio as a register holding the slope `1 - 1/R` in Q0.16 (fx.py converts:
+R = 1 → 0, R = 4 → 0.75, R = ∞ → just under 1), so the hardware only
+multiplies. Make-up gain added in the log domain (free: one more add
+before the exp2), 0 .. +24 dB. **Decided 2026-12-16: as proposed.**
+
+QC.8 Control: PC only (no switch left, as the gate)? Proposal: **yes:
+control bit 9, live bit 13, version 7**; off without the PC. **Decided 2026-12-16: as proposed.**
+
+QC.9 A gain-reduction meter: a read-only register with how many dB the
+compressor is turning down right now, shown as a bar in the web app (how
+real compressors show it, and the best way to set the threshold)?
+Proposal: **yes**, register 0x19 (read-only, in log2 units), read with the
+live state. **Decided 2026-12-16: as proposed.**
+
+**Testing**
+
+QC.10 Model and test signal? Proposal: `model/compressor_model.py` (user),
+as the gate's: `comp_float` (A, in real dB) and `comp_fixed` (B,
+bit-exact, log2 / exp2 tables), on the riff with some notes played
+softer, plus a test of steady tones at -40 .. 0 dBFS (the static curve:
+output level against input level, the picture every compressor manual
+shows); plots of envelope, gain reduction and output; WAVs off / on to
+listen to. Fixed vs float within ~0.1 dB. **Decided 2026-12-16: as proposed.**
+
 ## Effect #9: noise gate — designed (2026-12-14, branch `effect-noise-gate`)
 
 Spec effect #8 (noise gate / compressor). The gate first; a compressor
