@@ -273,7 +273,7 @@ def check_tables() -> None:
 def threshold_reg(db: float) -> int:
     """The threshold register for a threshold in dBFS: log2 units x LOG_ONE, signed 16-bit.
 
-    TODO (user): round(db / DB_PER_UNIT * LOG_ONE). -24 dBFS -> about -4082.
+    round(db / DB_PER_UNIT * LOG_ONE): dB -> log2 units -> 1/1024ths. -24 dBFS -> -4082.
 
     Args:
         db (float): threshold, dBFS (0 or below).
@@ -281,13 +281,13 @@ def threshold_reg(db: float) -> int:
     Returns:
         int: register value (negative: the hardware's register is signed).
     """
-    raise NotImplementedError("TODO (user): threshold_reg")
+    return round(db / DB_PER_UNIT * LOG_ONE)
 
 
 def slope_reg(ratio: float) -> int:
     """The ratio register: the slope 1 - 1/ratio in Q0.16, so the hardware only multiplies.
 
-    TODO (user): round((1 - 1 / ratio) * SLOPE_ONE), at most 65535
+    round((1 - 1 / ratio) * SLOPE_ONE), at most 65535
     (ratio = math.inf gives 1.0, which doesn't fit: 65535 is near enough).
     ratio 1 -> 0, 2 -> 32768, 4 -> 49152.
 
@@ -297,13 +297,13 @@ def slope_reg(ratio: float) -> int:
     Returns:
         int: register value, 0 .. 65535.
     """
-    raise NotImplementedError("TODO (user): slope_reg")
+    return min(SLOPE_ONE - 1, round((1 - 1 / ratio) * SLOPE_ONE))  # 1/inf is 0.0 in Python
 
 
 def makeup_reg(db: float) -> int:
     """The make-up gain register: log2 units x LOG_ONE.
 
-    TODO (user): round(db / DB_PER_UNIT * LOG_ONE). +6 dB -> 1020.
+    round(db / DB_PER_UNIT * LOG_ONE), as threshold_reg. +6 dB -> 1020.
 
     Args:
         db (float): make-up gain, 0 .. +24 dB.
@@ -311,7 +311,7 @@ def makeup_reg(db: float) -> int:
     Returns:
         int: register value, 0 .. ~4082.
     """
-    raise NotImplementedError("TODO (user): makeup_reg")
+    return round(db / DB_PER_UNIT * LOG_ONE)
 
 
 # =============================================================================
