@@ -335,7 +335,23 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
-## Effect #10: compressor — designed (2026-12-16, branch `effect-compressor`)
+## Effect #10: compressor — model done, RTL skeleton (2026-12-16, branch `effect-compressor`)
+
+**Where it stopped (2026-12-16, end of session, laptop):** design decided
+(QC.1 .. QC.10), `model/compressor_model.py` complete (fixed vs float
+within 0.12 dB), `rtl/compressor.vhd` skeleton committed (ffcfef4, 12
+TODOs). All pushed. **Next, in order:**
+1. **Vivado PC: the reverb's worst timing path** (WNS +0.073 ns) before
+   any new effect goes in.
+2. **`gain_stage`: add the `g_gain_width` generic** (user; default 18),
+   then run its TB at 21 too. The compressor needs it to build.
+3. Optional: tune the model's defaults by ear (try -40 dBFS / 4:1 / +12
+   dB; still -24 / 4:1 / +6).
+4. **Fill in `rtl/compressor.vhd`** (user), then Claude's
+   `sim/compressor_tb.vhd` against `comp_fixed`.
+5. Then ctrl_regs (0x16 .. 0x19, control bit 9, live bit 13, version 7),
+   top, fx.py, the web app card with the gain-reduction meter.
+
 
 The other half of spec effect #8 (noise gate / compressor). A compressor
 turns loud notes down and (with make-up gain) quiet ones up, so the
