@@ -1,0 +1,323 @@
+{
+  "presets": [
+    {
+      "name": "Clean",
+      "effects": {
+        "distortion": false,
+        "soft_clip": false,
+        "tremolo": false,
+        "tone": false,
+        "delay": false,
+        "mod_delay": false,
+        "reverb": false
+      },
+      "settings": {
+        "drive_gain": "2.0000",
+        "threshold": "0.1250",
+        "tremolo_depth": "0.50",
+        "tremolo_rate": "5.00",
+        "mod_rate": "0.25",
+        "mod_base": "1.00",
+        "mod_depth": "5.00",
+        "mod_feedback": "0.500",
+        "mod_mix": "0.50",
+        "delay_time": "250.0",
+        "delay_feedback": "0.500",
+        "delay_mix": "0.50",
+        "reverb_feedback": "0.84",
+        "reverb_damp": "0.20",
+        "reverb_mix": "0.25"
+      }
+    },
+    {
+      "name": "Hard clip",
+      "effects": {
+        "distortion": true,
+        "soft_clip": false,
+        "tremolo": false,
+        "tone": false,
+        "delay": false,
+        "mod_delay": false,
+        "reverb": false
+      },
+      "settings": {
+        "drive_gain": "2.0000",
+        "threshold": "0.1250",
+        "tremolo_depth": "0.50",
+        "tremolo_rate": "5.00",
+        "mod_rate": "0.25",
+        "mod_base": "1.00",
+        "mod_depth": "5.00",
+        "mod_feedback": "0.500",
+        "mod_mix": "0.50",
+        "delay_time": "250.0",
+        "delay_feedback": "0.500",
+        "delay_mix": "0.50",
+        "reverb_feedback": "0.84",
+        "reverb_damp": "0.20",
+        "reverb_mix": "0.25"
+      }
+    },
+    {
+      "name": "Soft clip",
+      "effects": {
+        "distortion": true,
+        "soft_clip": true,
+        "tremolo": false,
+        "tone": false,
+        "delay": false,
+        "mod_delay": false,
+        "reverb": false
+      },
+      "settings": {
+        "drive_gain": "2.0000",
+        "threshold": "0.1250",
+        "tremolo_depth": "0.50",
+        "tremolo_rate": "5.00",
+        "mod_rate": "0.25",
+        "mod_base": "1.00",
+        "mod_depth": "5.00",
+        "mod_feedback": "0.500",
+        "mod_mix": "0.50",
+        "delay_time": "250.0",
+        "delay_feedback": "0.500",
+        "delay_mix": "0.50",
+        "reverb_feedback": "0.84",
+        "reverb_damp": "0.20",
+        "reverb_mix": "0.25"
+      }
+    },
+    {
+      "name": "Tremolo",
+      "effects": {
+        "distortion": false,
+        "soft_clip": false,
+        "tremolo": true,
+        "tone": false,
+        "delay": false,
+        "mod_delay": false,
+        "reverb": false
+      },
+      "settings": {
+        "drive_gain": "2.0000",
+        "threshold": "0.1250",
+        "tremolo_depth": "0.50",
+        "tremolo_rate": "5.00",
+        "mod_rate": "0.25",
+        "mod_base": "1.00",
+        "mod_depth": "5.00",
+        "mod_feedback": "0.500",
+        "mod_mix": "0.50",
+        "delay_time": "250.0",
+        "delay_feedback": "0.500",
+        "delay_mix": "0.50",
+        "reverb_feedback": "0.84",
+        "reverb_damp": "0.20",
+        "reverb_mix": "0.25"
+      }
+    },
+    {
+      "name": "Flanger",
+      "effects": {
+        "distortion": false,
+        "soft_clip": false,
+        "tremolo": false,
+        "tone": false,
+        "delay": false,
+        "mod_delay": true,
+        "reverb": false
+      },
+      "settings": {
+        "drive_gain": "2.0000",
+        "threshold": "0.1250",
+        "tremolo_depth": "0.50",
+        "tremolo_rate": "5.00",
+        "mod_rate": "0.25",
+        "mod_base": "1.00",
+        "mod_depth": "5.00",
+        "mod_feedback": "0.500",
+        "mod_mix": "0.50",
+        "delay_time": "250.0",
+        "delay_feedback": "0.500",
+        "delay_mix": "0.50",
+        "reverb_feedback": "0.84",
+        "reverb_damp": "0.20",
+        "reverb_mix": "0.25"
+      }
+    },
+    {
+      "name": "Chorus",
+      "effects": {
+        "distortion": false,
+        "soft_clip": false,
+        "tremolo": false,
+        "tone": false,
+        "delay": false,
+        "mod_delay": true,
+        "reverb": false
+      },
+      "settings": {
+        "drive_gain": "2.0000",
+        "threshold": "0.1250",
+        "tremolo_depth": "0.50",
+        "tremolo_rate": "5.00",
+        "mod_rate": "0.80",
+        "mod_base": "15.00",
+        "mod_depth": "5.00",
+        "mod_feedback": "0.000",
+        "mod_mix": "0.50",
+        "delay_time": "250.0",
+        "delay_feedback": "0.500",
+        "delay_mix": "0.50",
+        "reverb_feedback": "0.84",
+        "reverb_damp": "0.20",
+        "reverb_mix": "0.25"
+      }
+    },
+    {
+      "name": "Delay",
+      "effects": {
+        "distortion": false,
+        "soft_clip": false,
+        "tremolo": false,
+        "tone": false,
+        "delay": true,
+        "mod_delay": false,
+        "reverb": false
+      },
+      "settings": {
+        "drive_gain": "2.0000",
+        "threshold": "0.1250",
+        "tremolo_depth": "0.50",
+        "tremolo_rate": "5.00",
+        "mod_rate": "0.25",
+        "mod_base": "1.00",
+        "mod_depth": "5.00",
+        "mod_feedback": "0.500",
+        "mod_mix": "0.50",
+        "delay_time": "250.0",
+        "delay_feedback": "0.500",
+        "delay_mix": "0.50",
+        "reverb_feedback": "0.84",
+        "reverb_damp": "0.20",
+        "reverb_mix": "0.25"
+      }
+    },
+    {
+      "name": "Small room",
+      "effects": {
+        "distortion": false,
+        "soft_clip": false,
+        "tremolo": false,
+        "tone": false,
+        "delay": false,
+        "mod_delay": false,
+        "reverb": true
+      },
+      "settings": {
+        "drive_gain": "2.0000",
+        "threshold": "0.1250",
+        "tremolo_depth": "0.50",
+        "tremolo_rate": "5.00",
+        "mod_rate": "0.25",
+        "mod_base": "1.00",
+        "mod_depth": "5.00",
+        "mod_feedback": "0.500",
+        "mod_mix": "0.50",
+        "delay_time": "250.0",
+        "delay_feedback": "0.500",
+        "delay_mix": "0.50",
+        "reverb_feedback": "0.784",
+        "reverb_damp": "0.20",
+        "reverb_mix": "0.30"
+      }
+    },
+    {
+      "name": "Hall",
+      "effects": {
+        "distortion": false,
+        "soft_clip": false,
+        "tremolo": false,
+        "tone": false,
+        "delay": false,
+        "mod_delay": false,
+        "reverb": true
+      },
+      "settings": {
+        "drive_gain": "2.0000",
+        "threshold": "0.1250",
+        "tremolo_depth": "0.50",
+        "tremolo_rate": "5.00",
+        "mod_rate": "0.25",
+        "mod_base": "1.00",
+        "mod_depth": "5.00",
+        "mod_feedback": "0.500",
+        "mod_mix": "0.50",
+        "delay_time": "250.0",
+        "delay_feedback": "0.500",
+        "delay_mix": "0.50",
+        "reverb_feedback": "0.938",
+        "reverb_damp": "0.12",
+        "reverb_mix": "0.35"
+      }
+    },
+    {
+      "name": "Delay hall",
+      "effects": {
+        "distortion": false,
+        "soft_clip": false,
+        "tremolo": false,
+        "tone": false,
+        "delay": true,
+        "mod_delay": false,
+        "reverb": true
+      },
+      "settings": {
+        "drive_gain": "2.0000",
+        "threshold": "0.1250",
+        "tremolo_depth": "0.50",
+        "tremolo_rate": "5.00",
+        "mod_rate": "0.25",
+        "mod_base": "1.00",
+        "mod_depth": "5.00",
+        "mod_feedback": "0.500",
+        "mod_mix": "0.50",
+        "delay_time": "250.0",
+        "delay_feedback": "0.500",
+        "delay_mix": "0.50",
+        "reverb_feedback": "0.938",
+        "reverb_damp": "0.12",
+        "reverb_mix": "0.35"
+      }
+    },
+    {
+      "name": "Crunch chorus delay",
+      "effects": {
+        "distortion": true,
+        "soft_clip": true,
+        "tremolo": false,
+        "tone": false,
+        "delay": true,
+        "mod_delay": true,
+        "reverb": false
+      },
+      "settings": {
+        "drive_gain": "2.0000",
+        "threshold": "0.1250",
+        "tremolo_depth": "0.50",
+        "tremolo_rate": "5.00",
+        "mod_rate": "0.80",
+        "mod_base": "15.00",
+        "mod_depth": "5.00",
+        "mod_feedback": "0.000",
+        "mod_mix": "0.50",
+        "delay_time": "250.0",
+        "delay_feedback": "0.500",
+        "delay_mix": "0.50",
+        "reverb_feedback": "0.84",
+        "reverb_damp": "0.20",
+        "reverb_mix": "0.25"
+      }
+    }
+  ]
+}

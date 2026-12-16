@@ -1,16 +1,27 @@
-# Python packages for the DSP models in model/.
+# Python packages for the DSP models in model/, fx.py and the web app.
+#
+# Python 3.14 (tested with 3.14.11, 2026-12-16). Needs 3.11 or later: on
+# 3.10 asyncio.wait_for raises asyncio.TimeoutError, not the built-in
+# TimeoutError, so the web app's live-state loop stops on the first quiet
+# second.
+#
+# Versions pinned to the set that passed fx.py's self-test and all the web
+# app tests together, so both PCs get the same. To move on: install
+# without the pins in a fresh venv, run the tests, then update the pins.
+#
 # Per-PC setup (repo root, PowerShell):
-#   python -m venv .venv
+#   py -3.14 -m venv .venv
 #   .venv\Scripts\python -m pip install -r model\requirements.txt
 # In VS Code: Ctrl+Shift+P -> "Python: Select Interpreter" -> .venv
-numpy
-scipy
-matplotlib
-ruff
-pyserial
-sounddevice  # preamp_bench.py: test tones on the USB audio adapter
-fastapi  # webapp/server.py: the web app's server
-uvicorn  # webapp/server.py: runs the FastAPI app
-httpx  # FastAPI's TestClient (web app tests)
-pytest  # webapp/test_server.py: .venv\Scripts\python -m pytest webapp -v
-qrcode  # webapp/server.py --lan: prints the page address as a QR code for the phone
+numpy==2.5.5
+scipy==1.18.1
+matplotlib==3.11.2
+ruff==0.17.7
+pyserial==3.5
+sounddevice==0.5.6  # preamp_bench.py: test tones on the USB audio adapter
+fastapi==0.168.1  # webapp/server.py: the web app's server
+uvicorn==0.58.0  # webapp/server.py: runs the FastAPI app
+websockets==17.4  # webapp/server.py: lets uvicorn serve the /ws WebSocket (live state)
+httpx==0.29.0  # FastAPI's TestClient (web app tests)
+pytest==9.2.0  # webapp/test_server.py: .venv\Scripts\python -m pytest webapp -v
+qrcode==8.3  # webapp/server.py --lan: prints the page address as a QR code for the phone

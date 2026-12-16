@@ -444,12 +444,292 @@ removed, a stray write to 0x01 on the board: all caught.
    - `record_effects.py` tries every put-back write even if one fails,
      then lists the failures.
    Fake: 91 tests; board: 61 passed, 30 skipped.
-7. Later: WebSocket for live state, presets.
+7. Later: WebSocket for live state, presets (presets: done 2026-12-15, section 10).
 
 ## 9. Later
 
 - **Presets** (decided 2026-12-06: not in version 1): save the current
   settings under a name ("Shimmer") and load them again. Needs a file on
-  the server (e.g. JSON) to keep them between runs.
-- **WebSocket** for the live state, replacing the 1 s status poll (Q6.3).
+  the server (e.g. JSON) to keep them between runs. **Done 2026-12-15:
+  section 10.**
+- **WebSocket** for the live state, replacing the 1 s status poll (Q6.3). **Started
+  2026-12-15: section 11.** Done 2026-12-15.
 - ~~**Home network** (Q1.2), after Q5.1.~~ Done 2026-12-15: `--lan` (section 5).
+
+## 10. Presets (version 2, started 2026-12-15, branch `webapp-presets`)
+
+A preset is a named sound: which effects are on and their settings,
+saved on the server and loaded again with one press, the way a gigging
+player switches from "Clean verse" to "Lead" between songs. Built from
+`main` (ctrl_regs v5); the noise gate (v6, `effect-noise-gate`) joins
+when both are merged, which should need no preset code: everything below
+works from `fx.SETTINGS` and `fx.CONTROL_BITS`, not a list of its own.
+
+Questions as before: **Q** with a `?`, a proposal after each. **All
+decided 2026-12-15** (all as proposed except Q10.4: the file goes in git,
+no built-ins).
+
+**What a preset holds**
+
+Q10.1 Which settings go in a preset? Proposal: **the effect switches
+(control bits 0 .. 6, and 8 later) and every effect setting, but not
+`out_gain` and not PC control.** `out_gain` is about what the output is
+plugged into (the PC's mic input, an amp), not the sound, so changing
+presets shouldn't change it; PC control must be on for a preset to mean
+anything, so loading one turns it on. **Decided 2026-12-15: as proposed.**
+
+Q10.2 Saved in units or raw registers? Proposal: **units, as fx.py's
+text takes them** (`{"delay_time": "250", "reverb_mix": "0.25", ...}`,
+`to_raw` converts on loading). Readable and hand-editable, and it
+survives a register format change (the delay register moving from
+samples to something else wouldn't break old presets). Raw values are
+exact but meaningless to read. **Decided 2026-12-15: units.**
+
+Q10.3 A preset saved before a setting existed (e.g. no gate settings):
+leave that setting as it is on the board, or set the reset default?
+Proposal: **leave it**, and say so in the reply ("not in this preset:
+gate_threshold, gate_fade"). A setting the preset has but the board
+doesn't (an older bitstream): skip it, and say so too. **Decided 2026-12-15: leave it,
+and list both kinds in the reply.**
+
+**Where they live**
+
+Q10.4 One JSON file on the server: where, and in git or not? Proposal:
+**`webapp/presets.json`, ignored by git** (your sounds, not the code's),
+plus a few **built-in presets in the code** that can't be deleted or
+overwritten (e.g. "Clean", "Crunch", "Hall", from record_effects.py's
+list), so a fresh checkout isn't empty. **Decided 2026-12-15: `webapp/presets.json`
+committed to git**, so presets travel between the two PCs with `git
+pull` (a save is then a change to commit). No built-ins in the code: a
+few starter presets go in the committed file instead (from
+record_effects.py's list), and every preset can be changed or deleted.
+
+Q10.5 Writing the file safely: a crash halfway through a write must not
+lose every preset. Proposal: write a new file next to it, then rename it
+over the old one (a rename is all or nothing). **Decided 2026-12-15: as proposed**
+(`os.replace`).
+
+**Loading**
+
+Q10.6 Loading writes ~20 registers (about 20 ms over the UART). In what
+order, so you don't hear a half-changed sound? Proposal: **the settings
+first, the control register (which effects are on) last**, all in one
+locked block so the page's status poll can't read halfway. Clicks while
+a setting jumps (a delay time changing under a running echo) are left
+for the board to show; the switches already click today. **Decided 2026-12-15: as
+proposed.**
+
+Q10.7 After loading, read every register back and reply with what the
+board really holds (Q4.3, as every PUT does)? Proposal: **yes**, the
+same shape as `/api/status`, so the page just redraws. **Decided 2026-12-15:
+yes.**
+
+**API** (first draft, after Q10.1 .. Q10.7)
+
+```
+GET    /api/presets               names, in the file's order
+GET    /api/presets/{name}        one preset's contents
+PUT    /api/presets/{name}        save what the board holds now under this name
+POST   /api/presets/{name}/load   write it to the board, reply with the status
+DELETE /api/presets/{name}        delete one
+```
+
+Q10.8 Saving: from what the board holds (read it all back) or from what
+the page sends? Proposal: **from the board**, so a preset is always
+something you heard. **Decided 2026-12-15: from the board.**
+
+Q10.9 Names: which characters, how long, case? Proposal: **1 .. 30
+characters, letters, digits, space, `-` and `_`**, kept as typed, but
+"Hall" and "hall" count as the same name (no two presets that look
+alike). Saving over an existing name: the page asks first. **Decided 2026-12-15: as
+proposed.**
+
+**The page**
+
+Q10.10 Where on the page? Proposal: **a "Presets" bar under the PC
+control switch:** a drop-down of names, **Load**, **Save as...** (asks
+for a name), **Delete** (asks to be sure; greyed out for built-ins). The
+loaded preset's name is shown until a setting is changed by hand, then
+"(changed)". **Decided 2026-12-15: as proposed.**
+
+**Built 2026-12-15 (Claude, branch `webapp-presets`)**
+
+- `server.py`: the five endpoints above. `PRESET_BITS` / `PRESET_SETTINGS`
+  come from `fx.CONTROL_BITS` / `fx.SETTINGS` (less `pc_control` and
+  `out_gain`), so a new effect's settings join presets with no change here.
+  Values are saved with the page's decimal places, or more if those
+  don't give the same register back (`setting_text`: a delay of 8
+  samples is 0.1667 ms, and "0.2" would load as 10), so a preset loads
+  exactly what was saved. Names are matched with `casefold()`.
+- `webapp/presets.json` (in git): 11 starter presets from
+  record_effects.py's list (Clean, Hard clip, Soft clip, Tremolo,
+  Flanger, Chorus, Delay, Small room, Hall, Delay hall, Crunch chorus
+  delay), made by saving each sound from the fake through the server
+  itself, so every value is one fx.py accepts. **After a save or delete
+  on the page, commit `webapp/presets.json`** (git sees the change).
+- The page: the bar under PC control (drop-down + Load; Save as… and
+  Delete), the browser's own `prompt` / `confirm` boxes for the name and
+  "are you sure". The line under it: "Preset: Hall", "(changed)" after
+  any switch or setting is moved by hand.
+- `test_presets.py`: 28 tests (174 in all, fake): saving from the board,
+  what is in a preset, case-blind names, good / bad names, 404s, a broken
+  file (500 naming `git checkout`), the round trip, exact values, out_gain
+  untouched, settings before control, a bad value changing nothing,
+  Q10.3's two lists (a register deleted from the fake stands in for an
+  older bitstream), delete, and every committed preset loading. Each
+  test has its own presets file in `tmp_path`; the committed file is
+  only read. Mutations: case-sensitive names, out_gain in presets and
+  plain rounding are all caught.
+- Tried in the browser with the fake (a scratch copy of the file):
+  load "Delay hall", change the delay (-> "(changed)"), save as "delay
+  HALL" (asked to replace "Delay hall"; replaced in its place), delete
+  it, a bad name ("Lead!": the 400 is shown). **Tried by the user on the
+  iPhone 2026-12-15** (`--fake --lan`): presets load and save, with
+  Safari's own name and "are you sure" boxes.
+
+**Later, not now**
+
+- Next / previous preset from a board button or the rotary encoder (the
+  real gig use: hands on the guitar).
+- `fx.py preset load Hall` from the command line (needs the server not
+  running, as every fx.py command does).
+
+## 11. WebSocket live state (version 3, started 2026-12-15, branch `webapp-websocket`)
+
+Today every open page asks `GET /api/status` once a second (Q6.3): 19
+register reads each time, per page. Two pages (the PC and the phone) are
+twice the UART traffic, a change made in one shows in the other up to a
+second later, and over the Wi-Fi each poll is a new request.
+
+A WebSocket is one connection the page opens and keeps open; either end
+can send a message at any time. The board still can't tell the PC
+anything by itself (the UART only answers), so **the server still has to
+poll the board**; what changes is that it does it once for every page,
+and pushes the status to the pages. Built on `webapp-presets` (same
+files).
+
+Questions as before: **Q** with a `?`, a proposal after each. **All
+decided 2026-12-15, all as proposed.**
+
+**What the server does**
+
+Q11.1 How often does the server read the board, and what does it push?
+Proposal: **one poll loop for all pages: the live and control registers
+every 200 ms** (2 reads, cheap: a flipped board switch shows in a fifth
+of a second), **every setting once a second; push the full status only
+when something changed**, and at once after any write (a PUT, a switch,
+a preset load), so every page sees a change straight away. **Decided 2026-12-15: as proposed.**
+
+Q11.2 Poll when no page is open? Proposal: **no**: the loop starts with
+the first page and stops after the last one goes, so the board is quiet
+(and fx.py's own numbers are easier to follow) when nobody is looking. **Decided 2026-12-15: as proposed.**
+
+Q11.3 Each push: the whole status, or only what changed? Proposal: **the
+whole status**, the same shape as `GET /api/status` (about 2 KB). The
+page's `showStatus` stays as it is, and a page that missed a message is
+right again at the next one. **Decided 2026-12-15: as proposed.**
+
+Q11.4 Writes over the WebSocket too, or only reads? Proposal: **the
+WebSocket only pushes (server -> page); writes stay `PUT` / `POST` as
+now**, with their verbose errors and tests. `GET /api/status` stays too
+(fx.py-free checks, the tests, a fallback). **Decided 2026-12-15: as proposed.**
+
+**Safety (section 5)**
+
+Q11.5 A browser doesn't apply the same-origin rule to WebSockets: any web
+site you visit could open `ws://127.0.0.1:8000/ws` and read the pedal's
+state ("cross-site WebSocket hijacking"). Proposal: **check the `Origin`
+header** (the page's own address: the allowed hosts, as the Host check)
+and refuse anything else, as well as the Host check every request
+already has. **Decided 2026-12-15: as proposed.**
+
+Q11.6 The token (`--lan`): the browser's WebSocket can't add an
+`Authorization` header. Proposal: **the page sends the token as its
+first message**; the server pushes nothing until it is right, and closes
+the connection (code 4401, "wrong token") if it isn't, or if it doesn't
+come within 5 s. Not in the address (`/ws?token=...`): addresses end up
+in logs. **Decided 2026-12-15: as proposed.**
+
+**When things go wrong**
+
+Q11.7 How does the page know the connection is alive when nothing
+changes? Proposal: **the server sends the status at least every 5 s**
+even if nothing changed; **10 s with no message: the page says "lost",
+shows "?" as today, and reconnects.** Reconnect: after 1 s, then 2, 4, up
+to 10 s between tries (the phone waking up, the server restarted). **Decided 2026-12-15: as proposed.**
+
+Q11.8 A push read before a write, arriving after its reply, would put
+the old value back for a moment (today's `lastReply` / `askedAt` rule,
+Q6.5). Proposal: **the server counts writes** (one counter, +1 inside
+the board lock at each write); every status and every write reply carries
+it; **the page ignores a setting's value from a status older than that
+setting's last write reply.** Same idea as now, but exact (no clocks). **Decided 2026-12-15: as proposed.**
+
+Q11.9 The board fails (unplugged) while pages are connected. Proposal:
+**push `{"error": ..., "hint": ...}`** (the 503's words) instead of a
+status, keep the connection, try again at the next poll; the page shows
+it as it shows a failed status today. **Decided 2026-12-15: as proposed.**
+
+**Inside the server**
+
+Q11.10 The endpoints are plain `def` run in threads (the serial port
+waits); a WebSocket is `async`. Proposal: **the poll loop is one asyncio
+task; each board read runs in a thread (`asyncio.to_thread`)**, under the
+same `port_lock`, so the event loop is never stuck waiting on the UART
+and the PUTs still can't land in the middle of a read. Writes tell the
+loop "push now" through an `asyncio.Event`. **Decided 2026-12-15: as proposed.**
+
+**Tests**
+
+Q11.11 Proposal: **pytest with TestClient's `websocket_connect`**, on the
+fake: first message is a status; a PUT from "another page" is pushed;
+nothing pushed when nothing changes, then the 5 s keep-alive (with the
+times made short for the test); a wrong / missing / late token closes
+with 4401; a foreign Origin refused; the board failing gives an error
+message, then status again when it's back; the loop stops after the last
+page. Then the browser, two tabs side by side, and the phone. **Decided 2026-12-15: as proposed.**
+
+**Built 2026-12-15 (Claude, branch `webapp-websocket`)**
+
+- `server.py`: `WebSocket /ws`. Its own Host and Origin checks (the http
+  middleware doesn't see WebSockets): refused with close code 4403. The
+  first message must be `{"token": ...}` within 5 s (`""` without
+  `--lan`), else 4401. Then `live_poll_loop` (one asyncio task, started
+  by the first page, ending after the last) reads live + control every
+  0.2 s and the whole status every 1 s or at once after a write, each
+  read in a thread under `port_lock`; it pushes when the JSON text
+  changed or 5 s after the last push. Each page has a `LivePage` holding
+  only the newest message (a slow phone skips the in-between ones).
+  Every write goes through `write_register` (counts it, wakes the loop
+  with `call_soon_threadsafe`); `write_count` is in every status and
+  every write reply. A board failure is pushed as `{"error", "hint"}`.
+  Needs the `websockets` package (uvicorn's WebSocket support): added to
+  `model/requirements.txt`, so **`pip install -r model\requirements.txt`
+  on the other PC**.
+- The page: no more 1 s poll. `connectLive` opens the socket, sends the
+  token, shows each push; 10 s of silence or a close: "?" everywhere,
+  the reason, and a retry after 1, 2, 4 .. 10 s (a 4401 shows the token
+  box; typing a token reconnects at once). Each setting remembers the
+  write count of its last PUT reply and ignores an older status (Q11.8);
+  the count is forgotten on each new connection (a restarted server
+  counts from 0).
+- **Bug found in the browser, fixed:** a push can arrive before the
+  PUT's own reply (the WebSocket is quicker), while the setting is still
+  busy and skips it; nothing more comes until the keep-alive, so the
+  slider stayed at the old value for up to 5 s (the 1 s poll used to hide
+  this). Now the newest status is kept (`lastStatus`) and the setting is
+  shown from it when its reply is in.
+- `test_live.py`: 17 tests (191 in all, fake, three runs clean): first
+  status, a PUT pushed at once (with the 1 s read and keep-alive made
+  long, so only the wake-up can do it), a board switch within a live
+  poll, nothing pushed until the keep-alive, the write count, two pages,
+  the loop stopping with the last page (no more board commands), a
+  failure pushed then the status back, four foreign Host / Origin
+  cases, wrong / missing token, the right token, no first message.
+  Mutations caught: no Origin check, no wake on write, no token check,
+  loop never stopping, push every poll, no write count.
+- Tried in the browser with the fake, two tabs: "Hall" loaded in one
+  showed in the other 7 ms later; no `/api/status` requests any more;
+  server stopped: "lost the server ... trying again in 4 s" and "?";
+  restarted: both tabs reconnected by themselves. Not yet on the phone
+  or the board.

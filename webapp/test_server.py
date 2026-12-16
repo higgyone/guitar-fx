@@ -117,7 +117,7 @@ def test_register_list_has_every_register() -> None:
         "format": "delay",
         "read_only": False,
         "unit": "ms",
-        "decimals": 1,
+        "decimals": 0,  # server.PAGE_DECIMALS: the slider moves in whole ms
         "slider": {"min": 1.0, "max": 680.0, "step": 1.0},
     }
     read_only = [r["name"] for r in reply.json() if r["read_only"]]
@@ -163,7 +163,7 @@ def test_read_one_register() -> None:
     body = reply.json()
     assert 1 <= body["raw"] <= 0x7FFF
     assert body["unit"] == "ms"
-    assert body["text"] == f"{body['value']:.1f} ms"  # the number and the text agree
+    assert body["text"] == f"{body['value']:.0f} ms"  # the number and the text agree
 
 
 def test_read_one_register_reads_the_right_one(fake: FakeFpga) -> None:
@@ -320,7 +320,7 @@ def test_status_after_reset(fake: FakeFpga) -> None:
     rate = status["settings"]["tremolo_rate"]  # 1748 is 5.0011 Hz, rounded to 5.0
     assert rate == {"value": 5.0, "unit": "Hz", "text": "5.00 Hz", "raw": 1748}
     assert status["settings"]["delay_time"]["raw"] == 12000  # 250 ms
-    assert status["settings"]["out_gain"]["value"] == 0.0312  # 0.03125 to fx.FORMATS' 4 places
+    assert status["settings"]["out_gain"]["value"] == 0.031  # 0.03125 to PAGE_DECIMALS' 3 places
 
 
 def test_status_lists_every_setting_in_signal_order() -> None:
@@ -750,3 +750,18 @@ def test_open_port_named_skips_the_search(monkeypatch: pytest.MonkeyPatch) -> No
     """--port opens that port as it is, without asking it anything."""
     objs = use_ports(monkeypatch, {"COM9": (None, None, SilentPort())})
     assert server.fx.open_port("COM9") is objs["COM9"]
+
+
+def test_page_decimals_match_the_slider_steps() -> None:
+    """The page shows no more places than a slider step uses (drive_gain: "2.00", not "2.0000").
+
+    Except the feedbacks: 3 places, so 0.995 and above don't show as "1.00"
+    (fx.FORMATS' comment), though their sliders move in 0.01s.
+    """
+    keep_three = {"delay_feedback", "mod_feedback"}
+    for name, (_low, _high, step) in server.SLIDERS.items():
+        places = server.page_decimals(name)
+        assert round(step, places) == step, f"{name}: {places} places can't show a {step} step"
+        if name not in keep_three:
+            assert round(step, places - 1) != step, f"{name}: {places} places, one unused"
+    assert client.get("/api/registers/drive_gain").json()["text"] == "2.00"

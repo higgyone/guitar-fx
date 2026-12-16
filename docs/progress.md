@@ -71,7 +71,25 @@ every session (either PC); update it at the end.**
   the Arty's port found by its USB IDs (0403:6010), so `--port` is
   optional in fx.py, the server and `record_effects.py`. Run:
   `.venv\Scripts\python webapp\server.py`, then http://127.0.0.1:8000.
-  Later: presets, a WebSocket for the live state. History below.
+  **Live state over a WebSocket (version 3) built 2026-12-15** (Claude,
+  branch `webapp-websocket`, built on `webapp-presets`, webapp.md
+  section 11): the server polls the board once for every page and
+  pushes changes (a change in one tab shows in another in ~10 ms);
+  Origin + token checks; 17 new tests (191 in all); tried in two browser
+  tabs. Needs `pip install -r model\requirements.txt` (adds
+  websockets). Tried on the iPhone by the user (fake): live updates show.
+  Then (user's asks): the PC control help behind an "i" button, names
+  without underscores ("drive gain"), and no unused decimal places
+  (`server.PAGE_DECIMALS`: drive gain 2.00, out gain / threshold 3,
+  delay time whole ms; a test checks every setting against its slider
+  step; the feedbacks keep 3 on purpose). Not yet on the board. History
+  below.
+  **Presets (version 2) built 2026-12-15** (Claude, branch
+  `webapp-presets`, [webapp.md](webapp.md) section 10): save / load /
+  delete named sounds from a bar under PC control; kept in
+  `webapp/presets.json`, in git (commit it after saving on the page), 11
+  starter presets; 28 new tests (174 in all, fake); tried in the
+  browser, and on the iPhone by the user (fake). Not yet on the board.
   **2026-12-06 (phone, spec only):** decided REST `GET`/`PUT
   /api/registers/{name}`, verbose errors 400 / 404 / 405 / 422 / 503,
   read-back rounded on the server, one lock round the COM port, the
