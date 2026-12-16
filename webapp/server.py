@@ -95,7 +95,7 @@ SLIDERS = {
     # ms: the step is 32768 / (ms x 48), so long fades are coarse (step 2 =
     # 341 ms, step 1 = 683 ms): the slider stops at 340, where it still reads
     # back close to what it shows
-    "gate_fade": (2.0, 340.0, 1.0),
+    "gate_fade": (2.0, 340.0, 0.1),  # 0.1 ms: fx.FORMATS' 1 place (42.7 ms default)
     "out_gain": (0.0, 1.0, 0.001),  # small on purpose: the output is often turned well down
     "drive_gain": (0.0, 3.99, 0.01),  # Q3.13 tops out just under 4.0
     "threshold": (0.0, 0.99, 0.001),  # just under 1.0

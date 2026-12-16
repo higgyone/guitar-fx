@@ -316,15 +316,17 @@ def test_missing_settings_left_as_they_are(presets_file: Path) -> None:
 def test_settings_the_board_lacks_are_skipped(presets_file: Path, fake: FakeFpga) -> None:
     """Q10.3: one fx.py doesn't know, or the board NAKs (an older bitstream): skipped, listed."""
     preset = client.put("/api/presets/Newer").json()
-    preset["settings"]["gate_threshold"] = "-60"  # a later version's setting
-    preset["effects"]["gate"] = True
+    # A later version's setting and effect (made up: the gate, the old example,
+    # now exists).
+    preset["settings"]["compressor_ratio"] = "4"
+    preset["effects"]["compressor"] = True
     write_file(presets_file, [preset])
     del fake.regs[server.fx.REGISTERS["reverb_mix"].addr]  # this "bitstream" has no reverb_mix
 
     reply = client.post("/api/presets/Newer/load")
     assert reply.status_code == 200, reply.text
     body = reply.json()
-    assert sorted(body["not_on_board"]) == ["gate", "gate_threshold", "reverb_mix"]
+    assert sorted(body["not_on_board"]) == ["compressor", "compressor_ratio", "reverb_mix"]
     assert body["settings"]["reverb_mix"] is None  # status says so too
     assert body["control"]["pc_control"] is True  # the rest still loaded
 
