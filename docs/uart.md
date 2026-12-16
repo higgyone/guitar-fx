@@ -491,6 +491,44 @@ after the delay**, so each echo gets the room.
   dry again after the button; the 60-frame run ends before the tail
   arrives at 1215 samples, so the tail itself is `reverb_stage_tb`'s job).
 
+### `ctrl_regs` v6: the noise gate (2026-12-15)
+
+The noise gate (effect #9, `noise_gate`) gets two registers and an on/off
+bit. `g_version` = 6. Like the delay, **it has no switch: it is on only
+under PC control** (bit 7 and bit 8 both set). In top it goes **first**,
+before the distortion, so it gates the guitar's own level (after the
+distortion the hiss would be squashed up to the notes' level).
+
+**Register map v6** (v5 plus):
+
+| Reg | Access | Setting | PC sends | FPGA | Default |
+|-----|--------|---------|----------|------|---------|
+| 0x00 | R/W | control | + bit 8 gate on (PC only) | `fx_gate` = bit 8 when PC control, else '0' | bit 7 = 0 |
+| 0x14 | R/W | gate threshold | open level / 4, 2**23 = full scale, unsigned | `unsigned(15 downto 0)`, opens at value << 2 | 2 097 (-60 dBFS) |
+| 0x15 | R/W | gate fade step | g's fall per sample once shut, Q.15 (1.0 = 32 768) | `unsigned(15 downto 0)` | 16 (42.7 ms) |
+| 0x10 | R | live state | — | + bit 12 gate on | — |
+
+- **0x16 and up are not used** (NAK). The control register's bit 8 and the
+  live register's bit 12 are the first past the old 8 / 12-bit layouts.
+- **Range:** the threshold covers about -126 dBFS (1) to -30 dBFS (65 535);
+  the gate closes at half the open level. The fade covers 0.01 ms (65 535)
+  to 682.7 ms (1). Every 16-bit value is safe in `noise_gate`.
+- **Fixed in `noise_gate`** (generics, not registers): attack 1.33 ms
+  (>> 6), release 21.3 ms (>> 10), hold 50 ms (2400 samples), ramp up
+  1.33 ms (512 a sample).
+- **Defaults in top:** `g_gate_threshold_dbfs` (-60.0) and
+  `g_gate_fade_ms` (42.7), reals: `10 ** (dB / 20) x 2**23 / 4` and
+  `32768 / (ms x 48)`, each rounded.
+- **fx.py:** `write gate_threshold -55` (dBFS), `write gate_fade 20` (ms),
+  then `write control 0x180` to turn the gate on (PC control, the other
+  effects off). `status` shows the gate line and the two settings.
+- **Checked by** `ctrl_regs_tb` (defaults, decode up to 0x15, 0x16
+  ignored, `fx_gate` off without the PC and on with it, live bit 12,
+  version 6, every register its own value) and `top_tb` modes 8 / 9 / 10
+  (the gate turned on over the UART alone, with the hard clip and with
+  the soft clip; a bit-exact model checked in place and at the DAC; hold
+  2400 outlasts the 60-frame run, so shutting is `noise_gate_tb`'s job).
+
 ### Reading registers (user request, 2026-11-17)
 
 Bit 7 of byte 1 = read. Still 3 bytes (value bytes ignored), so byte

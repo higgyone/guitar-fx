@@ -72,8 +72,29 @@
 --                is 0: the DAC hears dry x (1 - mix). This checks the
 --                wiring, the mux, the mix and the register defaults; the
 --                tail itself is reverb_stage_tb's job.
+--              8 noise gate: all switches '0' (dry), threshold -40 dBFS and
+--                fade 10 ms (c_gate_*: registers 20972 and 68, through
+--                top's dBFS and ms conversions). The PC turns it on:
+--                control 0x0180 (PC control + gate). gate_model watches
+--                the gate's real input (s_rx_sample: it is first in the
+--                chain), runs a bit-exact model (envelope, state machine,
+--                gain ramp, gain_stage rounding, as noise_gate_tb), checks
+--                every noise_gate output in place, and records each
+--                frame's value. At the DAC: dry, then the model's value,
+--                then dry after the button, as in mode 5. The gate runs
+--                from reset, so it is already opening when it's switched
+--                on, and 64 samples of ramp outlast the first stretch:
+--                the DAC hears the ramp. Limit: hold is 2400 samples, so
+--                the gate never shuts in this run (noise_gate_tb's job).
+--              9 noise gate + hard clip, 10 noise gate + soft clip: as 8,
+--                with SW0 '1' (and SW1 '1' for 10), and the PC's write
+--                keeps that distortion on: control 0x0181 / 0x0183. The DAC
+--                plays expected_out(the model's gated value): checks that
+--                the drive gain and the soft clip take the gate mux's
+--                output too, not i2s_rx's.
 --              In every mode: the reverb settings ctrl_regs sends out equal
---              top's generics x 2**15 (27525, 6554, 8192).
+--              top's generics x 2**15 (27525, 6554, 8192), and the gate's
+--              top's dBFS and ms converted (20972, 68).
 --              SW2 and SW3 are '0' in the other modes, so those still check
 --              exact output.
 --   ADC model  CS5343 on ad_mclk / ad_lrck / ad_sclk / ad_sdout: drives sdout
@@ -108,19 +129,20 @@
 --      button. Chorus: the same, plus the sweep really moved (several
 --      whole-sample delays and non-zero fractions seen). Reverb: frames
 --      that differ from dry, every reverb output checked in place, dry
---      after the button. So each path is exercised through the real chain.
+--      after the button. Gate: the same, plus the model's gate opened. So each path is exercised through the real chain.
 --   7. UART commands (g_uart_clks_per_bit 16), through uart, cmd_decoder
 --      and ctrl_regs: soon after lock the PC model sends, back-to-back:
---      read version (0xFF) -> ACK 0x00 0x05; read live state (0x90) -> ACK
+--      read version (0xFF) -> ACK 0x00 0x06; read live state (0x90) -> ACK
 --      + SW3 in bit 8, the effects and switches in bits 0..6 (effects =
 --      switches, since the PC has not taken control); read an unknown
 --      register (0xC0) -> NAK; read tremolo depth (0x84) -> ACK 0x40 0x00
 --      (top's 0.5 x 2**15); read tremolo rate (0x85) -> ACK 0xCC 0xCD
 --      (top's 150 Hz x 2**32 / 48 kHz / 256 = 52 428.8, rounded); write
 --      tremolo depth 0 (0x04) -> ACK. The depth only matters with the
---      tremolo on (mode 3). Modes 5, 6 and 7 only: then write control
+--      tremolo on (mode 3). Modes 5 .. 8 only: then write control
 --      (0x00) -> ACK: 0x0090 turns the delay on (5), 0x00A0 the mod delay
---      (6), 0x00C0 the reverb (7).
+--      (6), 0x00C0 the reverb (7), 0x0180 the gate (8), 0x0181 the gate
+--      + hard clip (9), 0x0183 the gate + soft clip (10).
 --      In the other modes control is
 --      never written, so the switches still decide and checks 4..6 still
 --      hold. Checked before the final report.
@@ -132,8 +154,9 @@
 -- Run (repo root, PowerShell), Vivado: set top_tb as the simulation top,
 -- Run Behavioral Simulation (Vivado compiles the Clocking Wizard's model).
 -- For the other runs, set g_mode=1 (hard), 2 (soft), 3 (tremolo), 4
--- (tone), 5 (delay), 6 (chorus) or 7 (reverb) in the simulation settings
--- (Generics/Parameters). xsim CLI: xelab top_tb
+-- (tone), 5 (delay), 6 (chorus), 7 (reverb), 8 (noise gate), 9 (gate +
+-- hard clip) or 10 (gate + soft clip) in the
+-- simulation settings (Generics/Parameters). xsim CLI: xelab top_tb
 -- -L unisim -generic_top g_mode=2 (the .bat launcher splits "x=y", so put
 -- the xelab arguments in a file and pass -f file).
 -- GHDL can't simulate the Clocking Wizard IP (its model is Verilog).
@@ -145,7 +168,7 @@ library ieee;
 
 entity top_tb is
     generic (
-        g_mode : natural range 0 to 7 := 0 -- 0 dry, 1 hard clip, 2 soft clip, 3 tremolo, 4 tone filter, 5 delay, 6 chorus, 7 reverb
+        g_mode : natural range 0 to 10 := 0 -- 0 dry, 1 hard clip, 2 soft clip, 3 tremolo, 4 tone filter, 5 delay, 6 chorus, 7 reverb, 8 noise gate, 9 gate + hard, 10 gate + soft
     );
 end entity top_tb;
 
@@ -191,6 +214,14 @@ architecture sim of top_tb is
     constant c_reverb_fb_q   : integer := 27525;                         -- 0.84 in Q.15
     constant c_reverb_damp_q : integer := 6554;                          -- 0.2 in Q.15
     constant c_reverb_mix_q  : integer := 8192;                          -- 0.25 in Q.15
+    constant c_gate_dbfs     : real    := -40.0;                         -- gate open level, dBFS (not the default -60: a missed conversion shows)
+    constant c_gate_fade_ms  : real    := 10.0;                          -- gate fade, ms (not the default 42.7)
+    constant c_gate_th_q     : integer := 20972;                         -- 10 ** (-40 / 20) x 2**23 / 4 = 20971.5, rounded
+    constant c_gate_fade_q   : integer := 68;                            -- 32768 / (10 ms x 48) = 68.3, rounded
+    constant c_gate_attack   : natural := 6;                             -- noise_gate's design values (model/noise_gate_model.py)
+    constant c_gate_release  : natural := 10;
+    constant c_gate_hold     : natural := 2400;
+    constant c_gate_up       : natural := 512;
 
     -- The reverb's comb and all-pass lengths (reverb_stage's constants).
 
@@ -236,6 +267,26 @@ architecture sim of top_tb is
 
     end function soft_entry;
 
+    -- Which distortion the run has on: 0 none, 1 hard clip (modes 1, 9), 2
+    -- soft clip (modes 2, 10).
+
+    function dist_of (
+        m : natural
+    ) return natural is
+    begin
+
+        if (m = 1 or m = 9) then
+            return 1;
+        elsif (m = 2 or m = 10) then
+            return 2;
+        else
+            return 0;
+        end if;
+
+    end function dist_of;
+
+    constant c_dist : natural := dist_of(g_mode);
+
     -- What the DAC should play for ADC sample x. Dry: x itself.
     -- Soft clip: |x| = not x for x < 0; a = bits 22..13 of |x|, f = bits
     -- 12..0; linear interpolation T(a) + floor((T(a+1) - T(a)) * f / 8192),
@@ -257,9 +308,9 @@ architecture sim of top_tb is
 
     begin
 
-        if (g_mode /= 1 and g_mode /= 2) then                                      -- 4 .. 7: see the models
+        if (c_dist = 0) then                                                       -- 4 .. 8: see the models
             return x;
-        elsif (g_mode = 2) then
+        elsif (c_dist = 2) then
             if (x >= 0) then
                 mag := to_signed(x, 24);
             else
@@ -408,11 +459,11 @@ architecture sim of top_tb is
         x"00",                                                     -- write 0x04 tremolo depth = 0
         x"00",
         x"00",
-        x"90"                                                      -- modes 5, 6, 7: write 0x00 control = PC + delay (6: x"A0", 7: x"C0", see uart_pc_tx)
+        x"90"                                                      -- modes 5 .. 8: write 0x00 control = PC + delay (6: x"A0", 7: x"C0", 8: x"01" x"80", see uart_pc_tx)
     );
     signal   uart_replied : boolean               := false;
     signal   depth0_frame : integer               := integer'high; -- ADC frame when the depth-0 write was ACKed
-    signal   fx_on_frame  : integer               := integer'high; -- modes 5, 6, 7: ADC frame when the effect-on write was ACKed
+    signal   fx_on_frame  : integer               := integer'high; -- modes 5 .. 8: ADC frame when the effect-on write was ACKed
 
     type t_sent is array (0 to c_frames + 2) of integer;
 
@@ -444,14 +495,20 @@ architecture sim of top_tb is
     signal reverb_out       : t_sent  := (others => c_no_frame);
     signal n_reverb_checked : natural := 0; -- reverb outputs checked in place
 
+    -- Mode 8: the same for the noise gate, and whether the model opened.
+    signal gate_in        : t_sent  := (others => c_no_frame);
+    signal gate_out       : t_sent  := (others => c_no_frame);
+    signal n_gate_checked : natural := 0;     -- noise_gate outputs checked in place
+    signal gate_opened    : boolean := false; -- the model's gate left closed
+
 begin
 
     clk100mhz <= not clk100mhz after c_clk100_period / 2;
 
     -- The switches are held for the whole run (switching is not tested here).
-    distortion_sw <= '1' when g_mode = 1 or g_mode = 2 else
+    distortion_sw <= '1' when c_dist /= 0 else
                      '0';
-    soft_clip_sw  <= '1' when g_mode = 2 else
+    soft_clip_sw  <= '1' when c_dist = 2 else
                      '0';
     tremolo_sw    <= '1' when g_mode = 3 else
                      '0';
@@ -460,29 +517,31 @@ begin
 
     dut : entity work.top
         generic map (
-            g_mute_samples      => c_mute,
-            g_ramp_bits         => c_ramp_bits,
-            g_gain              => c_gain,
-            g_test_tone         => false,
-            g_threshold         => c_threshold,
-            g_drive_gain        => c_drive,
-            g_soft_drive        => c_soft_drive,
-            g_tremolo_rate_hz   => c_trem_rate,
-            g_tremolo_depth     => c_trem_depth,
-            g_tone_cutoff_hz    => c_tone_cutoff,
-            g_tone_q            => c_tone_q,
-            g_delay_ms          => c_delay_ms,
-            g_delay_feedback    => c_delay_fb,
-            g_delay_mix         => c_delay_mix,
-            g_uart_clks_per_bit => c_uart_clks,
-            g_mod_rate_hz       => c_mod_rate,
-            g_mod_base_ms       => c_mod_base_ms,
-            g_mod_depth_ms      => c_mod_depth_ms,
-            g_mod_feedback      => c_mod_fb,
-            g_mod_mix           => c_mod_mix,
-            g_reverb_feedback   => c_reverb_fb,
-            g_reverb_damp       => c_reverb_damp,
-            g_reverb_mix        => c_reverb_mix
+            g_mute_samples        => c_mute,
+            g_ramp_bits           => c_ramp_bits,
+            g_gain                => c_gain,
+            g_test_tone           => false,
+            g_threshold           => c_threshold,
+            g_drive_gain          => c_drive,
+            g_soft_drive          => c_soft_drive,
+            g_tremolo_rate_hz     => c_trem_rate,
+            g_tremolo_depth       => c_trem_depth,
+            g_tone_cutoff_hz      => c_tone_cutoff,
+            g_tone_q              => c_tone_q,
+            g_delay_ms            => c_delay_ms,
+            g_delay_feedback      => c_delay_fb,
+            g_delay_mix           => c_delay_mix,
+            g_uart_clks_per_bit   => c_uart_clks,
+            g_mod_rate_hz         => c_mod_rate,
+            g_mod_base_ms         => c_mod_base_ms,
+            g_mod_depth_ms        => c_mod_depth_ms,
+            g_mod_feedback        => c_mod_fb,
+            g_mod_mix             => c_mod_mix,
+            g_reverb_feedback     => c_reverb_fb,
+            g_reverb_damp         => c_reverb_damp,
+            g_reverb_mix          => c_reverb_mix,
+            g_gate_threshold_dbfs => c_gate_dbfs,
+            g_gate_fade_ms        => c_gate_fade_ms
         )
         port map (
             clk100mhz     => clk100mhz,
@@ -504,7 +563,7 @@ begin
             uart_rxd_out  => uart_rxd_out
         );
 
-    -- 7. UART commands: the PC sends five reads and a write (two in modes 5, 6, 7)
+    -- 7. UART commands: the PC sends five reads and a write (two in modes 5 .. 8)
     -- back-to-back on
     -- uart_txd_in soon after lock (well before the button at frame
     -- c_press_at); the replies on uart_rxd_out are checked in uart_pc_rx.
@@ -519,13 +578,21 @@ begin
 
         for n in c_uart_cmds'range loop
 
-            exit when n >= 18 and g_mode < 5;                  -- the control write: modes 5, 6, 7 only
+            exit when n >= 18 and g_mode < 5;                  -- the control write: modes 5 .. 10 only
             byte_v := c_uart_cmds(n);
 
             if (n = 20 and g_mode = 6) then
                 byte_v := x"A0";                               -- control = PC + mod delay
             elsif (n = 20 and g_mode = 7) then
                 byte_v := x"C0";                               -- control = PC + reverb
+            elsif (n = 19 and g_mode >= 8) then
+                byte_v := x"01";                               -- control = PC + gate (bit 8: the high byte)
+            elsif (n = 20 and g_mode = 8) then
+                byte_v := x"80";
+            elsif (n = 20 and g_mode = 9) then
+                byte_v := x"81";                               -- + hard clip (distortion on, soft off)
+            elsif (n = 20 and g_mode = 10) then
+                byte_v := x"83";                               -- + soft clip
             end if;
 
             uart_txd_in <= '0';                                -- start bit
@@ -574,7 +641,7 @@ begin
         (
             x"06",
             x"00",
-            x"05",                                                                                -- version: ACK, 5
+            x"06",                                                                                -- version: ACK, 6
             x"06",
             "0000000" & tone_sw,
             live,                                                                                 -- live: ACK, value
@@ -587,7 +654,7 @@ begin
             x"CD",                                                                                -- rate: ACK, 150 Hz
             x"06",                                                                                -- write depth 0: ACK
             x"06"
-        );                                                                                        -- modes 5, 6, 7: write control: ACK
+        );                                                                                        -- modes 5 .. 8: write control: ACK
 
         for n in expect'range loop
 
@@ -618,7 +685,7 @@ begin
             if (n = 13) then
                 depth0_frame <= adc_frame;                                                        -- depth 0 from here
             elsif (n = 14) then
-                fx_on_frame <= adc_frame;                                                         -- delay / mod delay / reverb on from about here
+                fx_on_frame <= adc_frame;                                                         -- delay / mod delay / reverb / gate on from about here
             end if;
 
         end loop;
@@ -1051,6 +1118,153 @@ begin
 
     end process reverb_model;
 
+    -- Every mode: the gate settings ctrl_regs sends out are top's dBFS and
+    -- ms generics converted (checks top's maths and the wiring).
+    -- Mode 8: the gate model, on top's own clock and reset, fed with the
+    -- gate's real input (i2s_rx's output). Per sample, as gate_fixed in
+    -- model/noise_gate_model.py and noise_gate_tb:
+    --   a = |x|; env += (a - env) >> 6 if a > env, else >> 10 (floor)
+    --   closed -> open: env > open (= threshold x 4)
+    --   open -> hold: env < close (= open / 2), count = 0
+    --   hold -> open: env > open (first); hold -> closed: count = 2399,
+    --     else count + 1
+    --   g = min(g + 512, 32768) unless closed, else max(g - fade, 0)
+    --   out = gain_stage(x, g) (model_gain)
+    -- Reset: everything back to 0 (shut). Checks every noise_gate output in
+    -- place (as reverb_model: a sample caught by the button's reset may
+    -- come out or not), and records each frame's in / out for the DAC.
+    gate_model : process is
+
+        alias s_clk     is << signal .top_tb.dut.s_clk : std_logic >>;
+        alias s_reset   is << signal .top_tb.dut.s_reset : std_logic >>;
+        alias g_in      is << signal .top_tb.dut.s_rx_sample : signed(23 downto 0) >>;
+        alias g_in_vld  is << signal .top_tb.dut.s_rx_sample_valid : std_logic >>;
+        alias g_out     is << signal .top_tb.dut.s_gate_sample : signed(23 downto 0) >>;
+        alias g_out_vld is << signal .top_tb.dut.s_gate_sample_valid : std_logic >>;
+        alias g_th      is << signal .top_tb.dut.s_gate_threshold : unsigned(15 downto 0) >>;
+        alias g_fade    is << signal .top_tb.dut.s_gate_fade : unsigned(15 downto 0) >>;
+
+        type t_gate is (m_closed, m_open, m_hold);
+
+        variable state     : t_gate  := m_closed;
+        variable env       : integer := 0;
+        variable count     : integer := 0;
+        variable g         : integer := 0;
+        variable x         : integer;
+        variable a         : integer;
+        variable y         : integer;
+        variable pending   : boolean := false; -- an output is due
+        variable pending_y : integer;
+        variable n         : natural := 0;
+
+        -- x / 2**n rounded down, as Python's >> (mod is never negative).
+
+        function floor_div (
+            v : integer;
+            k : natural
+        ) return integer is
+        begin
+
+            return (v - v mod 2 ** k) / 2 ** k;
+
+        end function floor_div;
+
+    begin
+
+        -- Every mode: the settings, once top is out of reset.
+        wait until led_locked = '1';
+        wait until rising_edge(s_clk) and s_reset = '0';
+        assert to_integer(g_th) = c_gate_th_q and to_integer(g_fade) = c_gate_fade_q
+            report "gate settings from ctrl_regs: threshold " & integer'image(to_integer(g_th))
+                   & ", fade " & integer'image(to_integer(g_fade)) & "; expected "
+                   & integer'image(c_gate_th_q) & ", " & integer'image(c_gate_fade_q)
+            severity failure;
+
+        if (g_mode < 8) then
+            wait;
+        end if;
+
+        loop
+
+            wait until rising_edge(s_clk);
+
+            -- The gate's output, against the model.
+            if (g_out_vld = '1') then
+                assert pending
+                    report "gate: output with no input to match"
+                    severity failure;
+                assert to_integer(g_out) = pending_y
+                    report "gate output " & integer'image(to_integer(g_out)) & ", model "
+                           & integer'image(pending_y)
+                    severity failure;
+                pending        := false;
+                n              := n + 1;
+                n_gate_checked <= n;
+            end if;
+
+            -- The model steps on this edge, like the DUT.
+            if (s_reset = '1') then
+                state := m_closed;
+                env   := 0;
+                count := 0;
+                g     := 0;
+            elsif (g_in_vld = '1') then
+                x := to_integer(g_in);
+                a := abs x;
+
+                if (a > env) then
+                    env := env + floor_div(a - env, c_gate_attack);
+                else
+                    env := env + floor_div(a - env, c_gate_release);
+                end if;
+
+                case state is
+
+                    when m_closed =>
+
+                        if (env > c_gate_th_q * 4) then
+                            state       := m_open;
+                            gate_opened <= true;
+                        end if;
+
+                    when m_open =>
+
+                        if (env < c_gate_th_q * 2) then
+                            state := m_hold;
+                            count := 0;
+                        end if;
+
+                    when m_hold =>
+
+                        if (env > c_gate_th_q * 4) then
+                            state := m_open;
+                        elsif (count = c_gate_hold - 1) then
+                            state := m_closed;
+                        else
+                            count := count + 1;
+                        end if;
+
+                end case;
+
+                if (state = m_closed) then
+                    g := maximum(g - c_gate_fade_q, 0);
+                else
+                    g := minimum(g + c_gate_up, 32768);
+                end if;
+
+                y         := model_gain(x, g);
+                pending   := true;
+                pending_y := y;
+                if (adc_frame >= 0 and adc_frame <= c_frames + 2) then
+                    gate_in(adc_frame)  <= x;
+                    gate_out(adc_frame) <= y;
+                end if;
+            end if;
+
+        end loop;
+
+    end process gate_model;
+
     -- 1. The MMCM must lock; the button is pressed at frame c_press_at.
     board : process is
     begin
@@ -1247,7 +1461,7 @@ begin
                 end if;
             end if;
 
-            -- Delay / chorus / reverb: the model's value once the PC's write
+            -- Delay / chorus / reverb / gate: the model's value once the PC's write
             -- has turned it on, until the button turns it off; dry
             -- otherwise. Around the write either is right. (src - 1 >
             -- fx_on_frame, not src > fx_on_frame + 1: fx_on_frame starts at
@@ -1260,17 +1474,20 @@ begin
                 elsif (g_mode = 6) then
                     fx_in  := chorus_in(src);
                     fx_out := chorus_out(src);
-                else
+                elsif (g_mode = 7) then
                     fx_in  := reverb_in(src);
                     fx_out := reverb_out(src);
+                else
+                    fx_in  := gate_in(src);
+                    fx_out := gate_out(src);
                 end if;
                 if (src - 1 > fx_on_frame and (press_at < 0 or src < press_at)) then
                     found := fx_in = sent(src);
                     if (found) then
-                        exp := fx_out;
+                        exp := expected_out(fx_out);                                                                                               -- 9, 10: the gated value, distorted
                     end if;
                 elsif (src >= fx_on_frame - 1 and src - 1 <= fx_on_frame
-                       and fx_in = sent(src) and got = fx_out) then
+                       and fx_in = sent(src) and got = expected_out(fx_out)) then
                     exp := got;                                                                                                                    -- switch-over: delay already on
                 end if;
             end if;
@@ -1350,7 +1567,7 @@ begin
                         severity failure;
                     n_pass := n_pass + 1;
                     if (g_mode >= 5) then
-                        if (exp /= sent(adc_frame - 1)) then
+                        if (exp /= expected_out(sent(adc_frame - 1))) then
                             n_echo := n_echo + 1;                                                                                                  -- delay / chorus / reverb: the effect is in
                         end if;
                         if (press_at >= 0) then
@@ -1382,7 +1599,27 @@ begin
                 report "coverage: " & integer'image(runs) & " pass-through stretch(es), "
                        & integer'image(n_pass) & " frames checked"
                 severity failure;
-            if (g_mode = 7) then
+            if (g_mode >= 8) then
+                -- 6. Gate (+ hard / soft clip in 9 / 10): the gated signal (still ramping up) reached the
+                -- DAC, every noise_gate output matched the model in place,
+                -- the model's gate opened, and dry again after the button.
+                -- Mode 9: x x g x 2 reaches the 0.125 clip within a few samples
+                -- of the ramp, and then gated and ungated clip the same, so only
+                -- a few frames differ from plain hard clip there.
+                assert (n_echo > 10 or (g_mode = 9 and n_echo > 2)) and n_gate_checked > c_frames - 10
+                       and n_after > 5 and gate_opened
+                    report "gate coverage: " & integer'image(n_echo) & " frames changed, "
+                           & integer'image(n_gate_checked) & " gate outputs checked, "
+                           & integer'image(n_after) & " dry after the button, opened "
+                           & boolean'image(gate_opened)
+                    severity failure;
+                report "GATE (mode " & integer'image(g_mode) & ") run: " & integer'image(n_pass) & " frames exact at the DAC, in "
+                       & integer'image(runs) & " stretches; " & integer'image(n_echo)
+                       & " changed (the gain ramp), " & integer'image(n_after)
+                       & " dry after the button; " & integer'image(n_gate_checked)
+                       & " gate outputs checked in place (hold 2400: never shuts in this run)"
+                    severity note;
+            elsif (g_mode = 7) then
                 -- 6. Reverb: the mixed signal reached the DAC, every reverb
                 -- output matched the model in place, and dry again after
                 -- the button.

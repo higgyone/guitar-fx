@@ -317,6 +317,165 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
+## Effect #9: noise gate — designed (2026-12-14, branch `effect-noise-gate`)
+
+Spec effect #8 (noise gate / compressor). The gate first; a compressor
+could come later, reusing the same envelope detector with a different gain
+rule (it needs dB maths: a log table or a divide). No Block RAM.
+- **Place in the chain: first**, ADC → gate → distortion → … → delay →
+  reverb → soft_start. All the noise comes in at the input (pickups,
+  preamp, ADC); the digital effects add none. Before the distortion the
+  envelope still tells notes from hiss. Last would chop the delay and
+  reverb tails.
+- **Design (decided with the user, 2026-12-14):**
+
+  | Part | Design |
+  |---|---|
+  | `abs` | `abs(resize(x, 25))`: abs of −8 388 608 doesn't fit in 24 signed bits |
+  | Envelope | peak follower, `env += (abs(x) − env) >> n`: attack n = 6 (64 samples, 1.33 ms) when abs(x) > env, release n = 10 (1024, 21.3 ms) otherwise. Fixed. A 1.33 ms release would drop to ~0 between the low E's peaks (82 Hz, ~6 ms apart) and chatter; 21.3 ms sags ~25 % |
+  | Thresholds | open = `reg << 2` (**setting**, 16-bit register: −126 .. −30 dBFS, a step of 4); close = open >> 1 (6 dB hysteresis), fixed |
+  | State machine | CLOSED → OPEN (env > open); OPEN → HOLD (env < close); HOLD → OPEN (env > open); HOLD → CLOSED (hold ends) |
+  | Hold | 2400 samples (50 ms), 12-bit counter, fixed |
+  | Gain ramp | g in Q1.15 (1.0 = 32768), linear: up step 512 (64 samples, 1.33 ms), fixed; down step = **setting**, default 16 (2048 samples, 42.7 ms); `min` / `max` clamp the last step |
+  | Output | `x × g` (a gain_stage) |
+
+- Two settings only (threshold, fade-out step); the rest are generics.
+  Default threshold: about −60 dBFS = reg 2097 until the board's hiss is
+  measured. Registers 0x14 onwards in ctrl_regs.
+- Points that came up: the cutoff is on `env`, not `x` (a cutoff on `x`
+  would be crossover distortion); a well-set gate leaves the notes
+  untouched; set too high it cuts tails, loses quiet notes and "breathes".
+- ✅ `model/noise_gate_model.py` (user; skeleton and plumbing by Claude,
+  commit `d8a00c1`, 2026-12-14): `gate_float` (A) and the bit-exact golden
+  model `gate_fixed` (B), `threshold_reg` (-60 dBFS = 2097). Test signal:
+  the riff + 2 s silence with -75 dBFS hiss; writes clean / driven, gate
+  off / on WAVs and a plot to `sim/out/noise_gate/`. Gate open 84 %; the
+  hold is exactly 2400 samples; fixed vs float worst 399 LSB (the integer
+  envelope crosses the close threshold a sample or so apart, so the fade
+  starts a little differently). `gate_fixed` matched Claude's reference bit
+  for bit on the riff, 50 000 random full-scale samples (with -2**23) and
+  a fast fade. Slips fixed: the state machine was outside the `for` loop
+  (indentation), the hold compared with `HOLD_SAMPLES` (one too many: N
+  items count 0 .. N - 1), `int()` truncates (use `round()`, and
+  `np.round` returns a float). The user asked for the meter (env) / marks
+  (thresholds) / fader (g) picture again: it helped.
+- `rtl/noise_gate.vhd` skeleton (Claude, 2026-12-14): header (the five
+  steps, ports, timing), entity, every signal, four process shells and 14
+  TODOs. One step per edge: edge 0 `envelope` (s_env, s_x), edge 1
+  `decide` (state, count), edge 2 `ramp` (g), edge 3 the gain_stage;
+  latency 4. Settings ports `threshold` and `fade_step`,
+  `unsigned(15 downto 0)`. Compiles in GHDL, passes VSG (the TODO comments
+  in the empty branches sit too far left until code is there).
+- ✅ `rtl/noise_gate.vhd` filled in (user, 2026-12-14). Slips fixed:
+  `resize(abs(x), 25)` (abs first wraps -2**23 in 24 bits: the trap the
+  design started with; innermost runs first, so `abs(resize(x, 25))`);
+  `st_closed:` without `case ... when ... =>` (GHDL read it as a statement
+  label that hid the state name; the error showed up where the name was
+  used, the warning above it named the cause). Claude, on request: the
+  `case` wrapper, the tidy-up (TODO comments out, instance `output_gain`).
+  Compiles with `-Wall` clean. Samples need only be 3 clocks apart (the
+  gain_stage reads the old s_x on the edge the next sample overwrites it).
+- ✅ `sim/noise_gate_tb.vhd` (Claude): in-file model of `gate_fixed`, a
+  queue checked every clock; tests: starts shut, 33 golden values from
+  `gate_fixed` (opens at 200, hold exactly 2400, zero at 12739), -2**23
+  from reset, settings at their edges (threshold 0 / 65535, fade 65535 /
+  40000 / 0, a note on the last hold sample), random ~60 000 samples with
+  every path taken, reset mid-sample at edges 0..5 held 1..3, latency 4.
+  **181 965 checks pass in GHDL** at 3 clocks apart (2 apart fails). 19 of
+  19 mutations caught (the last-hold-sample one only after test 4f).
+- ✅ `rtl/ctrl_regs.vhd` for the gate (user, 2026-12-15; TODO markers,
+  header and tidy by Claude): control bit 8 = gate on, **PC only, off
+  without the PC** (turn it on by default later, once the board's hiss is
+  measured); 0x14 threshold (default 2097 = -60 dBFS), 0x15 fade step
+  (default 16), both straight to noise_gate's `unsigned(15 downto 0)`
+  ports; live bit 12 = fx_gate; version 6. Slips fixed: the threshold
+  register declared 24 bits (the audio width crept in; `ghdl -a` passed,
+  only elaborating the TB showed "got 16, expect 24": build the TB, not
+  just the file); the two output lines (7b) left out (an undriven `out`
+  port compiles: 'U' in sim, 0 in synthesis). The header's "fx_* follow
+  bits 0..5" was stale since the reverb: now 0..6 and 8.
+- ✅ `sim/ctrl_regs_tb.vhd` extended (Claude): gate defaults, 0x11..0x15
+  valid, gate writes (0, 0x8000, 0xFFFF straight through), 0x16 ignored,
+  bit 8 off without the PC and on with it, live bit 12, version 6, every
+  register its own value (19), reset. All 8 tests pass in GHDL; 13 of 13
+  gate mutations caught.
+- ✅ `rtl/top.vhd` (user, 2026-12-15; TODO markers, header and tidy by
+  Claude): the gate first in the chain, i2s_rx -> noise_gate / bypass ->
+  gate mux (fx_gate, PC only) -> `s_in_sample`, which feeds all three
+  distortion inputs (drive gain, soft clip, dry). Generics
+  `g_gate_threshold_dbfs` (-60.0) and `g_gate_fade_ms` (42.7), converted
+  at build time: `10 ** (dB / 20) x 2**23 / 4` = 2097, `32768 / (ms x 48)`
+  = 16. Slips fixed: the mux first assigned `s_gate_sample` (the gate's
+  own output: two drivers and a loop; `ghdl -a` passes it, as `signed` is
+  a resolved type); the drive and soft clip inputs left on `s_rx_sample`
+  (the gate would only have worked with distortion off, where hiss
+  matters least); the fade first as samples (2050), then as `ms x 32768
+  / 1000 x 48000` (67 million: brackets, and left-to-right evaluation).
+  Effect numbers in top's header now match this file.
+- ✅ `sim/top_tb.vhd` extended (Claude): version 6; every mode checks the
+  gate settings ctrl_regs sends (top_tb uses -40 dBFS / 10 ms -> 20972 /
+  68, not the defaults, so a missed conversion shows); new modes 8 (gate),
+  9 (gate + hard clip) and 10 (gate + soft clip): the PC writes control
+  0x0180 / 0x0181 / 0x0183, `gate_model` runs the bit-exact gate on
+  `s_rx_sample`, checks every noise_gate output in place, and the DAC
+  must play dry, then the (distorted) gated value, then dry after the
+  button. The gate never shuts in a 60-frame run (hold 2400): that's
+  noise_gate_tb's job. **All 11 modes pass in GHDL** (Clocking Wizard
+  replaced by a pass-through stub). 11 of 11 gate-wiring mutations of
+  top caught; the drive gain and soft clip left on `s_rx_sample` (the
+  user's first-draft slip) are caught only by modes 9 / 10, the reason
+  they exist.
+- ✅ `model/fx.py` stage 6 (2026-12-15; plumbing and skeleton by Claude,
+  `db_to_gate_reg` by the user, the other three conversions finished by
+  Claude on request): `gate_threshold` 0x14 in dBFS (`db_to_gate_reg` /
+  `gate_reg_to_db`, -132 .. -30 dBFS), `gate_fade` 0x15 in ms
+  (`fade_ms_to_reg` / `reg_to_fade_ms`, 0.0105 .. 1365 ms), control bit
+  8, live bit 12, version 6, `status` gate line, `bits` 13 digits;
+  fake_fpga v6; uart.md "ctrl_regs v6". **0 refused both ways in** (a
+  threshold of 0 never shuts, a step of 0 never fades: bit 8 turns the
+  gate off), and **a read-back never raises**: a 0 on the board shows as
+  the nearest real setting, so one odd register can't break `status` or
+  the web page. Slips (user): rounded then shifted (`round(x) >> 2`:
+  -40 dBFS gave 20971, not top's 20972; divide inside one `round`); a
+  range check copied from `limited_q1_15` (`top` undefined), then
+  `2**15` as the 16-bit top. Self-test passes.
+- ✅ Web app (Claude): a "Noise gate" card first on the page (switch,
+  threshold slider -96 .. -31 dBFS, fade 2 .. 340 ms: long fades are
+  coarse, step 2 = 341 ms, step 1 = 683 ms); tests for the gate bit
+  under PC control only and the two settings in dBFS / ms; 151 tests
+  pass. Tried in the browser with the fake: version 6, the gate card,
+  switch -> running on, -50 -> -50.0 dBFS.
+- ✅ **On the board (2026-12-16, Vivado PC).**
+  - top_tb in xsim with the real Clocking Wizard: modes 0, 8, 9 and 10
+    pass. First a fresh project failed with "led_locked never went high":
+    `simulator_language VHDL` made the Clocking Wizard a black box (its
+    simulation model is Verilog only; the VHDL one is written only by
+    synthesizing the IP). `create_project.tcl` now sets `Mixed`.
+  - Build: WNS **+0.073 ns** (was +0.143), WHS +0.052; Block RAM 44 of
+    50 (unchanged: the gate uses none), 47 DSPs, 3156 LUTs. In flash,
+    reads version 6. **WNS is now 73 ps: the timing TODO (the worst path)
+    is next before any further effect.**
+  - Hiss, with the gate as the meter (silence in, open threshold lowered
+    in 3 dB steps): opens at -72 dBFS, shut at -69, so the bench hiss
+    envelope at the gate's input is about **-70 dBFS**. Shut = exactly
+    the recording floor (out_gain 0). Measured through WDM-KS (devices
+    20 in / 19 out): MME's mic processing hides the hiss altogether.
+  - Riff + 3 s silence, gate off vs on at -60 dBFS: the riff identical
+    (0.00 dB, within 0.1 dB in 10 ms windows); after the last note the
+    gate reaches the floor ~115-150 ms later (envelope ~21 ms + hold 50 +
+    fade 42.7), the hiss stays with the gate off. WAVs
+    `sim/out/noise_gate/board_gate_off.wav` / `board_gate_on.wav`.
+  - Default threshold stays -60 dBFS (10 dB above the bench hiss). The
+    guitar + preamp will add hiss and hum of its own: set it by ear in the
+    web app (raise it until the gaps are quiet without chopping note
+    ends) and make that the default.
+- PR `effect-noise-gate` -> main opened 2026-12-16 (the gate works on the
+  board; the board is in flash at version 6). Still open after the merge:
+  set the default threshold by ear with the guitar (above); the timing TODO
+  (WNS +0.073 ns) before the next effect; merge main into
+  `webapp-websocket` (presets + live WebSocket, still version 5) to give it
+  the gate.
+
 ## Effect #8: reverb — merged (PR #53, 2026-12-11), on the board, in flash
 
 Spec effect #7. Freeverb, mono, at 48 kHz.
@@ -487,6 +646,7 @@ Spec effect #7. Freeverb, mono, at 48 kHz.
 - ✅ Web app finished with the reverb (2026-12-11), see "Web app for the
   settings" in the Later list. **Next:** the last spec effect (8; would
   be logged as #9), noise gate / compressor (no Block RAM: 6 tiles left).
+  The noise gate is designed (2026-12-14), see "Effect #9: noise gate".
 - ✅ **Reset question answered (2026-12-06, commit `9e602b6`).** `output`
   and `write_add` had no reset branch. New test 9 in `comb_filter_tb`
   (reset mid-sample at every update edge 0..5, held 1..3 clocks) found a

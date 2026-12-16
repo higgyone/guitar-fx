@@ -7,7 +7,7 @@
 --                     bit 2 tremolo on, bit 3 tone filter on,
 --                     bit 4 delay on (PC only), bit 5 mod delay on
 --                     (PC only), bit 6 reverb on (PC only), bit 7 PC
---                     control
+--                     control, bit 8 noise gate on (PC only)
 --   0x01 R/W output gain, Q3.13   -> out_gain   = value & "00"      (Q3.15)
 --   0x02 R/W drive gain,  Q3.13   -> drive_gain = value & "00"      (Q3.15)
 --   0x03 R/W clip threshold, Q0.16 -> threshold = value & 7 zeros   (Q0.23)
@@ -38,7 +38,8 @@
 --   0x10 R   live state: bits 0..3 the effects actually on, bits 4..6 the
 --            switches SW0..SW2, bit 7 PC control, bit 8 the switch SW3,
 --            bit 9 the delay actually on, bit 10 the mod delay actually on,
---            bit 11 the reverb actually on
+--            bit 11 the reverb actually on, bit 12 the noise gate actually
+--            on
 --   0x11 R/W reverb feedback (room size), Q1.15 unsigned
 --            -> reverb_feedback = "00" & value
 --   0x12 R/W reverb damping, Q1.15 unsigned
@@ -47,6 +48,12 @@
 --            -> reverb_mix = "00" & value
 --            (no clamps here: reverb_stage clamps feedback to 0.98, damp to
 --            0.4 and mix to 1.0 itself)
+--   0x14 R/W noise gate open threshold, Q1.23 units / 4 (open = value << 2;
+--            2097 = -60 dBFS; close is half of open, 6 dB lower)
+--            -> gate_threshold = value, unchanged
+--   0x15 R/W noise gate fade step, Q.15 per sample (16: 1.0 to 0 in 2048
+--            samples, 42.7 ms)
+--            -> gate_fade = value, unchanged
 --   0x7F R   version (g_version)
 -- Padding with zeros at the bottom adds fraction bits: same value, the sign
 -- bit stays on top. Any other register: not valid (cmd_decoder replies NAK);
@@ -57,9 +64,9 @@
 -- away (no clock), so they are ready long before the command's third byte.
 --
 -- Switches or PC: while bit 7 of 0x00 is '0' (the default), fx_* follow the
--- board switches (sw_*); once the PC sets it, fx_* follow bits 0..5.
--- The delay, the mod delay and the reverb have no switch (all four are
--- taken): each is off unless the PC turns it on.
+-- board switches (sw_*); once the PC sets it, fx_* follow bits 0..6 and 8.
+-- The delay, the mod delay, the reverb and the noise gate have no switch
+-- (all four are taken): each is off unless the PC turns it on.
 --
 -- Reset (and power-up) sets every register to its default generic, given in
 -- the register formats above; the defaults match the pedal's fixed settings
@@ -90,7 +97,9 @@ entity ctrl_regs is
         g_default_reverb_feedback : natural := 27525; -- Q1.15: 0.84 (Freeverb's room 0.5)
         g_default_reverb_damp     : natural := 6554;  -- Q1.15: 0.2 (Freeverb's damp 0.5 x 0.4)
         g_default_reverb_mix      : natural := 8192;  -- Q1.15: 0.25
-        g_version                 : natural := 5      -- read back at 0x7F (5: the reverb registers)
+        g_default_gate_threshold  : natural := 2097;  -- -60 dBFS: open = reg << 2 = 8388 of 2**23
+        g_default_gate_fade       : natural := 16;    -- Q.15 per sample: 42.7 ms
+        g_version                 : natural := 6      -- read back at 0x7F (6: the noise gate registers)
     );
     port (
         clk   : in    std_logic; -- s_clk, 98.305 MHz
@@ -130,16 +139,19 @@ entity ctrl_regs is
         mod_feedback : out   signed(17 downto 0);   -- Q.15, to mod_delay_stage
         mod_mix      : out   signed(17 downto 0);   -- Q.15, to mod_delay_stage
 
-        fx_reverb       : out   std_logic;           -- effective: PC only, no switch
-        reverb_feedback : out   signed(17 downto 0); -- Q.15, to reverb_stage
-        reverb_damp     : out   signed(17 downto 0); -- Q.15, to reverb_stage
-        reverb_mix      : out   signed(17 downto 0)  -- Q.15, to reverb_stage
+        fx_reverb       : out   std_logic;             -- effective: PC only, no switch
+        reverb_feedback : out   signed(17 downto 0);   -- Q.15, to reverb_stage
+        reverb_damp     : out   signed(17 downto 0);   -- Q.15, to reverb_stage
+        reverb_mix      : out   signed(17 downto 0);   -- Q.15, to reverb_stage
+        fx_gate         : out   std_logic;             -- effective: PC only, no switch
+        gate_threshold  : out   unsigned(15 downto 0); -- open = value << 2, to noise_gate
+        gate_fade       : out   unsigned(15 downto 0)  -- Q.15 per sample, to noise_gate
     );
 end entity ctrl_regs;
 
 architecture rtl of ctrl_regs is
 
-    -- Stored registers 0x00 .. 0x0D and 0x11 .. 0x13 (16 bits each, as the
+    -- Stored registers 0x00 .. 0x0D and 0x11 .. 0x15 (16 bits each, as the
     -- PC sends them), starting at the defaults (power-up; reset sets them
     -- again).
     signal s_reg_ctrl            : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_ctrl, 16));
@@ -159,6 +171,8 @@ architecture rtl of ctrl_regs is
     signal s_reg_reverb_feedback : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_reverb_feedback, 16));
     signal s_reg_reverb_damp     : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_reverb_damp, 16));
     signal s_reg_reverb_mix      : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_reverb_mix, 16));
+    signal s_reg_gate_threshold  : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_gate_threshold, 16));
+    signal s_reg_gate_fade       : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_gate_fade, 16));
 
     signal s_addr       : natural range 0 to 127;        -- register number: reg_addr bits 6..0
     signal s_pc_control : std_logic;                     -- register 0x00 bit 7
@@ -193,6 +207,8 @@ begin
                 s_reg_reverb_feedback <= std_logic_vector(to_unsigned(g_default_reverb_feedback, 16));
                 s_reg_reverb_damp     <= std_logic_vector(to_unsigned(g_default_reverb_damp, 16));
                 s_reg_reverb_mix      <= std_logic_vector(to_unsigned(g_default_reverb_mix, 16));
+                s_reg_gate_threshold  <= std_logic_vector(to_unsigned(g_default_gate_threshold, 16));
+                s_reg_gate_fade       <= std_logic_vector(to_unsigned(g_default_gate_fade, 16));
             elsif (reg_write = '1') then
 
                 case s_addr is
@@ -264,6 +280,14 @@ begin
                     when 16#13# =>
 
                         s_reg_reverb_mix <= reg_data;
+
+                    when 16#14# =>
+
+                        s_reg_gate_threshold <= reg_data;
+
+                    when 16#15# =>
+
+                        s_reg_gate_fade <= reg_data;
 
                     when others =>
 
@@ -395,6 +419,18 @@ begin
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
+            when 16#14# =>
+
+                reg_rdata         <= s_reg_gate_threshold;
+                reg_addr_valid    <= '1';
+                reg_addr_writable <= '1';
+
+            when 16#15# =>
+
+                reg_rdata         <= s_reg_gate_fade;
+                reg_addr_valid    <= '1';
+                reg_addr_writable <= '1';
+
             when 16#7F# =>                                                      -- version: read only
 
                 reg_rdata      <= std_logic_vector(to_unsigned(g_version, 16));
@@ -425,6 +461,8 @@ begin
                      '0';
     fx_reverb     <= s_reg_ctrl(6) when s_pc_control = '1' else
                      '0';
+    fx_gate       <= s_reg_ctrl(8) when s_pc_control = '1' else
+                     '0';
 
     -- Settings to the effects: zeros at the bottom add fraction bits; zeros
     -- on top widen an unsigned value (the depth is unsigned until "00" makes
@@ -445,6 +483,8 @@ begin
     reverb_feedback <= signed("00" & s_reg_reverb_feedback);                   -- Q1.15 -> Q.15
     reverb_damp     <= signed("00" & s_reg_reverb_damp);                       -- Q1.15 -> Q.15
     reverb_mix      <= signed("00" & s_reg_reverb_mix);                        -- Q1.15 -> Q.15
+    gate_threshold  <= unsigned(s_reg_gate_threshold);                         -- unchanged, unsigned
+    gate_fade       <= unsigned(s_reg_gate_fade);                              -- unchanged, unsigned
 
     -- Delay time clamp: the register is 16 bits, delay_samples 15. Bit 15
     -- set means 32768 or more, so give the maximum (0x7FFF, 683 ms) rather
@@ -467,6 +507,7 @@ begin
         9      => fx_delay,
         10     => fx_mod,
         11     => fx_reverb,
+        12     => fx_gate,
         others => '0'
     );
 

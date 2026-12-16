@@ -22,6 +22,12 @@
 // the chain), and its settings (names from fx.py).
 const EFFECTS = [
     {
+        title: "Noise gate",
+        controlBit: "gate",
+        liveBit: "gate_on",
+        settings: ["gate_threshold", "gate_fade"],
+    },
+    {
         title: "Distortion",
         controlBit: "distortion",
         liveBit: "distortion_on",
