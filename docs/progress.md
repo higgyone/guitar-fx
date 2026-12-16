@@ -384,6 +384,28 @@ bit-exact fixed-point model.
   .. -50 dBFS, and fixed vs float was 0.3 dB at a -40 dBFS threshold; with
   them the envelope is within 0.002 dB and fixed vs float within 0.12 dB
   at every setting tried (-24 / -30 / -40 / -48 dBFS, 1:1 .. inf:1).
+- **gain_stage needs a `g_gain_width` generic (decided 2026-12-16):** its
+  gain is 18 bits (Q3.15, under 4.0 = +12 dB) but the make-up goes to +24
+  dB, where g reaches 521 456: 21 bits. Default 18 keeps every other
+  effect as it is; the compressor uses 21. User edits gain_stage, then its
+  TB is run at 21 too. (Other options were: make-up only to +12 dB, or the
+  compressor's own multiply.)
+- `rtl/compressor.vhd` skeleton (Claude, 2026-12-16): header (the five
+  steps, ports and units, timing), entity (generics attack 8, release 13,
+  env frac 8; ports threshold `signed(15:0)`, slope `unsigned(15:0)`,
+  makeup `unsigned(11:0)` = 0 .. +24.07 dB, gain_reduction out
+  `unsigned(15:0)`), every signal, both tables as constants (from the
+  model), nine process shells with TODOs, the gain_stage instance with
+  `g_gain_width => 21`. One step per edge: envelope, find the leading 1,
+  the shift for the index, table + sum, over, x slope, make-up minus,
+  exp2 table, exp2 shift, gain_stage; latency 10, samples at least 9
+  apart. **The two deep stages are split (decided 2026-12-16, for
+  timing):** the leading-1 search and its shift, and exp2's table and its
+  shift, each over two edges (WNS is +0.073 ns; latency costs nothing at
+  2048 clocks per sample). Fix the reverb's worst path before building
+  with the compressor, so a failure points at one or the other. Analyses in GHDL (against a scratch
+  gain_stage with the generic; unused-variable warnings until the TODOs
+  are in), VSG clean (it puts the tables one entry per line).
 
 **Where it goes**
 
