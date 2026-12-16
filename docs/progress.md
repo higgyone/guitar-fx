@@ -359,6 +359,21 @@ make-up 0x18 (0 .. +24 dB); gain-reduction meter 0x19 (read-only).
 Control bit 9, live bit 13, PC only, version 7.
 **Next: `model/compressor_model.py` (user)**, float first, then the
 bit-exact fixed-point model.
+- `model/compressor_model.py` skeleton (Claude, 2026-12-16): the steps
+  per sample in the docstring; fixed values and formats (log2 units in
+  1/1024ths, `LOG_FRAC_BITS = 10`; g in Q.15, may go above 1.0 for the
+  make-up); 9 TODOs for the user in order A `comp_float`, B the two
+  tables + `log2_fixed` / `exp2_fixed`, C the three register
+  conversions, D `comp_fixed`. Plumbing done: the riff with its 2nd and
+  4th quarters 12 dB softer, a dying 110 Hz note (sustain), steady tones
+  -48 .. 0 dBFS for the static curve, plots, WAVs off / on,
+  `check_tables`, `compare_fixed` (in dB). Runs at every stage, skipping
+  what isn't written. Checked with Claude's private reference of every
+  TODO (scratch, not committed): **tables at the middle of each slot**
+  (the bottom gives 0.135 dB; the middle 0.070 for log2, 0.055 for exp2,
+  -36 .. +24 dB); fixed vs float 0.08 dB gain reduction, 0.11 dB output.
+  With the starting defaults (-24 dBFS, 4:1, +6 dB) the riff gets only
+  4.5 dB of reduction: tune them by ear in A.
 
 **Where it goes**
 
