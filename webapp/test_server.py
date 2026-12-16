@@ -24,7 +24,7 @@ from fake_fpga import ACK, FakeFpga
 # (server.check_request), and TestClient's own default, "testserver", is one.
 client = TestClient(server.app, base_url="http://127.0.0.1:8000")
 
-# The control register's bits, from docs/uart.md (ctrl_regs v5). Written out
+# The control register's bits, from docs/uart.md (ctrl_regs v6). Written out
 # here on purpose, not taken from fx.CONTROL_BITS: a test that copied the
 # server's table would agree with any mistake in it.
 DOC_CONTROL_BITS = {
@@ -36,6 +36,7 @@ DOC_CONTROL_BITS = {
     "mod_delay": 5,
     "reverb": 6,
     "pc_control": 7,
+    "gate": 8,
 }
 
 
@@ -326,11 +327,12 @@ def test_status_lists_every_setting_in_signal_order() -> None:
     """Every setting is there, in the server's signal order (the page relies on it)."""
     settings = client.get("/api/status").json()["settings"]
     assert list(settings) == server.fx.SETTINGS
-    assert len(settings) == 16
+    assert len(settings) == 18
+    assert list(settings)[:2] == ["gate_threshold", "gate_fade"]  # the gate is first in the chain
 
 
 def test_status_takes_the_lock_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """All of status's 19 reads (version, live, control, 16 settings) take the lock once."""
+    """All of status's 21 reads (version, live, control, 18 settings) take the lock once."""
     lock = CountingLock()
     monkeypatch.setattr(server, "port_lock", lock)
     assert client.get("/api/status").status_code == 200
@@ -407,6 +409,7 @@ def test_status_shows_the_control_and_live_bits() -> None:
         "mod_delay": False,
         "reverb": False,
         "pc_control": True,
+        "gate": False,
     }
     live = status["live"]
     assert live["pc_control"] is True
@@ -417,6 +420,7 @@ def test_status_shows_the_control_and_live_bits() -> None:
     assert live["delay_on"] is True
     assert live["mod_delay_on"] is False
     assert live["reverb_on"] is False
+    assert live["gate_on"] is False
 
 
 def test_one_bit_changes_and_the_others_stay() -> None:
@@ -444,6 +448,33 @@ def test_reverb_only_runs_under_pc_control() -> None:
     status = client.get("/api/status").json()
     assert status["live"]["reverb_on"] is True
     assert status["live"]["delay_on"] is False  # only its own bit
+
+
+def test_gate_only_runs_under_pc_control(fake: FakeFpga) -> None:
+    """The gate has no board switch: bit 8 counts only under PC control (live bit 12)."""
+    client.put("/api/control/gate", json={"on": True})
+    assert client.get("/api/status").json()["live"]["gate_on"] is False
+    client.put("/api/control/pc_control", json={"on": True})
+    status = client.get("/api/status").json()
+    assert status["live"]["gate_on"] is True
+    assert status["live"]["reverb_on"] is False  # only its own bit
+    assert fake.regs[0x00] == 0x180  # bit 8 + PC control (bit 7)
+
+
+def test_gate_settings_in_their_units(fake: FakeFpga) -> None:
+    """The gate's two settings go out in dBFS and ms, and a write reads back in them."""
+    settings = client.get("/api/status").json()["settings"]
+    assert settings["gate_threshold"] == {
+        "value": -60.0,
+        "unit": "dBFS",
+        "text": "-60.0 dBFS",
+        "raw": 2097,
+    }
+    assert settings["gate_fade"] == {"value": 42.7, "unit": "ms", "text": "42.7 ms", "raw": 16}
+    reply = client.put("/api/registers/gate_threshold", json={"value": "-50"})
+    assert reply.status_code == 200
+    assert fake.regs[0x14] == 6632  # 10 ** (-50 / 20) x 2**23 / 4 = 6631.8
+    assert client.put("/api/registers/gate_threshold", json={"value": "-20"}).status_code == 400
 
 
 def test_unknown_control_bit_is_404(fake: FakeFpga) -> None:

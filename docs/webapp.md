@@ -313,7 +313,7 @@ webapp -v`.
 **Keeping the fake honest (2026-12-06).** The tests only prove the server
 agrees with `fake_fpga.py`; a change to `ctrl_regs` not copied into the
 fake would pass every test. Two guards:
-- `fx.EXPECTED_VERSION` (5 since the reverb): the ctrl_regs version fx.py is written for.
+- `fx.EXPECTED_VERSION` (6 since the noise gate): the ctrl_regs version fx.py is written for.
   The server checks the board's register 0x7F at start-up and prints a
   loud warning if they differ; `/api/status` returns `version_ok` and the
   page shows the warning. `test_version_matches_fx` fails on the fake if

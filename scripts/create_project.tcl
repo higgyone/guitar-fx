@@ -24,7 +24,12 @@ set part xc7a35ticsg324-1L
 
 create_project $proj_name $proj_dir -part $part -force
 set_property target_language    VHDL [current_project]
-set_property simulator_language VHDL [current_project]
+# Mixed, not VHDL: the Clocking Wizard's simulation model is Verilog only
+# (clk_wiz_audio.v). With VHDL, Vivado waits for a VHDL model that only
+# synthesizing the IP writes, so on a freshly built project top_tb finds the
+# IP a black box and "led_locked never went high". Mixed lets xsim use the
+# Verilog model straight away, synthesized or not (found 2026-12-16).
+set_property simulator_language Mixed [current_project]
 
 # The Hardware Manager's flash setup (the Arty's QSPI flash part
 # mt25ql128-spi-x1_x2_x4 on xc7a35t_0, PROGRAM.FILES = impl_1/top.bin,
