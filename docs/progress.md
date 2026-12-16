@@ -469,7 +469,12 @@ rule (it needs dB maths: a log table or a divide). No Block RAM.
     guitar + preamp will add hiss and hum of its own: set it by ear in the
     web app (raise it until the gaps are quiet without chopping note
     ends) and make that the default.
-- **Next:** the guitar test above, then PR `effect-noise-gate` -> main.
+- PR `effect-noise-gate` -> main opened 2026-12-16 (the gate works on the
+  board; the board is in flash at version 6). Still open after the merge:
+  set the default threshold by ear with the guitar (above); the timing TODO
+  (WNS +0.073 ns) before the next effect; merge main into
+  `webapp-websocket` (presets + live WebSocket, still version 5) to give it
+  the gate.
 
 ## Effect #8: reverb — merged (PR #53, 2026-12-11), on the board, in flash
 
