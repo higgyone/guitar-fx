@@ -21,41 +21,137 @@
 
 // The effects in signal order: the card title, its control bit (the switch;
 // null = no switch), the live bit that says it is really on (null = always in
-// the chain), and its settings (names from fx.py).
+// the chain), its settings (names from fx.py), and its help (the card's "i"
+// button): what it does, and a line per setting. Taken from rtl/top.vhd's
+// header, which says what each effect and setting does in the hardware.
 const EFFECTS = [
     {
         title: "Noise gate",
         controlBit: "gate",
         liveBit: "gate_on",
         settings: ["gate_threshold", "gate_fade"],
+        help: {
+            about: "Mutes the hiss between notes. First in the chain, so it listens to the guitar itself.",
+            settings: {
+                gate_threshold:
+                    "Below this the gate shuts. Set it just above the hiss with nothing played; " +
+                    "too high cuts off quiet notes.",
+                gate_fade:
+                    "How long it takes to go quiet once a note has died (after a 50 ms hold). " +
+                    "Short: a hard cut; long: a natural fade.",
+            },
+        },
     },
     {
         title: "Distortion",
         controlBit: "distortion",
         liveBit: "distortion_on",
         settings: ["drive_gain", "threshold"],
+        help: {
+            about:
+                "Hard clip: flat-topped and buzzy. Soft clip: rounder, like an overdriven amp. " +
+                "The soft clip has its own fixed drive: these two settings only change the hard clip.",
+            settings: {
+                drive_gain: "How hard the guitar is pushed into the clipper. More: more distortion.",
+                threshold:
+                    "Where the wave is flattened (0 .. 1 of full scale). Lower: more distortion, " +
+                    "and quieter.",
+            },
+        },
     },
-    { title: "Tremolo", controlBit: "tremolo", liveBit: "tremolo_on", settings: ["tremolo_depth", "tremolo_rate"] },
-    { title: "Tone", controlBit: "tone", liveBit: "tone_on", settings: [] },
+    {
+        title: "Tremolo",
+        controlBit: "tremolo",
+        liveBit: "tremolo_on",
+        settings: ["tremolo_depth", "tremolo_rate"],
+        help: {
+            about: "Turns the volume up and down, like an old amp's tremolo.",
+            settings: {
+                tremolo_depth: "How far the volume dips: 0 not at all, 1 to silence.",
+                tremolo_rate: "Dips per second.",
+            },
+        },
+    },
+    {
+        title: "Tone",
+        controlBit: "tone",
+        liveBit: "tone_on",
+        settings: [],
+        help: {
+            about:
+                "Cuts the treble above 3 kHz, like a guitar's tone knob turned down: tames the " +
+                "fizz of the distortion. Fixed, so no settings.",
+            settings: {},
+        },
+    },
     {
         title: "Chorus / flanger",
         controlBit: "mod_delay",
         liveBit: "mod_delay_on",
         settings: ["mod_rate", "mod_base", "mod_depth", "mod_feedback", "mod_mix"],
+        help: {
+            about:
+                "One effect, two sounds: a short delay sweeping up and down, mixed with the dry " +
+                "sound. Flanger (a jet-plane whoosh): base about 1 ms, feedback 0.5. Chorus (a " +
+                "shimmer, like two guitars): base 15 .. 25 ms, feedback 0. The Flanger and " +
+                "Chorus presets set them up.",
+            settings: {
+                mod_rate: "How fast it sweeps. Flanger about 0.25 Hz, chorus about 0.8.",
+                mod_base: "The shortest delay. Under 5 ms: flanger; 10 .. 30 ms: chorus.",
+                mod_depth: "How far it sweeps above the base. More: more swirl and pitch wobble.",
+                mod_feedback: "Feeds the output back in: a sharper, ringing flanger. 0 for a chorus.",
+                mod_mix: "Dry to effect. 0.5 gives the strongest sweep.",
+            },
+        },
     },
-    { title: "Delay", controlBit: "delay", liveBit: "delay_on", settings: ["delay_time", "delay_feedback", "delay_mix"] },
+    {
+        title: "Delay",
+        controlBit: "delay",
+        liveBit: "delay_on",
+        settings: ["delay_time", "delay_feedback", "delay_mix"],
+        help: {
+            about: "Echoes that repeat and fade. After the other effects, so it repeats the finished sound.",
+            settings: {
+                delay_time: "Time between echoes, up to 680 ms. About 100 ms: slapback; 300 .. 500 ms: clear echoes.",
+                delay_feedback: "How long the echoes go on: 0 one echo, 0.9 many.",
+                delay_mix: "Echo level against the dry sound.",
+            },
+        },
+    },
     {
         title: "Reverb",
         controlBit: "reverb",
         liveBit: "reverb_on",
         settings: ["reverb_feedback", "reverb_damp", "reverb_mix"],
+        help: {
+            about: "The sound of a room. Last, so the echoes get the room too.",
+            settings: {
+                reverb_feedback: "Room size: how long the tail lasts. 0.70 small .. 0.98 huge.",
+                reverb_damp: "How fast the treble dies in the tail: 0 bright, 0.4 dark.",
+                reverb_mix: "Reverb level against the dry sound.",
+            },
+        },
     },
-    { title: "Output", controlBit: null, liveBit: null, settings: ["out_gain"] },
+    {
+        title: "Output",
+        controlBit: null,
+        liveBit: null,
+        settings: ["out_gain"],
+        help: {
+            about: "The level out to the PC or amp, after every effect. Not saved in presets.",
+            settings: {
+                out_gain: "0 .. 1. Kept low at start-up, so nothing is too loud.",
+            },
+        },
+    },
 ];
 
 // Every switch on the page: the PC control one at the top, one per effect,
 // and soft clip (in the distortion card).
 const SWITCH_BITS = ["pc_control", "soft_clip", ...EFFECTS.map((e) => e.controlBit).filter((b) => b !== null)];
+
+// Settings that only the hard clip uses: hidden while the soft clip is on.
+const HARD_CLIP_SETTINGS = ["drive_gain", "threshold"];
 
 const REFRESH_MS = 1000; // retry the register list this often (x3) until the server answers
 
@@ -149,14 +245,20 @@ function buildCards() {
         const article = document.createElement("article");
 
         const header = document.createElement("header");
+        const row = document.createElement("div");
+        row.className = "switch-row";
         if (effect.controlBit !== null) {
-            header.appendChild(makeSwitch(effect.controlBit, effect.title));
+            row.appendChild(makeSwitch(effect.controlBit, effect.title));
         } else {
-            header.appendChild(makeElement("strong", effect.title));
+            row.appendChild(makeElement("strong", effect.title));
         }
+        const help = makeHelp(effect);
+        row.appendChild(makeInfoButton(help, `What does ${effect.title} do?`));
+        header.appendChild(row);
         if (effect.liveBit !== null) {
             header.appendChild(makeElement("small", "running: ?", `live-${effect.liveBit}`));
         }
+        header.appendChild(help); // under "running", so that stays by its switch
         article.appendChild(header);
 
         if (effect.controlBit === "distortion") {
@@ -192,6 +294,7 @@ function makeSetting(name) {
     SENDING[name] = { inFlight: false, waiting: null, dragging: false, lastWrites: 0 };
 
     const block = document.createElement("div");
+    block.id = `block-${name}`; // hidden as a whole when it doesn't apply (soft clip)
     const line = makeElement("label", `${pretty(name)}${unit}: `);
     line.appendChild(makeElement("strong", "?", `setting-${name}`));
     block.appendChild(line);
@@ -358,8 +461,17 @@ function showStatus(status) {
             showSetting(name, status.settings[name], status.writes);
         }
     }
-    const clipping = status.live.soft_clip ? "soft" : "hard";
-    document.getElementById("live-soft_clip").textContent = `clipping: ${clipping}`;
+    const soft = status.live.soft_clip;
+    document.getElementById("live-soft_clip").textContent = soft
+        ? "clipping: soft (fixed drive, no settings)"
+        : "clipping: hard";
+    // The soft clip has its own fixed drive (rtl/top.vhd): drive gain and
+    // threshold only reach the hard clip, so hide them while the soft clip
+    // is what really clips (the live bit, so the board's switch counts too).
+    // They come back, with their values, when it's hard again.
+    for (const name of HARD_CLIP_SETTINGS) {
+        document.getElementById(`block-${name}`).hidden = soft;
+    }
 }
 
 // After an error, put "?" back in every value, so old numbers don't look
@@ -758,14 +870,52 @@ async function deletePreset() {
 }
 
 // Wire up the bar's buttons; the names come with the first good status.
-// The "i" button next to PC control: show or hide what it means.
-function setUpPcInfo() {
-    const button = document.getElementById("pc-info");
-    const help = document.getElementById("pc-help");
+// Make a card's help, hidden until its "i" is pressed: what the effect does,
+// then each setting's line.
+function makeHelp(effect) {
+    const help = document.createElement("small");
+    help.className = "card-help";
+    help.id = `help-${effect.title.replaceAll(/[^A-Za-z]/g, "")}`;
+    help.hidden = true;
+    help.appendChild(makeElement("p", effect.help.about));
+    const names = Object.keys(effect.help.settings);
+    if (names.length > 0) {
+        const list = document.createElement("ul");
+        for (const name of names) {
+            const item = document.createElement("li");
+            item.appendChild(makeElement("strong", pretty(name)));
+            item.appendChild(document.createTextNode(`: ${effect.help.settings[name]}`));
+            list.appendChild(item);
+        }
+        help.appendChild(list);
+    }
+    return help;
+}
+
+// Make a round "i" button that shows or hides `help`.
+function makeInfoButton(help, title) {
+    const button = makeElement("button", "i");
+    button.type = "button";
+    button.className = "info-button secondary outline";
+    button.title = title;
+    button.setAttribute("aria-label", title);
+    button.setAttribute("aria-expanded", "false");
+    button.setAttribute("aria-controls", help.id);
+    wireInfoButton(button, help);
+    return button;
+}
+
+// Pressing the button shows the help, pressing again hides it.
+function wireInfoButton(button, help) {
     button.addEventListener("click", () => {
         help.hidden = !help.hidden;
         button.setAttribute("aria-expanded", String(!help.hidden));
     });
+}
+
+// The "i" button next to PC control (in index.html).
+function setUpPcInfo() {
+    wireInfoButton(document.getElementById("pc-info"), document.getElementById("pc-help"));
 }
 
 function setUpPresets() {

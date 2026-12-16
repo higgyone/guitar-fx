@@ -14,6 +14,8 @@ they are skipped on the board.
 Written by Claude (test plumbing, as CLAUDE.md allows testbenches).
 """
 
+import re
+
 import pytest
 import server
 from fastapi.testclient import TestClient
@@ -765,3 +767,15 @@ def test_page_decimals_match_the_slider_steps() -> None:
         if name not in keep_three:
             assert round(step, places - 1) != step, f"{name}: {places} places, one unused"
     assert client.get("/api/registers/drive_gain").json()["text"] == "2.00"
+
+
+def test_every_setting_has_help() -> None:
+    """Each setting has a line in its card's help (app.js EFFECTS, the "i" button).
+
+    Reads app.js as text: a help entry is the setting's name as a bare key
+    ("drive_gain: ..."), the settings lists have it in quotes. Catches a new
+    effect's settings added to the page without any help.
+    """
+    app_js = (server.STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    missing = [n for n in server.fx.SETTINGS if not re.search(rf"^\s+{n}:", app_js, re.MULTILINE)]
+    assert not missing, f"no help line in app.js for: {missing}"
