@@ -374,6 +374,16 @@ bit-exact fixed-point model.
   -36 .. +24 dB); fixed vs float 0.08 dB gain reduction, 0.11 dB output.
   With the starting defaults (-24 dBFS, 4:1, +6 dB) the riff gets only
   4.5 dB of reduction: tune them by ear in A.
+- Model done (2026-12-16): A `comp_float` (user), B log2 / exp2 and C the
+  register conversions and D `comp_fixed` (Claude, at the user's request).
+  log2 worst 0.070 dB, exp2 0.055 dB; exp2's middle-of-slot table makes
+  0 dB come out 0.05 dB loud (inaudible). Threshold register is signed
+  16-bit (-24 dBFS = -4082). **Envelope gets `ENV_FRAC_BITS = 8` extra
+  fraction bits (32-bit register; decided 2026-12-16):** without them `>>`
+  rounding down made a quiet envelope fall too fast, 0.49 dB low at -40
+  .. -50 dBFS, and fixed vs float was 0.3 dB at a -40 dBFS threshold; with
+  them the envelope is within 0.002 dB and fixed vs float within 0.12 dB
+  at every setting tried (-24 / -30 / -40 / -48 dBFS, 1:1 .. inf:1).
 
 **Where it goes**
 

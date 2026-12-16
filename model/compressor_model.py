@@ -13,6 +13,10 @@ can compare bit for bit):
     1. a     = abs(x)
     2. env   = env + (a - env) >> 8    if a > env   (attack, 5.3 ms)
        env   = env + (a - env) >> 13   otherwise    (release, 171 ms)
+       In comp_fixed, env carries ENV_FRAC_BITS extra fraction bits (a is
+       shifted up by them first, and env shifted back down for the log2):
+       without them the >> rounding down makes a quiet envelope fall too
+       fast, up to 0.5 dB low at -40 .. -50 dBFS.
     3. level = log2 of env, in "log2 units" (1 unit = 6.02 dB), 0 = full
        scale, so a level is 0 or below.
     4. over  = level - threshold, or 0 if that is below 0 (hard knee)
@@ -63,6 +67,7 @@ FS = 48000
 # ---- Fixed design values (generics in the VHDL) ---------------------------
 ATTACK_SHIFT = 8  # envelope rises 1/256 of the way per sample: 5.3 ms
 RELEASE_SHIFT = 13  # falls 1/8192 per sample: 171 ms
+ENV_FRAC_BITS = 8  # extra fraction bits in the fixed-point envelope: 32 bits, not 24
 
 # ---- Fixed-point formats ----------------------------------------------------
 Q23_MAX = 2**23 - 1
@@ -110,7 +115,7 @@ def comp_float(
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """The compressor in floating point and real dB, one sample at a time.
 
-    TODO (user). Per sample s of x:
+    Per sample s of x:
         1. a = abs(s)
         2. env: the gate's peak follower (noise_gate_model.gate_float),
            with ATTACK_SHIFT and RELEASE_SHIFT: / 2**shift as a float.
@@ -146,8 +151,7 @@ def comp_float(
         else:
             env += (a - env) / 2**RELEASE_SHIFT
 
-        # TODO (user), step 2: steps 3 and 4, the level in dB and the gain
-        # reduction red; step 3: step 5, the gain on s.
+        # Steps 3 to 5: the level in dB, the gain reduction, the gain on s.
         if env > 0:
             level_db = 20 * math.log10(env)
         else:
@@ -337,10 +341,11 @@ def comp_fixed(
 ) -> tuple[list[int], list[int], list[int]]:
     """The compressor bit-exact to the hardware.
 
-    TODO (user). Per sample s of x:
-        1. a = abs(s)
+    Per sample s of x:
+        1. a = abs(s) << ENV_FRAC_BITS
         2. env: as noise_gate_model.gate_fixed, with ATTACK_SHIFT / RELEASE_SHIFT
-        3. level = log2_fixed(env)
+           (env is Q1.23 with ENV_FRAC_BITS more fraction bits: 32 bits)
+        3. level = log2_fixed(env >> ENV_FRAC_BITS)
         4. over = max(level - thresh, 0)
            red  = (over * slope) >> 16        (the meter: register 0x19)
            gain = makeup - red
@@ -354,10 +359,35 @@ def comp_fixed(
         makeup (int): make-up register (makeup_reg).
 
     Returns:
-        tuple of three lists of int: (y the output Q1.23, env the envelope,
-        red the gain reduction in log2 units x LOG_ONE), per sample.
+        tuple of three lists of int: (y the output Q1.23, env the envelope
+        Q1.23 (the extra bits dropped), red the gain reduction in log2 units
+        x LOG_ONE), per sample.
     """
-    raise NotImplementedError("TODO (user): comp_fixed")
+    env = 0
+    y = []
+    env_out = []
+    red_out = []
+    for s in x:
+        # Steps 1 and 2: the peak follower, in integers (gate_fixed's), with
+        # ENV_FRAC_BITS extra fraction bits so the rounding down of >> (as
+        # VHDL's shift_right on signed) doesn't drag a quiet envelope down.
+        a = abs(s) << ENV_FRAC_BITS
+        if a > env:
+            env += (a - env) >> ATTACK_SHIFT
+        else:
+            env += (a - env) >> RELEASE_SHIFT
+
+        # Steps 3 and 4: the level and the gain curve, in log2 units x LOG_ONE.
+        level = log2_fixed(env >> ENV_FRAC_BITS)  # back to Q1.23
+        over = max(level - thresh, 0)  # hard knee
+        red = (over * slope) >> 16  # slope in Q0.16; red is the meter
+        gain = makeup - red
+
+        # Step 5: back to a linear gain, and onto the sample.
+        y.append(gain_q15(s, exp2_fixed(gain)))
+        env_out.append(env >> ENV_FRAC_BITS)
+        red_out.append(red)
+    return y, env_out, red_out
 
 
 # =============================================================================
