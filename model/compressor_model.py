@@ -133,7 +133,33 @@ def comp_float(
         envelope (full scale 1.0), red the gain reduction in dB, 0 or
         more), one value per input sample.
     """
-    raise NotImplementedError("TODO (user): comp_float")
+    env = 0.0
+    y = np.zeros(len(x))
+    env_out = np.zeros(len(x))
+    red_out = np.zeros(len(x))
+    for i, s in enumerate(x):
+        # Steps 1 and 2: the peak follower (noise_gate_model.gate_float's),
+        # with the compressor's slower attack and release.
+        a = abs(s)
+        if a > env:
+            env += (a - env) / 2**ATTACK_SHIFT
+        else:
+            env += (a - env) / 2**RELEASE_SHIFT
+
+        # TODO (user), step 2: steps 3 and 4, the level in dB and the gain
+        # reduction red; step 3: step 5, the gain on s.
+        if env > 0:
+            level_db = 20 * math.log10(env)
+        else:
+            level_db = -200.0  # very low, so log10 doesn't fail
+        over = max(level_db - threshold_db, 0.0)
+        red = over * (1 - 1 / ratio)
+        gain_db = makeup_db - red
+        s *= 10 ** (gain_db / 20)
+        y[i] = s
+        env_out[i] = env
+        red_out[i] = red
+    return y, env_out, red_out
 
 
 # =============================================================================
@@ -157,17 +183,22 @@ def comp_float(
 #     bits (again the middle of each slot), 2**w as a shift (left if w > 0,
 #     right if w < 0).
 
-LOG2_TABLE: list[int] = []
-"""TODO (user): 64 entries, round(log2(1 + (i + 0.5) / 64) * LOG_ONE) for i = 0 .. 63."""
+LOG2_TABLE: list[int] = [
+    round(math.log2(1 + (i + 0.5) / 2**TABLE_BITS) * LOG_ONE) for i in range(2**TABLE_BITS)
+]
+"""64 entries, log2 of the middle of slot i, in log2 units x LOG_ONE: 11 .. 1018."""
 
-EXP2_TABLE: list[int] = []
-"""TODO (user): 64 entries, round(2 ** ((i + 0.5) / 64) * G_ONE), i = 0 .. 63 (32946 .. 65182)."""
+
+EXP2_TABLE: list[int] = [
+    round(2 ** ((i + 0.5) / 2**TABLE_BITS) * G_ONE) for i in range(2**TABLE_BITS)
+]
+""" 64 entries, round(2 ** ((i + 0.5) / 64) * G_ONE), i = 0 .. 63 (32946 .. 65182)."""
 
 
 def log2_fixed(env: int) -> int:
     """log2 of the envelope, in log2 units below full scale (0 = full scale).
 
-    TODO (user):
+    How:
         env == 0: return the lowest level, -FULL_SCALE_BIT * LOG_ONE (as if
             env were 1: nothing is quieter in 24 bits).
         p = env.bit_length() - 1                     (0 .. 23, or 24 for 2**23 + more)
@@ -181,7 +212,13 @@ def log2_fixed(env: int) -> int:
     Returns:
         int: level in log2 units x LOG_ONE, -23 * 1024 .. 0.
     """
-    raise NotImplementedError("TODO (user): log2_fixed")
+    if env == 0:
+        return -FULL_SCALE_BIT * LOG_ONE  # no leading 1: the lowest level
+    p = env.bit_length() - 1  # position of the leading 1: log2's whole part
+    # The TABLE_BITS bits just below the leading 1 (shift left first, so a
+    # small env keeps its bits; & drops the leading 1 itself).
+    i = ((env << TABLE_BITS) >> p) & (2**TABLE_BITS - 1)
+    return (p - FULL_SCALE_BIT) * LOG_ONE + LOG2_TABLE[i]
 
 
 def exp2_fixed(v: int) -> int:
