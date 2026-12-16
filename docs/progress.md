@@ -445,9 +445,31 @@ rule (it needs dB maths: a log table or a divide). No Block RAM.
   under PC control only and the two settings in dBFS / ms; 151 tests
   pass. Tried in the browser with the fake: version 6, the gate card,
   switch -> running on, -50 -> -50.0 dBFS.
-- **Next: the board** (Vivado on the other PC): build, top_tb in xsim,
-  then listen: measure the hiss with the gate off to pick the default
-  threshold (-60 dBFS for now), and try the fade.
+- ✅ **On the board (2026-12-16, Vivado PC).**
+  - top_tb in xsim with the real Clocking Wizard: modes 0, 8, 9 and 10
+    pass. First a fresh project failed with "led_locked never went high":
+    `simulator_language VHDL` made the Clocking Wizard a black box (its
+    simulation model is Verilog only; the VHDL one is written only by
+    synthesizing the IP). `create_project.tcl` now sets `Mixed`.
+  - Build: WNS **+0.073 ns** (was +0.143), WHS +0.052; Block RAM 44 of
+    50 (unchanged: the gate uses none), 47 DSPs, 3156 LUTs. In flash,
+    reads version 6. **WNS is now 73 ps: the timing TODO (the worst path)
+    is next before any further effect.**
+  - Hiss, with the gate as the meter (silence in, open threshold lowered
+    in 3 dB steps): opens at -72 dBFS, shut at -69, so the bench hiss
+    envelope at the gate's input is about **-70 dBFS**. Shut = exactly
+    the recording floor (out_gain 0). Measured through WDM-KS (devices
+    20 in / 19 out): MME's mic processing hides the hiss altogether.
+  - Riff + 3 s silence, gate off vs on at -60 dBFS: the riff identical
+    (0.00 dB, within 0.1 dB in 10 ms windows); after the last note the
+    gate reaches the floor ~115-150 ms later (envelope ~21 ms + hold 50 +
+    fade 42.7), the hiss stays with the gate off. WAVs
+    `sim/out/noise_gate/board_gate_off.wav` / `board_gate_on.wav`.
+  - Default threshold stays -60 dBFS (10 dB above the bench hiss). The
+    guitar + preamp will add hiss and hum of its own: set it by ear in the
+    web app (raise it until the gaps are quiet without chopping note
+    ends) and make that the default.
+- **Next:** the guitar test above, then PR `effect-noise-gate` -> main.
 
 ## Effect #8: reverb — merged (PR #53, 2026-12-11), on the board, in flash
 
