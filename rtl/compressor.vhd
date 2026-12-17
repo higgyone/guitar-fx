@@ -63,8 +63,9 @@
 -- Needs gain_stage with a g_gain_width generic (default 18): g here goes
 -- up to 521 456 (+24 dB), so 21 bits signed, Q6.15.
 --
--- SKELETON (Claude, 2026-12-16): header, entity, signals, the tables, the
--- process shells and the gain_stage instance. The TODOs are the user's.
+-- Skeleton (header, entity, signals, tables, process shells, the gain_stage
+-- instance) by Claude, 2026-12-16; the datapath code in each process is the
+-- user's.
 
 library ieee;
     use ieee.std_logic_1164.all;
@@ -331,9 +332,28 @@ begin
             if (reset = '1') then
                 s_zero <= '1';
             elsif (s_env_valid = '1') then
-            -- TODO (user): v_e := unsigned(s_env(23 + g_env_frac_bits downto g_env_frac_bits))
-            -- (2**23 itself is bit 23: it fits).
-            -- TODO (user): s_e, s_zero, s_lead (the loop); s_find_valid <= '1'.
+                -- env >> g_env_frac_bits, as Q1.23. The top bit of s_env is
+                -- its sign (always 0); full scale 2**23 is bit 23: it fits.
+                v_e := unsigned(s_env(23 + g_env_frac_bits downto g_env_frac_bits));
+
+                -- Defaults: "no 1 found". The loop overrides them if it finds one
+                -- (signals: the last assignment in the process wins).
+                s_zero <= '1';
+                s_lead <= 0;
+
+                -- Search from the top bit down; the first '1' is the leading 1.
+                for i in 23 downto 0 loop
+
+                    if (v_e(i) = '1') then
+                        s_lead <= i;
+                        s_zero <= '0';
+                        exit;
+                    end if;
+
+                end loop;
+
+                s_e          <= v_e;
+                s_find_valid <= '1';
             end if;
         end if;
 
@@ -359,7 +379,9 @@ begin
             if (reset = '1') then
                 s_index <= (others => '0');
             elsif (s_find_valid = '1') then
-            -- TODO (user): v_shifted (shift_left), s_index; s_index_valid <= '1'.
+                v_shifted     := shift_left(s_e, 23 - s_lead);
+                s_index       <= v_shifted(22 downto 17);
+                s_index_valid <= '1';
             end if;
         end if;
 
@@ -379,7 +401,13 @@ begin
             if (reset = '1') then
                 s_level <= (others => '0');
             elsif (s_index_valid = '1') then
-            -- TODO (user): s_level; s_level_valid <= '1'.
+                if (s_zero = '1') then
+                    s_level <= to_signed(-23 * c_log_one, 16);
+                else
+                    s_level <= to_signed((s_lead - 23) * c_log_one, 16)
+                               + to_signed(c_log2_table(to_integer(s_index)), 16);
+                end if;
+                s_level_valid <= '1';
             end if;
         end if;
 
@@ -402,7 +430,15 @@ begin
             if (reset = '1') then
                 s_over <= (others => '0');
             elsif (s_level_valid = '1') then
-            -- TODO (user): v_over, the clamp at 0, s_over; s_over_valid <= '1'.
+                v_over := s_level - resize(threshold, 17);
+                if (v_over < 0) then
+                    s_over <= (others => '0');
+                else
+                    -- Low 16 bits as unsigned: up to 33786 fits (not resize,
+                    -- which on signed keeps the sign and drops bit 15).
+                    s_over <= unsigned(v_over(15 downto 0));
+                end if;
+                s_over_valid <= '1';
             end if;
         end if;
 
@@ -413,6 +449,9 @@ begin
     -- On s_over_valid: red = (s_over x slope) >> 16. unsigned x unsigned is
     -- 32 bits; red is its top 16 (bits 31 .. 16). One DSP48.
     reduction : process (clk) is
+
+        variable v_prod : unsigned(31 downto 0); -- s_over x slope, 32 bits
+
     begin
 
         if rising_edge(clk) then
@@ -421,7 +460,9 @@ begin
             if (reset = '1') then
                 s_red <= (others => '0');
             elsif (s_over_valid = '1') then
-            -- TODO (user): s_red; s_red_valid <= '1'.
+                v_prod      := s_over * slope;
+                s_red       <= v_prod(31 downto 16); -- the top half: >> 16
+                s_red_valid <= '1';
             end if;
         end if;
 
@@ -443,7 +484,8 @@ begin
             if (reset = '1') then
                 s_gain_log <= (others => '0');
             elsif (s_red_valid = '1') then
-            -- TODO (user): s_gain_log; s_gain_log_valid <= '1'.
+                s_gain_log       <= signed(resize(makeup, 17)) - signed(resize(s_red, 17));
+                s_gain_log_valid <= '1';
             end if;
         end if;
 
@@ -466,8 +508,10 @@ begin
                 s_whole <= 0;
                 s_mant  <= (others => '0');
             elsif (s_gain_log_valid = '1') then
-            -- TODO (user): s_whole (to_integer of the shift), s_mant (the table,
-            -- to_unsigned(..., 17)); s_mant_valid <= '1'.
+                s_whole <= to_integer(shift_right(s_gain_log, 10));
+                -- unsigned(): the 6 bits are an index 0 .. 63, not a signed number.
+                s_mant       <= to_unsigned(c_exp2_table(to_integer(unsigned(s_gain_log(9 downto 4)))), 17);
+                s_mant_valid <= '1';
             end if;
         end if;
 
@@ -490,13 +534,19 @@ begin
             if (reset = '1') then
                 s_gain <= (others => '0');
             elsif (s_mant_valid = '1') then
-            -- TODO (user): v_m, s_gain (shift_left or shift_right); s_gain_valid <= '1'.
+                v_m := resize(signed(s_mant), 21);
+                if (s_whole >= 0) then
+                    s_gain <= shift_left(v_m, s_whole);
+                else
+                    s_gain <= shift_right(v_m, -s_whole);
+                end if;
+                s_gain_valid <= '1';
             end if;
         end if;
 
     end process exp_shift;
 
-    -- ---- 5b. Output: x x g ------------------------------------------------
+    -- ---- 6. Output: x x g -------------------------------------------------
 
     -- x x g, rounded and saturated, 1 clock; its valid is the compressor's.
     -- g goes above 4.0 here, hence the 21-bit gain.
