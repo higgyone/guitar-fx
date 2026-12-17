@@ -335,6 +335,28 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
+## Timing: the reverb (2026-12-17, branch `timing-reverb`)
+
+After the gate, WNS was +0.073 ns; the worst paths were all in the reverb.
+- ✅ **Fix 1, the comb sum** (user; skeleton by Claude). `comb_sum` added
+  the 8 comb outputs and saturated in one clock (14 logic levels, 8 carry
+  chains). Now two clocks: `comb_sum_halves` registers two partial sums of
+  four (`s_comb_sum_a` / `_b`, Q3.23, 26 bits: 4 x full scale can't wrap)
+  with `s_comb_sum_valid`; `comb_sum` adds them at 27 bits (Q4.23) and
+  saturates once, as before, so the output is still bit-exact with
+  `reverb_fixed`. Reverb latency 9 -> 10; samples now at least **8** clocks
+  apart (the dry gain reads `s_dry` at edge 8). `reverb_stage_tb` moved to
+  latency 10, gap 8..15, test 7's resets at edges 0..11: 38977 checks
+  pass; top_tb mode 7 passes. Build: **WNS +0.073 -> +0.188 ns**, WHS
+  +0.024; 3152 LUTs, 44 Block RAM tiles, 47 DSPs. Not flashed.
+- ⏳ **Fix 2, the comb damping** (next). All 10 worst paths (+0.188 ..
+  +0.289 ns) are now inside `comb_filter`: `out_damp`'s DSP -> gain_stage's
+  saturate mux -> `store_add`'s add (5 carry chains) -> its saturate ->
+  `s_store`. Plan: register the two products (`s_out_part`,
+  `s_store_part`) before `store_add`, so `s_store` lands at edge 3 (write
+  at edge 6); the comb's output stays at edge 1, so the reverb latency stays
+  10. gain_stage untouched (the `effect-compressor` branch changes it).
+
 ## Effect #9: noise gate — designed (2026-12-14, branch `effect-noise-gate`)
 
 Spec effect #8 (noise gate / compressor). The gate first; a compressor
