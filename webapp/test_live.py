@@ -122,6 +122,19 @@ def test_board_switch_shows_within_a_live_poll(
     assert status["live"]["distortion_on"] is True
 
 
+def test_meter_shows_within_a_live_poll(
+    client: TestClient, fake: FakeFpga, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gain reduction moves with the playing: it goes with the 200 ms poll, not the 1 s one."""
+    monkeypatch.setattr(server, "SETTINGS_POLL_S", 10.0)
+    monkeypatch.setattr(server, "KEEPALIVE_S", 10.0)
+    with client.websocket_connect("/ws", headers=ORIGIN) as ws:
+        assert hello(ws)["meters"]["comp_reduction"]["raw"] == 0
+        fake.comp_reduction = 1024  # 6.0 dB
+        status = ws.receive_json()
+    assert status["meters"]["comp_reduction"]["text"] == "6.0 dB"
+
+
 def test_nothing_pushed_until_the_keepalive(client: TestClient) -> None:
     """Q11.1 / Q11.7: no change, no message, except one every KEEPALIVE_S."""
     with client.websocket_connect("/ws", headers=ORIGIN) as ws:

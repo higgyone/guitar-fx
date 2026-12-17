@@ -30,6 +30,42 @@
       }
     },
     {
+      "name": "Gate and compressor",
+      "effects": {
+        "distortion": false,
+        "soft_clip": false,
+        "tremolo": false,
+        "tone": false,
+        "delay": false,
+        "mod_delay": false,
+        "reverb": false,
+        "gate": true,
+        "compressor": true
+      },
+      "settings": {
+        "gate_threshold": "-60.0",
+        "gate_fade": "42.7",
+        "comp_threshold": "-24.0",
+        "comp_ratio": "4.0",
+        "comp_makeup": "6.0",
+        "drive_gain": "2.0000",
+        "threshold": "0.1250",
+        "tremolo_depth": "0.50",
+        "tremolo_rate": "5.00",
+        "mod_rate": "0.25",
+        "mod_base": "1.00",
+        "mod_depth": "5.00",
+        "mod_feedback": "0.500",
+        "mod_mix": "0.50",
+        "delay_time": "250.0",
+        "delay_feedback": "0.500",
+        "delay_mix": "0.50",
+        "reverb_feedback": "0.84",
+        "reverb_damp": "0.20",
+        "reverb_mix": "0.25"
+      }
+    },
+    {
       "name": "Hard clip",
       "effects": {
         "distortion": true,

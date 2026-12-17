@@ -21,8 +21,9 @@
 
 // The effects in signal order: the card title, its control bit (the switch;
 // null = no switch), the live bit that says it is really on (null = always in
-// the chain), its settings (names from fx.py), and its help (the card's "i"
-// button): what it does, and a line per setting. Taken from rtl/top.vhd's
+// the chain), its settings (names from fx.py), an optional meter (a
+// read-only register from fx.METERS, drawn as a bar), and its help (the
+// card's "i" button): what it does, and a line per setting. Taken from rtl/top.vhd's
 // header, which says what each effect and setting does in the hardware.
 const EFFECTS = [
     {
@@ -39,6 +40,28 @@ const EFFECTS = [
                 gate_fade:
                     "How long it takes to go quiet once a note has died (after a 50 ms hold). " +
                     "Short: a hard cut; long: a natural fade.",
+            },
+        },
+    },
+    {
+        title: "Compressor",
+        controlBit: "compressor",
+        liveBit: "compressor_on",
+        settings: ["comp_threshold", "comp_ratio", "comp_makeup"],
+        meter: { name: "comp_reduction", label: "gain reduction", max: 24 },
+        help: {
+            about:
+                "Evens out the level: turns loud notes down, so quiet ones sit closer to them " +
+                "and notes sustain longer. After the gate, before the distortion. The bar " +
+                "shows how much it is turning down right now.",
+            settings: {
+                comp_threshold:
+                    "Above this level it starts turning down. Lower: more of the playing is " +
+                    "compressed. Its level never goes above about -6 dBFS.",
+                comp_ratio:
+                    "How hard it turns down above the threshold: 4 means 4 dB in gives 1 dB out. " +
+                    "1: none; 20: almost a limiter.",
+                comp_makeup: "Gain added after, to win back the level it took off.",
             },
         },
     },
@@ -268,6 +291,9 @@ function buildCards() {
             article.appendChild(makeElement("p", "clipping: ?", "live-soft_clip"));
         }
 
+        if (effect.meter) {
+            article.appendChild(makeMeter(effect.meter));
+        }
         for (const name of effect.settings) {
             article.appendChild(makeSetting(name));
         }
@@ -284,6 +310,37 @@ function buildCards() {
     };
     window.addEventListener("pointerup", endDrags);
     window.addEventListener("pointercancel", endDrags);
+}
+
+// Make one meter: its label and value on one line, then a bar (a
+// <progress>, which Pico draws) from 0 to meter.max in the register's unit.
+// No slider: the value is read only, and changes as you play.
+function makeMeter(meter) {
+    const block = document.createElement("div");
+    const line = makeElement("label", `${meter.label}: `);
+    line.appendChild(makeElement("strong", "?", `meter-${meter.name}`));
+    block.appendChild(line);
+    const bar = document.createElement("progress");
+    bar.id = `bar-${meter.name}`;
+    bar.max = meter.max;
+    bar.value = 0;
+    bar.setAttribute("aria-label", meter.label);
+    block.appendChild(bar);
+    return block;
+}
+
+// Show one meter from a status: its text, and the bar (capped at its max).
+// null: the board doesn't have it (an older bitstream).
+function showMeter(meter, shown) {
+    const text = document.getElementById(`meter-${meter.name}`);
+    const bar = document.getElementById(`bar-${meter.name}`);
+    if (shown === null || shown === undefined) {
+        text.textContent = "not on this board";
+        bar.value = 0;
+        return;
+    }
+    text.textContent = shown.text;
+    bar.value = Math.min(shown.value, meter.max);
 }
 
 // Make one setting: its name and read-back label on one line, then the
@@ -457,6 +514,9 @@ function showStatus(status) {
             const running = status.live[effect.liveBit] ? "on" : "off";
             document.getElementById(`live-${effect.liveBit}`).textContent = ` running: ${running}`;
         }
+        if (effect.meter) {
+            showMeter(effect.meter, (status.meters || {})[effect.meter.name]);
+        }
         for (const name of effect.settings) {
             showSetting(name, status.settings[name], status.writes);
         }
@@ -486,6 +546,10 @@ function clearValues() {
     for (const effect of EFFECTS) {
         if (effect.liveBit !== null) {
             document.getElementById(`live-${effect.liveBit}`).textContent = " running: ?";
+        }
+        if (effect.meter) {
+            document.getElementById(`meter-${effect.meter.name}`).textContent = "?";
+            document.getElementById(`bar-${effect.meter.name}`).value = 0;
         }
         for (const name of effect.settings) {
             document.getElementById(`setting-${name}`).textContent = "?";

@@ -508,8 +508,9 @@ distortion the hiss would be squashed up to the notes' level).
 | 0x15 | R/W | gate fade step | g's fall per sample once shut, Q.15 (1.0 = 32 768) | `unsigned(15 downto 0)` | 16 (42.7 ms) |
 | 0x10 | R | live state | — | + bit 12 gate on | — |
 
-- **0x16 and up are not used** (NAK). The control register's bit 8 and the
-  live register's bit 12 are the first past the old 8 / 12-bit layouts.
+- **0x16 and up were not used** (NAK) until v7 (the compressor, below).
+  The control register's bit 8 and the live register's bit 12 are the
+  first past the old 8 / 12-bit layouts.
 - **Range:** the threshold covers about -126 dBFS (1) to -30 dBFS (65 535);
   the gate closes at half the open level. The fade covers 0.01 ms (65 535)
   to 682.7 ms (1). Every 16-bit value is safe in `noise_gate`.
@@ -528,6 +529,58 @@ distortion the hiss would be squashed up to the notes' level).
   (the gate turned on over the UART alone, with the hard clip and with
   the soft clip; a bit-exact model checked in place and at the DAC; hold
   2400 outlasts the 60-frame run, so shutting is `noise_gate_tb`'s job).
+
+### `ctrl_regs` v7: the compressor (2026-12-17)
+
+The compressor (effect #10, `compressor`) gets three settings, a read-only
+gain-reduction meter and an on/off bit. `g_version` = 7. Like the gate,
+**it has no switch: it is on only under PC control** (bit 7 and bit 9
+both set). In top it goes **after the gate, before the distortion**: it
+evens out the guitar's own level (the gate first, so the hiss between
+notes isn't lifted by the make-up gain).
+
+**Register map v7** (v6 plus):
+
+| Reg | Access | Setting | PC sends | FPGA | Default |
+|-----|--------|---------|----------|------|---------|
+| 0x00 | R/W | control | + bit 9 compressor on (PC only) | `fx_comp` = bit 9 when PC control, else '0' | bit 7 = 0 |
+| 0x16 | R/W | threshold | log2 units x 1024, signed: round(dBFS / 6.0206 x 1024) | `signed(15 downto 0)` | -4 082 (-24 dBFS) |
+| 0x17 | R/W | slope | 1 - 1/ratio, Q0.16: round((1 - 1/R) x 65 536), at most 65 535 | `unsigned(15 downto 0)` | 49 152 (4:1) |
+| 0x18 | R/W | make-up | log2 units x 1024: round(dB / 6.0206 x 1024) | `unsigned(11 downto 0)`; above 4 095 sends 4 095 | 1 020 (+6 dB) |
+| 0x19 | R | gain reduction | — | the compressor's latest reduction, log2 units x 1024 | — |
+| 0x10 | R | live state | — | + bit 13 compressor on | — |
+
+- **0x1A and up are not used** (NAK). A write to 0x19 is NAKed
+  (read only).
+- **Units:** the compressor works in log2 units (one octave = a doubling
+  = 20 log10(2) = 6.0206 dB), x 1024, so a dB value is dB / 6.0206 x
+  1024. No `10 ** (dB / 20)`: that is the gate's linear threshold.
+- **Range:** the threshold covers -192.7 .. +192.6 dBFS, but the
+  compressor's level never goes above about -6 dBFS (its envelope stops
+  just short of full scale), so above that it never compresses. The
+  slope covers 1:1 (0) to 65 536:1 (65 535, a limiter). The make-up
+  covers 0 .. +24.07 dB. Every 16-bit value is safe.
+- **Fixed in `compressor`** (generics, not registers): hard knee; attack
+  5.3 ms (>> 8), release 171 ms (>> 13); 8 extra envelope fraction bits;
+  log2 and exp2 from 64-entry tables. Latency 11 clocks.
+- **Defaults in top:** `g_comp_threshold_dbfs` (-24.0), `g_comp_ratio`
+  (4.0) and `g_comp_makeup_db` (6.0), reals, converted with the formulas
+  above, each rounded (the slope with `minimum(65535, ...)` after the
+  round).
+- **fx.py:** `write comp_threshold -30` (dBFS), `write comp_ratio 6`,
+  `write comp_makeup 4` (dB), then `write control 0x280` to turn it on
+  (PC control, the other effects off). `read comp_reduction` gives the
+  gain reduction now in dB; `status` shows the compressor line, the three
+  settings and the gain reduction. The web app draws the gain reduction
+  as a bar (polled every 200 ms with the live bits).
+- **Checked by** `ctrl_regs_tb` (defaults 0xF00E / 49 152 / 1 020, decode
+  up to 0x19, 0x1A ignored, the signed threshold, the make-up clamp, 0x19
+  read only, `fx_comp` off without the PC and on with it, live bit 13,
+  version 7), `compressor_tb` (bit-exact against
+  `model/compressor_model.py`, 77 708 checks) and `top_tb` mode 11 (the
+  compressor turned on over the UART alone, checked in place and at the
+  DAC). On the board 2026-12-17: version 7, the defaults read back, a
+  threshold write, and live bit 13 with control 0x280.
 
 ### Reading registers (user request, 2026-11-17)
 

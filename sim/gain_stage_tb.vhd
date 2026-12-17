@@ -7,7 +7,8 @@
 --
 -- Number formats (see docs/learning/01_fixed_point.md):
 --   sample_in / sample_out : Q1.23, integer k = value * 2**23
---   gain                   : Q3.15, integer k = value * 2**15
+--   gain                   : g_gain_width bits, 15 fraction, k = value * 2**15
+--                            (18 = Q3.15, the default; 21 = Q6.15)
 --   expected               = round(sample * gain / 2**15), then saturated
 --   round                  = round half up: floor(value + 0.5)
 --
@@ -15,16 +16,22 @@
 --   1. Exact results: no rounding, no overflow. Pass with v1 (truncate).
 --   2. Saturation (v2). Exact products, so rounding does not affect them.
 --   3. Rounding (v3). Products with a fraction; truncation fails these.
+--   4. Wide gain (only when g_gain_width >= 21): gains above 4.0, as the
+--      compressor uses (up to +32.0 - 2^-15).
 --
 -- Run (repo root, PowerShell):
 --   ghdl -a --std=08 -Wall --workdir=$env:TEMP rtl/gain_stage.vhd sim/gain_stage_tb.vhd
 --   ghdl -r --std=08 --workdir=$env:TEMP gain_stage_tb
+--   ghdl -r --std=08 --workdir=$env:TEMP gain_stage_tb -gg_gain_width=21
 
 library ieee;
     use ieee.std_logic_1164.all;
     use ieee.numeric_std.all;
 
 entity gain_stage_tb is
+    generic (
+        g_gain_width : natural := 18 -- DUT gain width; 21 also runs group 4
+    );
 end entity gain_stage_tb;
 
 architecture sim of gain_stage_tb is
@@ -45,15 +52,23 @@ architecture sim of gain_stage_tb is
     constant gain_max   : integer := 2 ** 17 - 1; -- just under 4.0
     constant gain_2_lo  : integer := 2 ** 16 - 1; -- just under 2.0
 
+    -- Wide gains (group 4, g_gain_width >= 21 only)
+    constant gain_8_00     : integer := 2 ** 18;
+    constant gain_15_875   : integer := 127 * 2 ** 12;
+    constant gain_24_50    : integer := 49 * 2 ** 14;
+    constant gain_31_50    : integer := 63 * 2 ** 14;
+    constant gain_m32_00   : integer := -(2 ** 20);
+    constant gain_wide_max : integer := 2 ** 20 - 1; -- just under 32.0
+
     -- Q1.23 limits (integer form)
     constant sample_max : integer := 2 ** 23 - 1;
     constant sample_min : integer := -(2 ** 23);
 
-    signal clk              : std_logic           := '0';
-    signal reset            : std_logic           := '1';
-    signal sample_in        : signed(23 downto 0) := (others => '0');
-    signal sample_in_valid  : std_logic           := '0';
-    signal gain             : signed(17 downto 0) := (others => '0');
+    signal clk              : std_logic                         := '0';
+    signal reset            : std_logic                         := '1';
+    signal sample_in        : signed(23 downto 0)               := (others => '0');
+    signal sample_in_valid  : std_logic                         := '0';
+    signal gain             : signed(g_gain_width - 1 downto 0) := (others => '0');
     signal sample_out       : signed(23 downto 0);
     signal sample_out_valid : std_logic;
 
@@ -62,6 +77,9 @@ begin
     clk <= not clk after clk_period / 2;
 
     dut : entity work.gain_stage
+        generic map (
+            g_gain_width => g_gain_width
+        )
         port map (
             clk              => clk,
             reset            => reset,
@@ -164,27 +182,42 @@ begin
         -- (no fractional bits dropped), so rounding does not affect them.
         check_sample("sat max x2",        sample_max,     gain_2_00,  sample_max);
         check_sample("sat min x2",        sample_min,     gain_2_00,  sample_min);
-        check_sample("sat edge +",        2 ** 22,        gain_2_00,  sample_max);  -- 0.5 x 2 = 1.0
+        check_sample("sat edge +",        2 ** 22,        gain_2_00,  sample_max);         -- 0.5 x 2 = 1.0
         check_sample("fit edge +",        2 ** 22 - 1,    gain_2_00,  2 ** 23 - 2);
-        check_sample("fit edge -",        -(2 ** 22),     gain_2_00,  sample_min);  -- -1.0 fits exactly
-        check_sample("sat invert min",    sample_min,     gain_m1_00, sample_max);  -- -1 x -1 = +1
+        check_sample("fit edge -",        -(2 ** 22),     gain_2_00,  sample_min);         -- -1.0 fits exactly
+        check_sample("sat invert min",    sample_min,     gain_m1_00, sample_max);         -- -1 x -1 = +1
         check_sample("sat neg gain",      sample_max,     gain_m2_00, sample_min);
-        check_sample("sat sign trap",     sample_min,     gain_3_50,  sample_min);  -- bit 39 = 0 here
+        check_sample("sat sign trap",     sample_min,     gain_3_50,  sample_min);         -- bit 39 = 0 here
         check_sample("sat max gain",      sample_max,     gain_max,   sample_max);
 
         -- Group 3: rounding. Results are given in output LSBs (k); the
         -- comment shows the exact value. Truncation (v1/v2) rounds every
         -- one of these down, so most fail until v3.
-        check_sample("round +0.5 up",     1001,           gain_0_50,  501);         -- 500.5
-        check_sample("round -0.5 up",     -1001,          gain_0_50,  -500);        -- -500.5
-        check_sample("round +0.75",       3,              gain_0_25,  1);           -- 0.75
-        check_sample("round +0.25",       1,              gain_0_25,  0);           -- 0.25
-        check_sample("round -0.25",       -1,             gain_0_25,  0);           -- -0.25
-        check_sample("round -0.75",       -3,             gain_0_25,  -1);          -- -0.75
-        check_sample("round tiny -",      -1,             gain_0_50,  0);           -- -0.5
+        check_sample("round +0.5 up",     1001,           gain_0_50,  501);                -- 500.5
+        check_sample("round -0.5 up",     -1001,          gain_0_50,  -500);               -- -500.5
+        check_sample("round +0.75",       3,              gain_0_25,  1);                  -- 0.75
+        check_sample("round +0.25",       1,              gain_0_25,  0);                  -- 0.25
+        check_sample("round -0.25",       -1,             gain_0_25,  0);                  -- -0.25
+        check_sample("round -0.75",       -3,             gain_0_25,  -1);                 -- -0.75
+        check_sample("round tiny -",      -1,             gain_0_50,  0);                  -- -0.5
         -- Rounding pushes a just-in-range value over the top: must saturate,
         -- not wrap. Catches an overflow check done on the unrounded product.
-        check_sample("round to top",      2 ** 22 + 64,   gain_2_lo,  sample_max);  -- 2^23 - 0.002
+        check_sample("round to top",      2 ** 22 + 64,   gain_2_lo,  sample_max);         -- 2^23 - 0.002
+
+        -- Group 4: wide gains. Overflow is now bits 44..38 (7 bits at 21).
+        if (g_gain_width >= 21) then
+            check_sample("wide x8 sat",       2 ** 20,        gain_8_00,     sample_max);  -- 0.125 x 8 = 1.0
+            check_sample("wide x8 fit",       2 ** 20 - 1,    gain_8_00,     2 ** 23 - 8);
+            check_sample("wide x15.875",      2 ** 19,        gain_15_875,   8323072);     -- 1/16 x 15.875
+            check_sample("wide max +",        sample_max,     gain_wide_max, sample_max);
+            check_sample("wide max -",        sample_min,     gain_wide_max, sample_min);
+            check_sample("wide -32 fit",      2 ** 18,        gain_m32_00,   sample_min);  -- 1/32 x -32 = -1.0
+            check_sample("wide -32 sat",      -(2 ** 18),     gain_m32_00,   sample_max);  -- +1.0
+            check_sample("wide -32 x min",    sample_min,     gain_m32_00,   sample_max);  -- +32
+            check_sample("wide sign trap",    sample_min,     gain_31_50,    sample_min);  -- -31.5
+            check_sample("wide round +",      1,              gain_24_50,    25);          -- 24.5
+            check_sample("wide round -",      -1,             gain_24_50,    -24);         -- -24.5
+        end if;
 
         report "ALL TESTS PASSED"
             severity note;

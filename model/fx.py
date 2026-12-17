@@ -18,6 +18,10 @@ Usage (repo root):
     .venv\Scripts\python model\fx.py write control 0xC0   (PC control, reverb on)
     .venv\Scripts\python model\fx.py write gate_threshold -55
     .venv\Scripts\python model\fx.py write control 0x180  (PC control, noise gate on)
+    .venv\Scripts\python model\fx.py write comp_threshold -30
+    .venv\Scripts\python model\fx.py write comp_ratio 6
+    .venv\Scripts\python model\fx.py write control 0x280  (PC control, compressor on)
+    .venv\Scripts\python model\fx.py read comp_reduction   (the gain reduction now, dB)
     .venv\Scripts\python model\fx.py read out_gain
     .venv\Scripts\python model\fx.py status
     the Arty's COM port is found by its USB IDs; --port COM5 picks one by
@@ -28,7 +32,8 @@ step 4 (command line) and fake_fpga.py by Claude. Stage 2 (tremolo
 registers): conversions user-written, the rest by Claude. Stage 3 (delay
 registers) and stage 4 (mod delay registers): the same split. Stage 5
 (reverb registers): all by Claude (the user asked). Stage 6 (noise gate
-registers): conversions user-written, the rest by Claude. No arguments:
+registers): conversions user-written, the rest by Claude. Stage 7
+(compressor registers): all by Claude (the user asked). No arguments:
 self-test.
 """
 
@@ -55,12 +60,17 @@ REVERB_FEEDBACK_MAX = 0.98  # reverb_stage clamps the comb feedback here (1.0 ne
 REVERB_DAMP_MAX = 0.4  # reverb_stage clamps the damping here (Freeverb's damp x 0.4)
 GATE_THRESHOLD_SHIFT = 2  # noise_gate opens at register << 2 (2**23 = full scale)
 GATE_ONE = 2**15  # the gate's gain g at 1.0 (Q.15): the fade step takes g from here to 0
-EXPECTED_VERSION = 6  # ctrl_regs version (register 0x7F) this map is for: bump together
+DB_PER_OCTAVE = 20 * math.log10(2)  # 6.0206 dB: the compressor works in log2 units (octaves)
+COMP_UNIT = 1024  # the compressor's log2 values are log2 x 1024
+COMP_MAKEUP_MAX = 0xFFF  # make-up is 12 bits (+24.07 dB); ctrl_regs clamps above
+COMP_SLOPE_ONE = 2**16  # the compressor's slope is Q0.16: 1 - 1/ratio, x 65536
+EXPECTED_VERSION = 7  # ctrl_regs version (register 0x7F) this map is for: bump together
 
 # --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
 # name: Register(register number, format, read_only).
 # Formats: "bits", "q3_13", "q0_16", "q1_15", "rate", "delay", "feedback", "mod_ms",
-# "reverb_fb", "reverb_damp", "gate_db", "gate_ms", "raw".
+# "reverb_fb", "reverb_damp", "gate_db", "gate_ms", "comp_dbfs", "comp_ratio",
+# "comp_makeup", "comp_red", "raw".
 
 
 @dataclass(frozen=True)
@@ -81,7 +91,7 @@ class Register:
 
 REGISTERS = {
     # control: bit 0 distortion, 1 soft, 2 tremolo, 3 tone, 4 delay, 5 mod delay,
-    # 6 reverb, 7 PC, 8 noise gate
+    # 6 reverb, 7 PC, 8 noise gate, 9 compressor
     "control": Register(0x00, "bits"),
     "out_gain": Register(0x01, "q3_13"),
     "drive_gain": Register(0x02, "q3_13"),
@@ -102,6 +112,10 @@ REGISTERS = {
     "reverb_mix": Register(0x13, "q1_15"),  # 0.0 dry .. 1.0 reverb only
     "gate_threshold": Register(0x14, "gate_db"),  # dBFS it opens at; register = open level / 4
     "gate_fade": Register(0x15, "gate_ms"),  # ms from 1.0 to 0 once shut; register = g step
+    "comp_threshold": Register(0x16, "comp_dbfs"),  # dBFS; register = log2 x 1024, signed
+    "comp_ratio": Register(0x17, "comp_ratio"),  # 4.0 = 4:1; register = (1 - 1/ratio) x 65536
+    "comp_makeup": Register(0x18, "comp_makeup"),  # dB added after; register = log2 x 1024
+    "comp_reduction": Register(0x19, "comp_red", read_only=True),  # dB taken off now: the meter
     "version": Register(0x7F, "raw", read_only=True),  # ctrl_regs version, fixed in the bitstream
 }
 
@@ -123,13 +137,14 @@ LIVE_BITS = {
     "mod_delay_on": 10,
     "reverb_on": 11,
     "gate_on": 12,
+    "compressor_on": 13,
 }
 
 # The control register (0x00, written by the PC), bit by bit: name -> bit
 # number. What the PC asks for; the board only follows it while pc_control
 # is 1. Not the live layout (delay is bit 4 here, bit 9 there).
-# delay, mod_delay, reverb and gate have no board switch, so they only run
-# under PC control. gate is bit 8: added after bits 0..7 were taken.
+# delay, mod_delay, reverb, gate and compressor have no board switch, so they
+# only run under PC control. gate is bit 8: added after bits 0..7 were taken.
 # Used by the web app (PUT /api/control/{bit}).
 CONTROL_BITS = {
     "distortion": 0,
@@ -141,14 +156,18 @@ CONTROL_BITS = {
     "reverb": 6,  # PC only: no switch
     "pc_control": 7,  # 1 = the PC decides, 0 = the board's switches decide
     "gate": 8,  # PC only: no switch
+    "compressor": 9,  # PC only: no switch
 }
 
-# The settings, in signal order (gate, gain, tremolo, mod delay, delay, reverb): the order
-# fx.py status and the web page show them in. A list, not a tuple: a test
-# compares it with == to a list.
+# The settings, in signal order (gate, compressor, gain, tremolo, mod delay,
+# delay, reverb): the order fx.py status and the web page show them in. A
+# list, not a tuple: a test compares it with == to a list.
 SETTINGS = [
     "gate_threshold",
     "gate_fade",
+    "comp_threshold",
+    "comp_ratio",
+    "comp_makeup",
     "out_gain",
     "drive_gain",
     "threshold",
@@ -166,6 +185,11 @@ SETTINGS = [
     "reverb_damp",
     "reverb_mix",
 ]
+
+# Read-only values that change all the time (not settings: no slider, not in
+# a preset): fx.py status prints them after the settings, the web app polls
+# them with the live bits and draws them as meters.
+METERS = ["comp_reduction"]
 
 
 # --- Formats: unit and decimal places (docs/webapp.md Q4.3) -----------------
@@ -209,6 +233,10 @@ FORMATS = {
     "reverb_damp": Format("", 2),  # reverb_damp: 0.20
     "gate_db": Format("dBFS", 1),  # gate_threshold: -60.0 dBFS
     "gate_ms": Format("ms", 1),  # gate_fade: 42.7 ms (16 reads back as 42.67)
+    "comp_dbfs": Format("dBFS", 1),  # comp_threshold: -24.0 dBFS (a step is 0.006 dB)
+    "comp_ratio": Format("", 1),  # comp_ratio: 4.0 (4:1); no unit, it reads "4.0"
+    "comp_makeup": Format("dB", 1),  # comp_makeup: 6.0 dB
+    "comp_red": Format("dB", 1),  # comp_reduction: 3.5 dB
     "raw": Format("", 0),  # printed as an integer: decimals unused
 }
 
@@ -699,6 +727,137 @@ def reg_to_fade_ms(value: int) -> float:
     return samples / SAMPLE_RATE * 1000  # -> 42.667 ms
 
 
+# --- Stage 7 conversions: the compressor (Claude, the user asked) ----------
+# The same maths as top's generics (g_comp_threshold_dbfs, g_comp_ratio,
+# g_comp_makeup_db), in Python, plus the way back. The compressor works in
+# log2 units x 1024 (COMP_UNIT): one octave (a doubling) is 6.0206 dB
+# (DB_PER_OCTAVE), so dB -> register is dB / 6.0206 x 1024, rounded.
+# Check against top: -24 dBFS -> -4082, 4:1 -> 49152, +6 dB -> 1020 (and
+# top_tb's -40 dBFS -> -6803, 8:1 -> 57344, +3 dB -> 510).
+
+
+def dbfs_to_comp_threshold(db: float) -> int:
+    """Convert a compressor threshold in dBFS to the 16-bit value for register 0x16.
+
+    The register is signed (two's complement), log2 units x 1024: 0 is full
+    scale, -1024 is 6.02 dB below it.
+
+    Args:
+        db: the level it starts compressing at, in dBFS, e.g. -24.0.
+
+    Returns:
+        The 16-bit value to send (-4082 -> 0xF00E).
+
+    Above about -6 dBFS the compressor never compresses (its level stops
+    just short of full scale), but any 16-bit value is safe, so fx.py takes
+    them all: a preset saved from any register value loads back.
+
+    Raises:
+        ValueError: outside the 16 bits signed: below about -192.66 dBFS
+            (-32768) or above about +192.65 dBFS (32767).
+    """
+    q = round(db / DB_PER_OCTAVE * COMP_UNIT)  # -24 dBFS -> -4081.9 -> -4082
+    if q < -0x8000 or q > 0x7FFF:  # checked after rounding
+        raise ValueError(f"compressor threshold {db} dBFS is outside -192.66 .. 192.65 dBFS")
+    return q & 0xFFFF  # two's complement in 16 bits: -4082 -> 0xF00E
+
+
+def comp_threshold_to_dbfs(value: int) -> float:
+    """Convert a 16-bit compressor threshold read back from the FPGA to dBFS.
+
+    Args:
+        value: the 16-bit value, two's complement.
+
+    Returns:
+        The threshold in dBFS (0xF00E -> about -24.0).
+    """
+    signed = value - 0x10000 if value & 0x8000 else value  # 0xF00E -> -4082
+    return signed / COMP_UNIT * DB_PER_OCTAVE
+
+
+def ratio_to_comp_slope(ratio: float) -> int:
+    """Convert a compressor ratio to the 16-bit slope for register 0x17.
+
+    Above the threshold, the output rises 1 dB for every `ratio` dB in. The
+    compressor takes off (1 - 1/ratio) of the level over the threshold,
+    so the register is that, Q0.16. 1:1 is 0 (no compression); a ratio
+    past 65536 would need 65536, one more than 16 bits, so it is capped at
+    65535 (as top does): that is a limiter (65536:1).
+
+    Args:
+        ratio: e.g. 4.0 for 4:1; 1.0 or more.
+
+    Returns:
+        The 16-bit value to send (4.0 -> 49152).
+
+    Raises:
+        ValueError: ratio below 1 (that would be an expander, which the
+            compressor can't do).
+    """
+    if ratio < 1:
+        raise ValueError(f"compressor ratio {ratio} is below 1 (1 = no compression)")
+    return min(0xFFFF, round((1 - 1 / ratio) * COMP_SLOPE_ONE))  # 4:1 -> 0.75 x 65536
+
+
+def comp_slope_to_ratio(value: int) -> float:
+    """Convert a 16-bit compressor slope read back from the FPGA to a ratio.
+
+    Args:
+        value: the 16-bit slope, Q0.16.
+
+    Returns:
+        The ratio (49152 -> 4.0; 0 -> 1.0; 65535, the most, -> 65536.0).
+    """
+    return 1 / (1 - value / COMP_SLOPE_ONE)  # 1 - 0.75 = 0.25 -> 4.0
+
+
+def db_to_comp_makeup(db: float) -> int:
+    """Convert a compressor make-up gain in dB to the 16-bit value for register 0x18.
+
+    Args:
+        db: the gain added after the compression, in dB, e.g. 6.0.
+
+    Returns:
+        The 16-bit value to send (6.0 -> 1020).
+
+    Raises:
+        ValueError: below 0 dB, or above about +24.07 dB (12 bits:
+            COMP_MAKEUP_MAX = 4095; ctrl_regs would clamp it there).
+    """
+    q = round(db / DB_PER_OCTAVE * COMP_UNIT)  # +6 dB -> 1020.5 -> 1020
+    if q < 0 or q > COMP_MAKEUP_MAX:  # checked after rounding
+        raise ValueError(f"compressor make-up {db} dB is outside 0 .. 24.0 dB")
+    return q
+
+
+def comp_makeup_to_db(value: int) -> float:
+    """Convert a 16-bit compressor make-up read back from the FPGA to dB.
+
+    Args:
+        value: the 16-bit value. Above 4095 (fx.py never writes that)
+            ctrl_regs sends the compressor 4095, so that is what is shown.
+
+    Returns:
+        The make-up gain in dB (1020 -> about 5.997).
+    """
+    return min(value, COMP_MAKEUP_MAX) / COMP_UNIT * DB_PER_OCTAVE
+
+
+def comp_reduction_to_db(value: int) -> float:
+    """Convert the compressor's gain reduction (register 0x19, read only) to dB.
+
+    The value the compressor worked out for its latest sample: how far it
+    is turning the level down, before the make-up gain.
+
+    Args:
+        value: the 16-bit value, log2 units x 1024 (0 = none).
+
+    Returns:
+        The gain reduction in dB (1024 -> about 6.02).
+    """
+    return value / COMP_UNIT * DB_PER_OCTAVE
+
+
 # --- Step 4: the command line (written by Claude: plumbing, not DSP) ---------
 
 
@@ -744,6 +903,12 @@ def to_raw(fmt: str, text: str) -> int:
         return db_to_gate_reg(float(text))
     if fmt == "gate_ms":
         return fade_ms_to_reg(float(text))
+    if fmt == "comp_dbfs":
+        return dbfs_to_comp_threshold(float(text))
+    if fmt == "comp_ratio":
+        return ratio_to_comp_slope(float(text))
+    if fmt == "comp_makeup":
+        return db_to_comp_makeup(float(text))
     value = int(text, 0)  # base from the prefix: 0x.. hex, 0b.. binary, else decimal
     if not 0 <= value <= 0xFFFF:
         raise ValueError(f"{text} is not a 16-bit value")
@@ -784,6 +949,14 @@ def raw_to_number(fmt: str, value: int) -> float:
         return gate_reg_to_db(value)
     if fmt == "gate_ms":
         return reg_to_fade_ms(value)
+    if fmt == "comp_dbfs":
+        return comp_threshold_to_dbfs(value)
+    if fmt == "comp_ratio":
+        return comp_slope_to_ratio(value)
+    if fmt == "comp_makeup":
+        return comp_makeup_to_db(value)
+    if fmt == "comp_red":
+        return comp_reduction_to_db(value)
     raise ValueError(f"no number for format {fmt!r}")  # bits, raw, or a typo
 
 
@@ -803,7 +976,7 @@ def from_raw(fmt: str, value: int) -> str:
     """
     # Not decimal numbers: FORMATS' decimals don't apply.
     if fmt == "bits":
-        return f"0b{value:013b}"  # 13 binary digits (bits 0..12): easy to see which are on
+        return f"0b{value:014b}"  # 14 binary digits (bits 0..13): easy to see which are on
     if fmt == "raw":
         return str(value)
 
@@ -837,6 +1010,7 @@ def show_status(port: Port) -> None:
     print(f"guitar-fx version {version}")
     print(f"control:    {'PC' if is_set('pc_control') else 'switches'}")
     print(f"gate:       {on('gate_on')} (PC only)")
+    print(f"compressor: {on('compressor_on')} (PC only)")
     kind = "soft" if is_set("soft_clip") else "hard"
     print(f"distortion: {on('distortion_on')} ({kind} clip)")
     print(f"tremolo:    {on('tremolo_on')}")
@@ -847,6 +1021,9 @@ def show_status(port: Port) -> None:
     sw = [int(is_set(name)) for name in ("sw0", "sw1", "sw2", "sw3")]  # 0 / 1, not False / True
     print(f"switches:   SW0 {sw[0]}  SW1 {sw[1]}  SW2 {sw[2]}  SW3 {sw[3]}")
     for name in SETTINGS:
+        register = REGISTERS[name]
+        print(f"{name + ':':<16} {from_raw(register.fmt, read_reg(port, register.addr))}")
+    for name in METERS:  # read last: the value now
         register = REGISTERS[name]
         print(f"{name + ':':<16} {from_raw(register.fmt, read_reg(port, register.addr))}")
 
@@ -993,7 +1170,7 @@ def self_test() -> None:
     write_reg(fake, 0x03, 0x1234)
     assert read_reg(fake, 0x03) == 0x1234
     assert read_reg(fake, 0x01) == 0x1000  # out_gain written above
-    assert read_reg(fake, 0x7F) == 6  # version (6: the noise gate registers)
+    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # version (7: the compressor registers)
     print("write_reg / read_reg ok")
 
     # Step 4: helpers.
@@ -1128,18 +1305,12 @@ def self_test() -> None:
 
     # Stage 6: the noise gate. The plumbing first (no conversions needed).
     fake = FakeFpga()
-    assert read_reg(fake, 0x7F) == 6  # ctrl_regs version 6
     assert [read_reg(fake, r) for r in (0x14, 0x15)] == [2097, 16]  # top's defaults
-    try:
-        read_reg(fake, 0x16)  # the first unused register after the gate's
-        raise AssertionError("register 0x16 did not NAK")
-    except RuntimeError:
-        pass
     write_reg(fake, 0x00, 0x100)  # gate bit without PC control: still off
     assert read_reg(fake, 0x10) & 0x1000 == 0
     write_reg(fake, 0x00, 0x180)  # PC control + gate
     assert read_reg(fake, 0x10) == 0x1080  # gate on (bit 12), PC (bit 7)
-    assert from_raw("bits", 0x1080) == "0b1000010000000"  # 13 digits: bit 12 shows
+    assert from_raw("bits", 0x1080) == "0b01000010000000"  # 14 digits: bits 12 and 13 show
     print("noise gate registers / bits ok")
     # The conversions (user's): top's numbers both ways.
     assert db_to_gate_reg(-60.0) == 2097  # top's default
@@ -1174,6 +1345,65 @@ def self_test() -> None:
     assert fade_ms_to_reg(1000.0) == 1  # 0.68 rounds to 1: read back as 682.7 ms
     assert reg_to_fade_ms(0) == reg_to_fade_ms(1)
     print("noise gate threshold / fade ok")
+
+    # Stage 7: the compressor. Registers and bits first, then the conversions.
+    fake = FakeFpga()
+    assert read_reg(fake, 0x7F) == 7  # ctrl_regs version 7
+    assert [read_reg(fake, r) for r in (0x16, 0x17, 0x18, 0x19)] == [0xF00E, 49152, 1020, 0]
+    try:
+        read_reg(fake, 0x1A)  # the first unused register after the compressor's
+        raise AssertionError("register 0x1A did not NAK")
+    except RuntimeError:
+        pass
+    try:
+        write_reg(fake, 0x19, 5)  # the gain reduction is read only
+        raise AssertionError("write to 0x19 did not NAK")
+    except RuntimeError:
+        pass
+    write_reg(fake, 0x00, 0x200)  # compressor bit without PC control: still off
+    assert read_reg(fake, 0x10) & 0x2000 == 0
+    write_reg(fake, 0x00, 0x280)  # PC control + compressor
+    assert read_reg(fake, 0x10) == 0x2080  # compressor on (bit 13), PC (bit 7)
+    assert from_raw("bits", 0x2080) == "0b10000010000000"
+    print("compressor registers / bits ok")
+    # top's defaults and top_tb's numbers, both ways.
+    assert dbfs_to_comp_threshold(-24.0) == 0xF00E  # -4082
+    assert dbfs_to_comp_threshold(-40.0) == (-6803) & 0xFFFF  # top_tb's
+    assert dbfs_to_comp_threshold(0.0) == 0
+    assert dbfs_to_comp_threshold(-192.66) == 0x8000  # -32768, the lowest
+    assert abs(comp_threshold_to_dbfs(0xF00E) - -24.0) < 0.01
+    assert ratio_to_comp_slope(4.0) == 49152
+    assert ratio_to_comp_slope(8.0) == 57344  # top_tb's
+    assert ratio_to_comp_slope(1.0) == 0
+    assert ratio_to_comp_slope(1e9) == 0xFFFF  # capped: a limiter
+    assert comp_slope_to_ratio(49152) == 4.0
+    assert comp_slope_to_ratio(0) == 1.0
+    assert db_to_comp_makeup(6.0) == 1020
+    assert db_to_comp_makeup(3.0) == 510  # top_tb's
+    assert db_to_comp_makeup(24.0) == 4082
+    assert comp_makeup_to_db(0xFFFF) == comp_makeup_to_db(COMP_MAKEUP_MAX)  # ctrl_regs clamps
+    assert abs(comp_reduction_to_db(1024) - 6.0206) < 1e-4
+    assert from_raw("comp_dbfs", 0xF00E) == "-24.0 dBFS"
+    assert from_raw("comp_ratio", 49152) == "4.0"
+    assert from_raw("comp_makeup", 1020) == "6.0 dB"
+    assert from_raw("comp_red", 2048) == "12.0 dB"
+    for fmt, bad in (
+        ("comp_dbfs", "193"),  # over 32767
+        ("comp_dbfs", "-193"),  # under -32768
+        ("comp_ratio", "0.5"),  # an expander
+        ("comp_makeup", "-1"),
+        ("comp_makeup", "24.1"),  # 4099: over 12 bits
+    ):
+        try:
+            to_raw(fmt, bad)
+            raise AssertionError(f"{fmt} {bad} did not raise")
+        except ValueError:
+            pass
+    fake.comp_reduction = 1532  # what the board might report mid-note
+    write_reg(fake, 0x16, to_raw("comp_dbfs", "-30"))
+    assert from_raw("comp_dbfs", read_reg(fake, 0x16)) == "-30.0 dBFS"
+    assert from_raw("comp_red", read_reg(fake, 0x19)) == "9.0 dB"
+    print("compressor threshold / ratio / make-up / reduction ok")
 
 
 if __name__ == "__main__":

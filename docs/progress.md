@@ -335,6 +335,248 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
+## Effect #10: compressor — on the board, PR #62 open (2026-12-17, branch `effect-compressor`)
+
+**Where it stopped (2026-12-17, end of session, Vivado PC):** the
+compressor is built, tested, in flash and answering on the board
+(version 7); its static curve is measured on the board (below). **PR #62
+(`effect-compressor` -> main) is open**, CI green, not merged. All
+pushed. Not yet tried by ear. **Next, in order:**
+1. **Try it by ear** with the guitar: web app, preset "Gate and
+   compressor" (gate -60 dBFS / 42.7 ms, compressor -24 dBFS / 4:1 / +6
+   dB, everything else off). The gain-reduction bar should jump on each
+   pick attack and fall back over ~171 ms. The guitar's level at the
+   compressor isn't the loopback's (that loses 12 dB), so if the bar
+   hardly moves, lower the threshold (-36). Then set the defaults by ear
+   (top's generics and the preset), and the **gate threshold** too (never
+   set by ear). `model/comp_curve.py --threshold ... --ratio ...`
+   measures any setting.
+2. **Merge PR #62** (user, on GitHub), then `git pull` main on both PCs.
+3. **Small fixes:** reset fan-out (`max_fanout` on `s_reset` in top, the
+   old worst path), the mod delay's dry-mix path (near the limit). Now
+   WNS +0.465 ns, worst path the reverb's dry mix.
+4. **Hum notch** (spec section 6, "opt": the last effect on the spec's
+   list): IIR notches at 50 Hz and harmonics, cascaded biquads. Reuses the
+   tone filter's biquad; the new ideas are a notch's pole / zero placement
+   and cascading. A few DSPs (49 / 90 used), no Block RAM (44.5 / 50
+   used). Suggested next effect: small, and it finishes the spec.
+5. **Then a bigger one** (see "Priorities: Later" at the top): the
+   variable tone cutoff (coefficient ROM, or CORDIC + divider: maths in
+   hardware) or the **looper** (the user wants one: DDR3 through the MIG
+   IP, AXI, FIFOs; Block RAM is 89 % full, so it must be DDR3). Also
+   there: the Pmod rotary encoder, the Nexys A7 port, the phone without
+   the PC (ESP32 bridge).
+6. Compressor extras, any time: an RMS detector (QC.3: follow x²,
+   halve the log2) and a soft knee (QC.5).
+
+**Done 2026-12-17 (Vivado PC):**
+- `gain_stage` `g_gain_width` generic (user; Claude skeleton + tidy):
+  `gain_stage_tb` passes at 18 and 21 (xsim), `reverb_stage_tb` still
+  passes. (0b6129e)
+- `rtl/compressor.vhd` datapath (user) and `sim/compressor_tb.vhd`
+  (Claude): bit-exact in-file model of `comp_fixed`, a queue checking
+  each output's clock, value and gain reduction; silence, the Python
+  golden run, full scale, register edges, 40 000 random samples (every
+  table slot), reset at every edge. Six planted bugs each fail it.
+  Bugs found in review and fixed by the user: a 25-bit slice, `resize`
+  taking the low half of over x slope, the exp2 index read as signed,
+  valid set on one branch only. (0b6d884)
+- `ctrl_regs` v7 (user; Claude skeleton + tidy + `ctrl_regs_tb`):
+  0x16 .. 0x18 R/W, 0x19 read only, control bit 9, live bit 13, the
+  make-up clamped at 4095. Nine planted bugs each fail the TB. (4c5a795)
+- `top`: the compressor after the gate (the gate mux now drives
+  `s_gated_*`, a comp mux after it); generics `g_comp_threshold_dbfs`,
+  `g_comp_ratio`, `g_comp_makeup_db` converted for ctrl_regs (the user's
+  first try used the gate's `10 ** (dB / 20)`: the compressor's units
+  are log2 x 1024, dB / 6.0206 x 1024). `top_tb` mode 11 (-40 dBFS, 8:1,
+  +3 dB, not top's defaults, so a missed conversion shows): the
+  compressor checked in place against a bit-exact model and at the DAC;
+  every mode checks the three settings; version 7. A `10 **` threshold
+  and a comp mux that ignores bit 9 each fail it. (28dc8ee)
+- **Timing:** the first build missed by 1.264 ns (33 endpoints, all
+  `compressor/s_env`): the gate's `gain_stage` rounds and saturates after
+  its register, so its output ends a carry chain, and abs + the
+  envelope's subtract and add followed it in one clock (11.3 ns). Fixed
+  by the user: abs in its own stage (`abs_stage`, `s_abs`), latency 11,
+  samples at least 10 clocks apart (`compressor_tb`: 9 apart fails).
+  Rebuilt: **WNS +0.465 ns**, WHS +0.035, worst path now the reverb's
+  dry mix. 3495 LUTs, 2640 FFs, 49 DSPs, 44.5 BRAM. (37df9b8)
+- `fx.py` + web app (Claude, the user asked): the four registers and
+  their conversions (`fx.METERS` for the gain reduction), the Compressor
+  card with a gain-reduction bar (polled with the live bits every 200
+  ms), 208 web app tests. (b292baf) Starter preset "Gate and compressor"
+  (gate + compressor on at the defaults, the rest as "Clean"; the other
+  starter presets leave the gate and compressor as they are).
+  `docs/uart.md` "ctrl_regs v7".
+- **On the board:** the first flash write didn't take (still version 6,
+  even after PROG); programming the flash again worked: version 7, the
+  defaults read back, a threshold write reads back, live bit 13 with
+  control 0x280. Lesson: after programming, check `fx.py read version`.
+- **Static curve measured on the board** (`model/comp_curve.py`,
+  Claude, the user asked): steady 220 Hz tones over the USB loopback,
+  compressor off then on, the gain = on / off. At -24 dBFS / 4:1 / +6 dB:
+  make-up 6.01 dB, ratio 4.06:1, within 0.21 dB of `comp_fixed` at every
+  level; at -36 dBFS: ratio 4.02:1, within 0.18 dB. The meter (0x19)
+  agrees with the measured reduction within 0.2 dB. The loopback loses
+  12.1 dB (the compressor sees the played level -12.1 dB), and the
+  envelope sits 0.55 dB under a sine's peak (in the model too).
+  Plots: `sim/out/compressor/board_curve.png` (gitignored).
+
+The other half of spec effect #8 (noise gate / compressor). A compressor
+turns loud notes down and (with make-up gain) quiet ones up, so the
+picking sounds even and a held note seems to ring longer: as it dies away
+the compressor keeps turning it back up (sustain). New idea: a **gain
+curve in decibels**, so the hardware needs log and exp: a leading-one
+count plus small lookup tables, or a divide.
+
+Same plan as the gate: decide the design here, then the Python model
+(user: float, then a bit-exact fixed-point golden model), then the RTL
+skeleton (Claude) and RTL (user), the TB (Claude), ctrl_regs, top, fx.py,
+the web app. Questions marked **Q** with a `?`, a proposal after each.
+**All decided 2026-12-16**, all as proposed; the detector (QC.2 / QC.3)
+talked through first.
+
+**Summary:** after the gate, before the distortion. Own peak follower
+(attack `>> 8` 5.3 ms, release `>> 13` 171 ms, generics). log2 (leading
+one + 64-entry table) → hard-knee curve in log2 units → exp2 (table +
+shift). Settings: threshold 0x16, ratio as slope `1 - 1/R` in Q0.16 0x17,
+make-up 0x18 (0 .. +24 dB); gain-reduction meter 0x19 (read-only).
+Control bit 9, live bit 13, PC only, version 7.
+**Next: `model/compressor_model.py` (user)**, float first, then the
+bit-exact fixed-point model.
+- `model/compressor_model.py` skeleton (Claude, 2026-12-16): the steps
+  per sample in the docstring; fixed values and formats (log2 units in
+  1/1024ths, `LOG_FRAC_BITS = 10`; g in Q.15, may go above 1.0 for the
+  make-up); 9 TODOs for the user in order A `comp_float`, B the two
+  tables + `log2_fixed` / `exp2_fixed`, C the three register
+  conversions, D `comp_fixed`. Plumbing done: the riff with its 2nd and
+  4th quarters 12 dB softer, a dying 110 Hz note (sustain), steady tones
+  -48 .. 0 dBFS for the static curve, plots, WAVs off / on,
+  `check_tables`, `compare_fixed` (in dB). Runs at every stage, skipping
+  what isn't written. Checked with Claude's private reference of every
+  TODO (scratch, not committed): **tables at the middle of each slot**
+  (the bottom gives 0.135 dB; the middle 0.070 for log2, 0.055 for exp2,
+  -36 .. +24 dB); fixed vs float 0.08 dB gain reduction, 0.11 dB output.
+  With the starting defaults (-24 dBFS, 4:1, +6 dB) the riff gets only
+  4.5 dB of reduction: tune them by ear in A.
+- Model done (2026-12-16): A `comp_float` (user), B log2 / exp2 and C the
+  register conversions and D `comp_fixed` (Claude, at the user's request).
+  log2 worst 0.070 dB, exp2 0.055 dB; exp2's middle-of-slot table makes
+  0 dB come out 0.05 dB loud (inaudible). Threshold register is signed
+  16-bit (-24 dBFS = -4082). **Envelope gets `ENV_FRAC_BITS = 8` extra
+  fraction bits (32-bit register; decided 2026-12-16):** without them `>>`
+  rounding down made a quiet envelope fall too fast, 0.49 dB low at -40
+  .. -50 dBFS, and fixed vs float was 0.3 dB at a -40 dBFS threshold; with
+  them the envelope is within 0.002 dB and fixed vs float within 0.12 dB
+  at every setting tried (-24 / -30 / -40 / -48 dBFS, 1:1 .. inf:1).
+- **gain_stage needs a `g_gain_width` generic (decided 2026-12-16):** its
+  gain is 18 bits (Q3.15, under 4.0 = +12 dB) but the make-up goes to +24
+  dB, where g reaches 521 456: 21 bits. Default 18 keeps every other
+  effect as it is; the compressor uses 21. User edits gain_stage, then its
+  TB is run at 21 too. (Other options were: make-up only to +12 dB, or the
+  compressor's own multiply.)
+- `rtl/compressor.vhd` skeleton (Claude, 2026-12-16): header (the five
+  steps, ports and units, timing), entity (generics attack 8, release 13,
+  env frac 8; ports threshold `signed(15:0)`, slope `unsigned(15:0)`,
+  makeup `unsigned(11:0)` = 0 .. +24.07 dB, gain_reduction out
+  `unsigned(15:0)`), every signal, both tables as constants (from the
+  model), nine process shells with TODOs, the gain_stage instance with
+  `g_gain_width => 21`. One step per edge: envelope, find the leading 1,
+  the shift for the index, table + sum, over, x slope, make-up minus,
+  exp2 table, exp2 shift, gain_stage; latency 10, samples at least 9
+  apart. **The two deep stages are split (decided 2026-12-16, for
+  timing):** the leading-1 search and its shift, and exp2's table and its
+  shift, each over two edges (WNS is +0.073 ns; latency costs nothing at
+  2048 clocks per sample). Fix the reverb's worst path before building
+  with the compressor, so a failure points at one or the other. Analyses in GHDL (against a scratch
+  gain_stage with the generic; unused-variable warnings until the TODOs
+  are in), VSG clean (it puts the tables one entry per line).
+
+**Where it goes**
+
+QC.1 Place in the chain? Proposal: **after the gate, before the
+distortion** (ADC → gate → compressor → distortion → …), as on most
+pedalboards: an even level into the distortion gives an even drive, and
+the gate first stops the make-up gain lifting the hiss between notes.
+After the distortion it would do little (a clipper already squashes the
+level). **Decided 2026-12-16: after the gate, before the distortion.**
+
+**Measuring the level**
+
+QC.2 The detector: reuse the gate's envelope, or its own? Proposal: **its
+own peak follower, the gate's design with slower times**: attack `>> 8`
+(256 samples, 5.3 ms: lets the pick's click through, which keeps the
+attack of a note sounding natural), release `>> 13` (8192 samples, 171 ms:
+slow enough not to follow the low E's waveform, or the gain would wobble
+at 82 Hz and distort it). Generics, not settings. The gate's 21 ms release
+would make the compressor "pump". **Decided 2026-12-16: its own peak
+follower, attack `>> 8`, release `>> 13`.** (Talked through: over one
+low E cycle, 12 ms, the gate's `>> 10` release sags 44 % between peaks, so
+the gain would wobble at 82 Hz; `>> 13` sags 7 %.)
+
+QC.3 Peak or RMS (average power)? Proposal: **peak** (the gate's follower,
+already built and tested). RMS needs a square and a square root, and
+sounds smoother, but a peak detector is what most guitar compressors use.
+**Decided 2026-12-16: peak now, RMS possibly later.** RMS is cheap here
+once the log2 exists: follow `x²` instead of `|x|`, then
+`log2(sqrt(m)) = log2(m) / 2` is a shift by one bit; it needs a slower
+average (x² ripples at twice the note's frequency). Keep the detector a
+separate stage in the RTL, so it can be swapped.
+
+**The gain curve**
+
+Above the threshold T, a ratio R means: for every R dB the input rises,
+the output rises 1 dB. In dB: `gain_dB = -(1 - 1/R) × (level_dB - T)`
+above T, 0 below. Linear maths can't do that cheaply (a power `x^(1/R)`);
+in dB it is a subtract and a multiply.
+
+QC.4 How to get to dB and back? Proposal: **log2 / exp2, the integer way**:
+log2 of the envelope = the position of its highest 1 bit (a leading-one
+count, 0 .. 23) plus a fraction from a small table on the next bits (e.g.
+64 entries); back again with an exp2 table on the fraction and a shift
+for the whole part. Work in "log2 units" (1 unit = 6.02 dB) throughout:
+no 20·log10 in the hardware. Error under 0.1 dB with a 64-entry table
+(to be checked in the model). The alternative, a ratio of infinity only (a
+limiter: gain = T / level), needs a divide (~24 clocks, fine at ~2000
+clocks per sample) but no ratio knob. **Decided 2026-12-16: as proposed.**
+
+QC.5 Hard or soft knee (the corner at the threshold: sudden, or a gentle
+bend over a few dB)? Proposal: **hard knee first**; a soft knee is a later
+refinement (a quadratic over the knee width). **Decided 2026-12-16: as proposed.**
+
+QC.6 Smoothing the gain: the envelope is already smooth, so the gain can
+follow it sample by sample. Proposal: **no extra smoothing**; check in the
+model that the gain doesn't step audibly (the envelope moves at most 1/256
+of the difference per sample). **Decided 2026-12-16: as proposed.**
+
+**Settings (registers)**
+
+QC.7 Which settings? Proposal: **threshold (dBFS), ratio, make-up gain
+(dB)**, registers 0x16 .. 0x18; attack and release as generics (fixed).
+Ratio as a register holding the slope `1 - 1/R` in Q0.16 (fx.py converts:
+R = 1 → 0, R = 4 → 0.75, R = ∞ → just under 1), so the hardware only
+multiplies. Make-up gain added in the log domain (free: one more add
+before the exp2), 0 .. +24 dB. **Decided 2026-12-16: as proposed.**
+
+QC.8 Control: PC only (no switch left, as the gate)? Proposal: **yes:
+control bit 9, live bit 13, version 7**; off without the PC. **Decided 2026-12-16: as proposed.**
+
+QC.9 A gain-reduction meter: a read-only register with how many dB the
+compressor is turning down right now, shown as a bar in the web app (how
+real compressors show it, and the best way to set the threshold)?
+Proposal: **yes**, register 0x19 (read-only, in log2 units), read with the
+live state. **Decided 2026-12-16: as proposed.**
+
+**Testing**
+
+QC.10 Model and test signal? Proposal: `model/compressor_model.py` (user),
+as the gate's: `comp_float` (A, in real dB) and `comp_fixed` (B,
+bit-exact, log2 / exp2 tables), on the riff with some notes played
+softer, plus a test of steady tones at -40 .. 0 dBFS (the static curve:
+output level against input level, the picture every compressor manual
+shows); plots of envelope, gain reduction and output; WAVs off / on to
+listen to. Fixed vs float within ~0.1 dB. **Decided 2026-12-16: as proposed.**
+
 ## Timing: the reverb (2026-12-17, branch `timing-reverb`)
 
 After the gate, WNS was +0.073 ns; the worst paths were all in the reverb.
