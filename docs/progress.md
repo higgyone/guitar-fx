@@ -335,26 +335,39 @@ every session (either PC); update it at the end.**
       to about half (the recording's own level wobbles ~±5 %).
       ![tremolo set over the UART](img/tremolo_uart.png)
 
-## Effect #10: compressor — on the board (2026-12-17, branch `effect-compressor`)
+## Effect #10: compressor — on the board, PR #62 open (2026-12-17, branch `effect-compressor`)
 
 **Where it stopped (2026-12-17, end of session, Vivado PC):** the
 compressor is built, tested, in flash and answering on the board
-(version 7). All pushed. Not yet tried by ear. **Next, in order:**
+(version 7); its static curve is measured on the board (below). **PR #62
+(`effect-compressor` -> main) is open**, CI green, not merged. All
+pushed. Not yet tried by ear. **Next, in order:**
 1. **Try it by ear** with the guitar: web app, preset "Gate and
    compressor" (gate -60 dBFS / 42.7 ms, compressor -24 dBFS / 4:1 / +6
-   dB, everything else off), then e.g. threshold -30, ratio 4, make-up 6.
-   The gain-reduction bar should jump on each pick attack and fall back
-   over ~171 ms. Then set the defaults (top's generics and the preset) by
-   ear. The PC loopback (USB audio out -> board -> mic in, as
-   `record_effects.py` uses) can measure it too: steady tones at -48 .. 0
-   dBFS for the static curve (output level against input), compared with
-   `model/compressor_model.py`; or add compressor entries to
-   `record_effects.py` (it level-matches the WAVs, so listen for the
-   evenness and sustain, not the loudness).
-2. **PR `effect-compressor` -> main.**
-3. Later (remembered): reset fan-out (`max_fanout` on `s_reset` in top),
-   the mod delay's dry-mix path, the gate threshold by ear, an RMS
-   detector (QC.3), a soft knee (QC.5).
+   dB, everything else off). The gain-reduction bar should jump on each
+   pick attack and fall back over ~171 ms. The guitar's level at the
+   compressor isn't the loopback's (that loses 12 dB), so if the bar
+   hardly moves, lower the threshold (-36). Then set the defaults by ear
+   (top's generics and the preset), and the **gate threshold** too (never
+   set by ear). `model/comp_curve.py --threshold ... --ratio ...`
+   measures any setting.
+2. **Merge PR #62** (user, on GitHub), then `git pull` main on both PCs.
+3. **Small fixes:** reset fan-out (`max_fanout` on `s_reset` in top, the
+   old worst path), the mod delay's dry-mix path (near the limit). Now
+   WNS +0.465 ns, worst path the reverb's dry mix.
+4. **Hum notch** (spec section 6, "opt": the last effect on the spec's
+   list): IIR notches at 50 Hz and harmonics, cascaded biquads. Reuses the
+   tone filter's biquad; the new ideas are a notch's pole / zero placement
+   and cascading. A few DSPs (49 / 90 used), no Block RAM (44.5 / 50
+   used). Suggested next effect: small, and it finishes the spec.
+5. **Then a bigger one** (see "Priorities: Later" at the top): the
+   variable tone cutoff (coefficient ROM, or CORDIC + divider: maths in
+   hardware) or the **looper** (the user wants one: DDR3 through the MIG
+   IP, AXI, FIFOs; Block RAM is 89 % full, so it must be DDR3). Also
+   there: the Pmod rotary encoder, the Nexys A7 port, the phone without
+   the PC (ESP32 bridge).
+6. Compressor extras, any time: an RMS detector (QC.3: follow x²,
+   halve the log2) and a soft knee (QC.5).
 
 **Done 2026-12-17 (Vivado PC):**
 - `gain_stage` `g_gain_width` generic (user; Claude skeleton + tidy):
