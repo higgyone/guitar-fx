@@ -295,10 +295,17 @@ begin
             if (reset = '1') then
                 s_env <= (others => '0');
             elsif (sample_in_valid = '1') then
-            -- TODO (user): v_abs: resize to c_env_width FIRST, then abs, then
-            -- shift_left by g_env_frac_bits (the gate's trap: abs(-2**23)).
-            -- TODO (user): v_diff, then s_env + shift_right(v_diff, attack or release).
-            -- TODO (user): s_x <= sample_in; s_env_valid <= '1'.
+                -- Resize before abs: abs(-2**23) = +2**23 needs 25 bits.
+                v_abs  := shift_left(abs(resize(sample_in, c_env_width)), g_env_frac_bits);
+                v_diff := v_abs - s_env;
+                -- Rising level: fast attack; falling: slow release.
+                if (v_diff > 0) then
+                    s_env <= s_env + shift_right(v_diff, g_attack_shift);
+                else
+                    s_env <= s_env + shift_right(v_diff, g_release_shift);
+                end if;
+                s_x         <= sample_in; -- held for the gain_stage at the end
+                s_env_valid <= '1';
             end if;
         end if;
 
