@@ -3,10 +3,10 @@
 -- Audio path (one sample per frame, 48 kHz, 24-bit, mono = left channel in,
 -- the same sample to both channels out):
 --
---   ad_sdout -> i2s_rx -+-> noise_gate -+-> gate mux (PC) -+
---                       +--- bypass ----+                  |
---                                                          |
---                       +----------------------------------+
+--   ad_sdout -> i2s_rx -+-> noise_gate -+-> gate mux (PC) -+-> compressor -+-> comp mux (PC) -+
+--                       +--- bypass ----+                  +--- bypass ----+                  |
+--                                                                                             |
+--                       +---------------------------------------------------------------------+
 --                       |
 --                       +-> drive_gain_stage -> clip_stage -+-> distortion
 --                       +-> soft_clip ----------------------+   mux (SW0, SW1)
@@ -54,12 +54,26 @@
 --   runs all the time, so its envelope is ready when it's switched on. It
 --   adds 4 clocks to every path, which the blocks after don't notice (they
 --   act on valid).
+--
+-- Compressor (effect #10): evens out the level. Loud notes are turned down
+-- above a threshold by a ratio (4:1: 4 dB more in, 1 dB more out), then
+-- everything is turned back up by the make-up gain, so quiet picking comes
+-- up and a dying note seems to ring longer (sustain). Its own peak follower
+-- (attack 5.3 ms, release 171 ms); the gain curve in log2 units (a
+-- leading-one search and two 64-entry tables). After the gate (the gate's
+-- shut notes stay shut: make-up would turn the hiss up) and before the
+-- distortion (an even level into the clip). Design and model:
+-- model/compressor_model.py.
+--   compressor (PC only: no switch left) on -> compressed, off -> passed
+--   straight through. Off at power-up and while the switches are in
+--   charge. Runs all the time; adds 10 clocks when on. Its gain-reduction
+--   meter goes to ctrl_regs (register 0x19) for the web app.
 
 -- Distortion (effects #2 hard, #3 soft), two kinds:
 --   hard: drive_gain_stage (a gain_stage, g_drive_gain) pushes the signal
 --         into clip_stage (hard_clip_stage, g_threshold).
 --   soft: soft_clip (soft_clip_stage, a tanh lookup table, drive
---         g_soft_drive). Fed straight from the gate mux: a gain_stage in front
+--         g_soft_drive). Fed straight from the comp mux: a gain_stage in front
 --         would itself hard-clip at full scale.
 -- The mux picks one, from two on/off bits that ctrl_regs gives (from the
 -- switches, or from the PC once it takes control; see UART below):
@@ -178,6 +192,14 @@
 -- x 2**23 / 4 (the register is the open level / 4), and 32768 / (the fade
 -- in samples) (g falls from 1.0 = 32768 by this step each sample), each
 -- rounded: 2097 and 16. Close is half the open level, inside noise_gate.
+-- g_comp_threshold_dbfs (real, dBFS, -192 .. 0), g_comp_ratio (real, 1.0
+-- and up; 1.0 = no compression, 1000.0 = a limiter) and g_comp_makeup_db
+-- (real, 0 .. +24) are the power-up compressor settings, registers 0x16 ..
+-- 0x18 (defaults -24 dBFS, 4:1, +6 dB). In log2 units x 1024 (1 unit =
+-- 20 log10(2) = 6.0206 dB): threshold and make-up = round(dB / 6.0206 x
+-- 1024), -4082 and 1020; the ratio as the slope 1 - 1/ratio in Q0.16 =
+-- round((1 - 1/ratio) x 65536), at most 65535: 49152. The same sums as
+-- threshold_reg, slope_reg and makeup_reg in the model (and fx.py).
 --
 -- Test tone: g_test_tone = true sends tone_gen's 1 kHz, -20 dBFS sine
 -- straight to i2s_tx instead of the audio path, to check the DAC and line
@@ -192,12 +214,14 @@
 --   time, 0x07 delay feedback, 0x08 delay mix, 0x09 .. 0x0D mod delay
 --   rate, base, depth, feedback and mix, 0x10 live state, 0x11 .. 0x13
 --   reverb feedback, damp and mix, 0x14 gate threshold, 0x15 gate fade,
---   0x7F version).
+--   0x16 .. 0x18 compressor threshold, slope and make-up, 0x19 gain
+--   reduction, 0x7F version).
 -- ctrl_regs gives the effects their on/off bits (the switches while
 -- register 0x00 bit 7 is '0', which is how it starts; the PC's bits once
--- it sets bit 7; the mod delay, the delay, the reverb and the gate have no
--- switch, so only the PC turns them on) and their settings (gains,
--- threshold, tremolo, mod delay, delay, reverb, gate). With no PC commands the pedal
+-- it sets bit 7; the mod delay, the delay, the reverb, the gate and the
+-- compressor have no switch, so only the PC turns them on) and their
+-- settings (gains, threshold, tremolo, mod delay, delay, reverb, gate,
+-- compressor). With no PC commands the pedal
 -- behaves exactly as with the switches and generics alone.
 -- PC side: model/fx.py (write / read / status). Protocol and register map:
 -- docs/uart.md section 5. g_uart_clks_per_bit = s_clk / baud rate: 853 for
@@ -236,7 +260,10 @@ entity top is
         g_reverb_damp         : real                                  := 0.2;     -- 0.0 bright .. 0.4 dark
         g_reverb_mix          : real                                  := 0.25;    -- 0.0 dry only .. 1.0 reverb only
         g_gate_threshold_dbfs : real                                  := -60.0;   -- gate open level, dBFS (-126 .. -30)
-        g_gate_fade_ms        : real                                  := 42.7     -- gate fade from 1 to 0 once shut, ms
+        g_gate_fade_ms        : real                                  := 42.7;    -- gate fade from 1 to 0 once shut, ms
+        g_comp_threshold_dbfs : real                                  := -24.0;   -- compress above this, dBFS (-192 .. 0)
+        g_comp_ratio          : real                                  := 4.0;     -- 4:1; 1.0 = none, 1000.0 = limiter
+        g_comp_makeup_db      : real                                  := 6.0      -- turn back up after, dB (0 .. +24)
     );
     port (
         clk100mhz     : in    std_logic; -- 100 MHz board clock (E3)
@@ -416,7 +443,19 @@ architecture rtl of top is
     -- noise_gate -> the gate mux.
     signal s_gate_sample       : signed(23 downto 0);
     signal s_gate_sample_valid : std_logic;
-    -- The gate mux -> the distortion's three inputs ("in": what the effects
+    -- The gate mux -> the compressor and the comp mux.
+    signal s_gated_sample       : signed(23 downto 0);
+    signal s_gated_sample_valid : std_logic;
+    -- ctrl_regs <-> the compressor.
+    signal s_fx_comp             : std_logic;             -- '1' = compressor on
+    signal s_comp_threshold      : signed(15 downto 0);   -- log2 units x 1024, 0 or below
+    signal s_comp_slope          : unsigned(15 downto 0); -- 1 - 1/ratio, Q0.16
+    signal s_comp_makeup         : unsigned(11 downto 0); -- log2 units x 1024, 0 .. +24 dB
+    signal s_comp_gain_reduction : unsigned(15 downto 0); -- the meter, to ctrl_regs (0x19)
+    -- compressor -> the comp mux.
+    signal s_comp_sample       : signed(23 downto 0);
+    signal s_comp_sample_valid : std_logic;
+    -- The comp mux -> the distortion's three inputs ("in": what the effects
     -- get in).
     signal s_in_sample       : signed(23 downto 0);
     signal s_in_sample_valid : std_logic;
@@ -480,6 +519,23 @@ begin
             sample_out_valid => s_gate_sample_valid
         );
 
+    -- Compressor: evens out the level after the gate. Threshold, slope and
+    -- make-up from ctrl_regs; the gain-reduction meter back to it. Attack and
+    -- release are fixed: compressor's generics, at their defaults.
+    compressor : entity work.compressor
+        port map (
+            clk              => s_clk,
+            reset            => s_reset,
+            sample_in        => s_gated_sample,
+            sample_in_valid  => s_gated_sample_valid,
+            threshold        => s_comp_threshold,
+            slope            => s_comp_slope,
+            makeup           => s_comp_makeup,
+            gain_reduction   => s_comp_gain_reduction,
+            sample_out       => s_comp_sample,
+            sample_out_valid => s_comp_sample_valid
+        );
+
     -- Distortion, part 1, drive: a gain (s_drive_gain from ctrl_regs) that
     -- pushes the signal up into the clip. Default x2.0 (g_drive_gain).
     drive_gain_stage : entity work.gain_stage
@@ -507,7 +563,7 @@ begin
         );
 
     -- Soft clip: tanh lookup table, drive g_soft_drive. Fed straight from
-    -- the gate mux (no gain_stage in front, which would hard-clip at full
+    -- the comp mux (no gain_stage in front, which would hard-clip at full
     -- scale).
     soft_clip : entity work.soft_clip_stage
         generic map (
@@ -693,7 +749,9 @@ begin
     -- to the 16-bit register formats (dropping n fraction bits = / 2**n; the
     -- reals scaled and rounded: gains 0..1 x 32768 = Q1.15, rates = step /
     -- 256, ms x 48 = samples, samples x 32 = UQ11.5; the gate's dBFS -> the
-    -- open level / 4, its ms -> 32768 / samples).
+    -- open level / 4, its ms -> 32768 / samples; the compressor's dB ->
+    -- log2 units x 1024 (/ 6.0206 dB, no 10 ** here: the compressor works in
+    -- logs), its ratio -> the slope 1 - 1/ratio x 65536, at most 65535).
     ctrl_stage : entity work.ctrl_regs
         generic map (
             g_default_out_gain        => g_gain / 2 ** 2,
@@ -713,47 +771,55 @@ begin
             g_default_reverb_damp     => integer(round(g_reverb_damp * 32768.0)),
             g_default_reverb_mix      => integer(round(g_reverb_mix * 32768.0)),
             g_default_gate_threshold  => integer(round(10.0 ** (g_gate_threshold_dbfs / 20.0) * 2.0 ** 23 / 4.0)),
-            g_default_gate_fade       => integer(round(32768.0 / (g_gate_fade_ms / 1000.0 * 48000.0)))
+            g_default_gate_fade       => integer(round(32768.0 / (g_gate_fade_ms / 1000.0 * 48000.0))),
+            g_default_comp_threshold  => integer(round(g_comp_threshold_dbfs / (20.0 * log10(2.0)) * 1024.0)),
+            g_default_comp_slope      => minimum(65535, integer(round((1.0 - 1.0 / g_comp_ratio) * 65536.0))),
+            g_default_comp_makeup     => integer(round(g_comp_makeup_db / (20.0 * log10(2.0)) * 1024.0))
         )
         port map (
-            clk               => s_clk,
-            reset             => s_reset,
-            reg_addr          => s_cmd_reg_addr,
-            reg_data          => s_cmd_reg_data,
-            reg_write         => s_cmd_reg_write,
-            sw_distortion     => s_distortion,
-            sw_soft           => s_soft_select,
-            sw_tremolo        => s_tremolo,
-            sw_tone           => s_tone,
-            reg_addr_valid    => s_ctrl_addr_valid,
-            reg_addr_writable => s_ctrl_addr_writable,
-            reg_rdata         => s_ctrl_rdata,
-            fx_distortion     => s_fx_distortion,
-            fx_soft           => s_fx_soft,
-            fx_tremolo        => s_fx_tremolo,
-            fx_tone           => s_fx_tone,
-            out_gain          => s_out_gain,
-            drive_gain        => s_drive_gain,
-            threshold         => s_threshold,
-            tremolo_depth     => s_tremolo_depth,
-            tremolo_step      => s_tremolo_step,
-            fx_delay          => s_fx_delay,
-            delay_samples     => s_delay_samples,
-            delay_feedback    => s_delay_feedback,
-            delay_mix         => s_delay_mix,
-            fx_mod            => s_fx_mod,
-            mod_step          => s_mod_step,
-            mod_base          => s_mod_base,
-            mod_depth         => s_mod_depth,
-            mod_feedback      => s_mod_feedback,
-            mod_mix           => s_mod_mix,
-            fx_reverb         => s_fx_reverb,
-            reverb_feedback   => s_reverb_feedback,
-            reverb_damp       => s_reverb_damp,
-            reverb_mix        => s_reverb_mix,
-            fx_gate           => s_fx_gate,
-            gate_threshold    => s_gate_threshold,
-            gate_fade         => s_gate_fade
+            clk                 => s_clk,
+            reset               => s_reset,
+            reg_addr            => s_cmd_reg_addr,
+            reg_data            => s_cmd_reg_data,
+            reg_write           => s_cmd_reg_write,
+            sw_distortion       => s_distortion,
+            sw_soft             => s_soft_select,
+            sw_tremolo          => s_tremolo,
+            sw_tone             => s_tone,
+            reg_addr_valid      => s_ctrl_addr_valid,
+            reg_addr_writable   => s_ctrl_addr_writable,
+            reg_rdata           => s_ctrl_rdata,
+            fx_distortion       => s_fx_distortion,
+            fx_soft             => s_fx_soft,
+            fx_tremolo          => s_fx_tremolo,
+            fx_tone             => s_fx_tone,
+            out_gain            => s_out_gain,
+            drive_gain          => s_drive_gain,
+            threshold           => s_threshold,
+            tremolo_depth       => s_tremolo_depth,
+            tremolo_step        => s_tremolo_step,
+            fx_delay            => s_fx_delay,
+            delay_samples       => s_delay_samples,
+            delay_feedback      => s_delay_feedback,
+            delay_mix           => s_delay_mix,
+            fx_mod              => s_fx_mod,
+            mod_step            => s_mod_step,
+            mod_base            => s_mod_base,
+            mod_depth           => s_mod_depth,
+            mod_feedback        => s_mod_feedback,
+            mod_mix             => s_mod_mix,
+            fx_reverb           => s_fx_reverb,
+            reverb_feedback     => s_reverb_feedback,
+            reverb_damp         => s_reverb_damp,
+            reverb_mix          => s_reverb_mix,
+            fx_gate             => s_fx_gate,
+            gate_threshold      => s_gate_threshold,
+            gate_fade           => s_gate_fade,
+            fx_comp             => s_fx_comp,
+            comp_threshold      => s_comp_threshold,
+            comp_slope          => s_comp_slope,
+            comp_makeup         => s_comp_makeup,
+            comp_gain_reduction => s_comp_gain_reduction
         );
 
     -- Reset synchroniser: two flip-flops on s_clk.
@@ -798,14 +864,22 @@ begin
 
     -- Gate mux, from ctrl_regs' bit (PC only): on -> the gate's output; off
     -- -> i2s_rx's, straight through. Sample and valid switch together. Its
-    -- output feeds all three distortion paths, dry included.
-    s_in_sample       <= s_gate_sample when s_fx_gate = '1' else
-                         s_rx_sample;
-    s_in_sample_valid <= s_gate_sample_valid when s_fx_gate = '1' else
-                         s_rx_sample_valid;
+    -- output feeds the compressor and the comp mux.
+    s_gated_sample       <= s_gate_sample when s_fx_gate = '1' else
+                            s_rx_sample;
+    s_gated_sample_valid <= s_gate_sample_valid when s_fx_gate = '1' else
+                            s_rx_sample_valid;
+
+    -- Comp mux, from ctrl_regs' bit (PC only): on -> the compressor's output;
+    -- off -> the gate mux's, straight through. Its output feeds all three
+    -- distortion paths, dry included.
+    s_in_sample       <= s_comp_sample when s_fx_comp = '1' else
+                         s_gated_sample;
+    s_in_sample_valid <= s_comp_sample_valid when s_fx_comp = '1' else
+                         s_gated_sample_valid;
 
     -- Distortion mux, from ctrl_regs' bits (switch or PC): distortion off ->
-    -- dry, straight from the gate mux (soft ignored); distortion on -> soft picks
+    -- dry, straight from the comp mux (soft ignored); distortion on -> soft picks
     -- soft clip ('1') or hard clip ('0'). Sample and valid switch together.
     -- The paths have different delays (hard 2 clocks, soft 3, dry 0); that's
     -- fine, the blocks after only act on valid.

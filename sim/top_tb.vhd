@@ -92,9 +92,26 @@
 --                plays expected_out(the model's gated value): checks that
 --                the drive gain and the soft clip take the gate mux's
 --                output too, not i2s_rx's.
+--              11 compressor: all switches '0' (dry), threshold -40 dBFS,
+--                ratio 8:1, make-up +3 dB (c_comp_*: registers -6803,
+--                57344 and 510, through top's dB -> log2 units and ratio
+--                -> slope conversions; not top's defaults, so a missed
+--                conversion shows). The PC turns it on: control 0x0280
+--                (PC control + compressor). comp_model watches the
+--                compressor's real input (s_gated_sample: the gate is off,
+--                so it is i2s_rx's), runs a bit-exact model (as
+--                compressor_tb: envelope, log2, gain curve, exp2,
+--                gain_stage with the 21-bit gain), checks every compressor
+--                output and its gain_reduction (the meter) in place, and
+--                records each frame's value. At the DAC: dry, then the
+--                model's value, then dry after the button, as in mode 5.
+--                The compressor runs from reset, so its envelope is already
+--                up when it's switched on.
 --              In every mode: the reverb settings ctrl_regs sends out equal
---              top's generics x 2**15 (27525, 6554, 8192), and the gate's
---              top's dBFS and ms converted (20972, 68).
+--              top's generics x 2**15 (27525, 6554, 8192), the gate's
+--              top's dBFS and ms converted (20972, 68), and the
+--              compressor's top's dB and ratio converted (-6803, 57344,
+--              510).
 --              SW2 and SW3 are '0' in the other modes, so those still check
 --              exact output.
 --   ADC model  CS5343 on ad_mclk / ad_lrck / ad_sclk / ad_sdout: drives sdout
@@ -129,10 +146,12 @@
 --      button. Chorus: the same, plus the sweep really moved (several
 --      whole-sample delays and non-zero fractions seen). Reverb: frames
 --      that differ from dry, every reverb output checked in place, dry
---      after the button. Gate: the same, plus the model's gate opened. So each path is exercised through the real chain.
+--      after the button. Gate: the same, plus the model's gate opened.
+--      Compressor: the same, plus the model's gain reduction went above 0.
+--      So each path is exercised through the real chain.
 --   7. UART commands (g_uart_clks_per_bit 16), through uart, cmd_decoder
 --      and ctrl_regs: soon after lock the PC model sends, back-to-back:
---      read version (0xFF) -> ACK 0x00 0x06; read live state (0x90) -> ACK
+--      read version (0xFF) -> ACK 0x00 0x07; read live state (0x90) -> ACK
 --      + SW3 in bit 8, the effects and switches in bits 0..6 (effects =
 --      switches, since the PC has not taken control); read an unknown
 --      register (0xC0) -> NAK; read tremolo depth (0x84) -> ACK 0x40 0x00
@@ -142,7 +161,8 @@
 --      tremolo on (mode 3). Modes 5 .. 8 only: then write control
 --      (0x00) -> ACK: 0x0090 turns the delay on (5), 0x00A0 the mod delay
 --      (6), 0x00C0 the reverb (7), 0x0180 the gate (8), 0x0181 the gate
---      + hard clip (9), 0x0183 the gate + soft clip (10).
+--      + hard clip (9), 0x0183 the gate + soft clip (10), 0x0280 the
+--      compressor (11).
 --      In the other modes control is
 --      never written, so the switches still decide and checks 4..6 still
 --      hold. Checked before the final report.
@@ -155,7 +175,7 @@
 -- Run Behavioral Simulation (Vivado compiles the Clocking Wizard's model).
 -- For the other runs, set g_mode=1 (hard), 2 (soft), 3 (tremolo), 4
 -- (tone), 5 (delay), 6 (chorus), 7 (reverb), 8 (noise gate), 9 (gate +
--- hard clip) or 10 (gate + soft clip) in the
+-- hard clip), 10 (gate + soft clip) or 11 (compressor) in the
 -- simulation settings (Generics/Parameters). xsim CLI: xelab top_tb
 -- -L unisim -generic_top g_mode=2 (the .bat launcher splits "x=y", so put
 -- the xelab arguments in a file and pass -f file).
@@ -168,7 +188,7 @@ library ieee;
 
 entity top_tb is
     generic (
-        g_mode : natural range 0 to 10 := 0 -- 0 dry, 1 hard clip, 2 soft clip, 3 tremolo, 4 tone filter, 5 delay, 6 chorus, 7 reverb, 8 noise gate, 9 gate + hard, 10 gate + soft
+        g_mode : natural range 0 to 11 := 0 -- 0 dry, 1 hard clip, 2 soft clip, 3 tremolo, 4 tone filter, 5 delay, 6 chorus, 7 reverb, 8 noise gate, 9 gate + hard, 10 gate + soft, 11 compressor
     );
 end entity top_tb;
 
@@ -222,6 +242,12 @@ architecture sim of top_tb is
     constant c_gate_release  : natural := 10;
     constant c_gate_hold     : natural := 2400;
     constant c_gate_up       : natural := 512;
+    constant c_comp_th_dbfs  : real    := -40.0;                         -- compressor threshold, dBFS (not the default -24)
+    constant c_comp_ratio    : real    := 8.0;                           -- compressor ratio (not the default 4)
+    constant c_comp_mk_db    : real    := 3.0;                           -- compressor make-up, dB (not the default 6)
+    constant c_comp_th_q     : integer := -6803;                         -- -40 / 6.0206 x 1024 = -6803.3, rounded (threshold_reg)
+    constant c_comp_slope_q  : integer := 57344;                         -- (1 - 1/8) x 65536 (slope_reg)
+    constant c_comp_mk_q     : integer := 510;                           -- 3 / 6.0206 x 1024 = 510.2, rounded (makeup_reg)
 
     -- The reverb's comb and all-pass lengths (reverb_stage's constants).
 
@@ -501,6 +527,12 @@ architecture sim of top_tb is
     signal n_gate_checked : natural := 0;     -- noise_gate outputs checked in place
     signal gate_opened    : boolean := false; -- the model's gate left closed
 
+    -- Mode 11: the same for the compressor, and whether it turned down.
+    signal comp_in        : t_sent  := (others => c_no_frame);
+    signal comp_out       : t_sent  := (others => c_no_frame);
+    signal n_comp_checked : natural := 0;     -- compressor outputs checked in place
+    signal comp_reduced   : boolean := false; -- the model's gain reduction went above 0
+
 begin
 
     clk100mhz <= not clk100mhz after c_clk100_period / 2;
@@ -541,7 +573,10 @@ begin
             g_reverb_damp         => c_reverb_damp,
             g_reverb_mix          => c_reverb_mix,
             g_gate_threshold_dbfs => c_gate_dbfs,
-            g_gate_fade_ms        => c_gate_fade_ms
+            g_gate_fade_ms        => c_gate_fade_ms,
+            g_comp_threshold_dbfs => c_comp_th_dbfs,
+            g_comp_ratio          => c_comp_ratio,
+            g_comp_makeup_db      => c_comp_mk_db
         )
         port map (
             clk100mhz     => clk100mhz,
@@ -585,6 +620,10 @@ begin
                 byte_v := x"A0";                               -- control = PC + mod delay
             elsif (n = 20 and g_mode = 7) then
                 byte_v := x"C0";                               -- control = PC + reverb
+            elsif (n = 19 and g_mode = 11) then
+                byte_v := x"02";                               -- control = PC + compressor (bit 9: the high byte)
+            elsif (n = 20 and g_mode = 11) then
+                byte_v := x"80";
             elsif (n = 19 and g_mode >= 8) then
                 byte_v := x"01";                               -- control = PC + gate (bit 8: the high byte)
             elsif (n = 20 and g_mode = 8) then
@@ -641,7 +680,7 @@ begin
         (
             x"06",
             x"00",
-            x"06",                                                                                -- version: ACK, 6
+            x"07",                                                                                -- version: ACK, 7
             x"06",
             "0000000" & tone_sw,
             live,                                                                                 -- live: ACK, value
@@ -1180,7 +1219,7 @@ begin
                    & integer'image(c_gate_th_q) & ", " & integer'image(c_gate_fade_q)
             severity failure;
 
-        if (g_mode < 8) then
+        if (g_mode < 8 or g_mode > 10) then
             wait;
         end if;
 
@@ -1264,6 +1303,207 @@ begin
         end loop;
 
     end process gate_model;
+
+    -- Every mode: the compressor settings ctrl_regs sends out are top's dB
+    -- and ratio generics converted (checks top's maths and the wiring).
+    -- Mode 11: the compressor model, on top's own clock and reset, fed with
+    -- the compressor's real input (the gate mux's output). Per sample, as
+    -- comp_fixed in model/compressor_model.py and compressor_tb:
+    --   a = |x| << 8; env += (a - env) >> 8 if a > env, else >> 13 (floor)
+    --   level = log2 of env >> 8: (p - 23) x 1024 + LOG2_TABLE(i), p the
+    --     leading 1, i the 6 bits below it; -23 x 1024 if 0
+    --   over = max(level - threshold, 0); red = (over x slope) >> 16
+    --   g = exp2(makeup - red): w = floor(v / 1024), m = EXP2_TABLE(bits
+    --     9 .. 4), m << w or m >> -w
+    --   out = gain_stage(x, g) with the 21-bit gain
+    -- Reset: env back to 0. Checks every compressor output and its
+    -- gain_reduction in place (as gate_model: a sample caught by the
+    -- button's reset may come out or not), and records each frame's in /
+    -- out for the DAC.
+    comp_model : process is
+
+        alias s_clk     is << signal .top_tb.dut.s_clk : std_logic >>;
+        alias s_reset   is << signal .top_tb.dut.s_reset : std_logic >>;
+        alias c_in      is << signal .top_tb.dut.s_gated_sample : signed(23 downto 0) >>;
+        alias c_in_vld  is << signal .top_tb.dut.s_gated_sample_valid : std_logic >>;
+        alias c_out     is << signal .top_tb.dut.s_comp_sample : signed(23 downto 0) >>;
+        alias c_out_vld is << signal .top_tb.dut.s_comp_sample_valid : std_logic >>;
+        alias c_red     is << signal .top_tb.dut.s_comp_gain_reduction : unsigned(15 downto 0) >>;
+        alias c_th      is << signal .top_tb.dut.s_comp_threshold : signed(15 downto 0) >>;
+        alias c_slope   is << signal .top_tb.dut.s_comp_slope : unsigned(15 downto 0) >>;
+        alias c_mk      is << signal .top_tb.dut.s_comp_makeup : unsigned(11 downto 0) >>;
+
+        type t_table is array (0 to 63) of integer;
+
+        variable log2_tab  : t_table;
+        variable exp2_tab  : t_table;
+        variable env       : signed(33 downto 0) := (others => '0'); -- Q1.23 + 8 fraction bits
+        variable a         : signed(33 downto 0);
+        variable d         : signed(33 downto 0);
+        variable x         : integer;
+        variable e         : natural;
+        variable p         : natural;
+        variable level     : integer;
+        variable over      : integer;
+        variable red       : integer;
+        variable v         : integer;
+        variable w         : integer;
+        variable gain      : integer;
+        variable prod      : signed(44 downto 0);
+        variable y         : integer;
+        variable pending   : boolean             := false;           -- an output is due
+        variable pending_y : integer;
+        variable pending_r : integer;
+        variable n         : natural             := 0;
+
+        -- d >> k rounded down, as Python's >> ("/" on signed rounds towards 0).
+
+        function floor_shift (
+            dd : signed(33 downto 0);
+            k  : natural
+        ) return signed is
+
+            constant c_div : signed(33 downto 0) := to_signed(2 ** k, 34);
+            variable q     : signed(33 downto 0);
+
+        begin
+
+            q := dd / c_div;
+
+            if (dd < 0 and (dd rem c_div) /= 0) then
+                q := q - 1;
+            end if;
+
+            return q;
+
+        end function floor_shift;
+
+    begin
+
+        -- The tables, from their definitions (as compressor_tb).
+        for i in 0 to 63 loop
+
+            log2_tab(i) := integer(round(log2(1.0 + (real(i) + 0.5) / 64.0) * 1024.0));
+            exp2_tab(i) := integer(round(2.0 ** ((real(i) + 0.5) / 64.0) * 32768.0));
+
+        end loop;
+
+        -- Every mode: the settings, once top is out of reset.
+        wait until led_locked = '1';
+        wait until rising_edge(s_clk) and s_reset = '0';
+        assert to_integer(c_th) = c_comp_th_q and to_integer(c_slope) = c_comp_slope_q
+               and to_integer(c_mk) = c_comp_mk_q
+            report "compressor settings from ctrl_regs: threshold " & integer'image(to_integer(c_th))
+                   & ", slope " & integer'image(to_integer(c_slope)) & ", make-up "
+                   & integer'image(to_integer(c_mk)) & "; expected " & integer'image(c_comp_th_q)
+                   & ", " & integer'image(c_comp_slope_q) & ", " & integer'image(c_comp_mk_q)
+            severity failure;
+
+        if (g_mode /= 11) then
+            wait;
+        end if;
+
+        loop
+
+            wait until rising_edge(s_clk);
+
+            -- The compressor's output and meter, against the model.
+            if (c_out_vld = '1') then
+                assert pending
+                    report "compressor: output with no input to match"
+                    severity failure;
+                assert to_integer(c_out) = pending_y
+                    report "compressor output " & integer'image(to_integer(c_out)) & ", model "
+                           & integer'image(pending_y)
+                    severity failure;
+                assert to_integer(c_red) = pending_r
+                    report "compressor gain_reduction " & integer'image(to_integer(c_red))
+                           & ", model " & integer'image(pending_r)
+                    severity failure;
+                pending        := false;
+                n              := n + 1;
+                n_comp_checked <= n;
+            end if;
+
+            -- The model steps on this edge, like the DUT.
+            if (s_reset = '1') then
+                env := (others => '0');
+            elsif (c_in_vld = '1') then
+                x := to_integer(c_in);
+
+                -- 1-2. the envelope
+                a := shift_left(to_signed(abs x, 34), 8);
+                d := a - env;
+
+                if (a > env) then
+                    env := env + floor_shift(d, 8);
+                else
+                    env := env + floor_shift(d, 13);
+                end if;
+
+                -- 3. the level (env >= 0, so "/" is the floor)
+                e := to_integer(env / to_signed(256, 34));
+
+                if (e = 0) then
+                    level := -23 * 1024;
+                else
+                    p := 0;
+
+                    for b in 23 downto 0 loop
+
+                        if (e >= 2 ** b) then
+                            p := b;
+                            exit;
+                        end if;
+
+                    end loop;
+
+                    level := (p - 23) * 1024 + log2_tab(((e * 64) / 2 ** p) mod 64);
+                end if;
+
+                -- 4. the curve
+                over := maximum(level - c_comp_th_q, 0);
+                red  := to_integer((to_unsigned(over, 17) * to_unsigned(c_comp_slope_q, 16))
+                                   / to_unsigned(65536, 33));
+                if (red > 0) then
+                    comp_reduced <= true;
+                end if;
+
+                -- 5. exp2 and the gain (21 bits), as gain_stage
+                v := c_comp_mk_q - red;
+                w := (v - v mod 1024) / 1024;
+
+                if (w >= 0) then
+                    gain := exp2_tab((v mod 1024) / 16) * 2 ** w;
+                elsif (-w > 20) then
+                    gain := 0;
+                else
+                    gain := exp2_tab((v mod 1024) / 16) / 2 ** (-w);
+                end if;
+
+                prod := to_signed(x, 24) * to_signed(gain, 21) + to_signed(2 ** 14, 45);
+                prod := shift_right(prod, 15);
+
+                if (prod > 2 ** 23 - 1) then
+                    y := 2 ** 23 - 1;
+                elsif (prod < -(2 ** 23)) then
+                    y := -(2 ** 23);
+                else
+                    y := to_integer(prod);
+                end if;
+
+                pending   := true;
+                pending_y := y;
+                pending_r := red;
+                if (adc_frame >= 0 and adc_frame <= c_frames + 2) then
+                    comp_in(adc_frame)  <= x;
+                    comp_out(adc_frame) <= y;
+                end if;
+            end if;
+
+        end loop;
+
+    end process comp_model;
 
     -- 1. The MMCM must lock; the button is pressed at frame c_press_at.
     board : process is
@@ -1477,6 +1717,9 @@ begin
                 elsif (g_mode = 7) then
                     fx_in  := reverb_in(src);
                     fx_out := reverb_out(src);
+                elsif (g_mode = 11) then
+                    fx_in  := comp_in(src);
+                    fx_out := comp_out(src);
                 else
                     fx_in  := gate_in(src);
                     fx_out := gate_out(src);
@@ -1599,7 +1842,23 @@ begin
                 report "coverage: " & integer'image(runs) & " pass-through stretch(es), "
                        & integer'image(n_pass) & " frames checked"
                 severity failure;
-            if (g_mode >= 8) then
+            if (g_mode = 11) then
+                -- 6. Compressor: the compressed signal reached the DAC,
+                -- every compressor output (and the meter) matched the model
+                -- in place, the model really turned down, and dry again
+                -- after the button.
+                assert n_echo > 10 and n_comp_checked > c_frames - 10 and n_after > 5 and comp_reduced
+                    report "compressor coverage: " & integer'image(n_echo) & " frames changed, "
+                           & integer'image(n_comp_checked) & " compressor outputs checked, "
+                           & integer'image(n_after) & " dry after the button, reduced "
+                           & boolean'image(comp_reduced)
+                    severity failure;
+                report "COMPRESSOR run: " & integer'image(n_pass) & " frames exact at the DAC, in "
+                       & integer'image(runs) & " stretches; " & integer'image(n_echo)
+                       & " changed, " & integer'image(n_after) & " dry after the button; "
+                       & integer'image(n_comp_checked) & " compressor outputs checked in place"
+                    severity note;
+            elsif (g_mode >= 8) then
                 -- 6. Gate (+ hard / soft clip in 9 / 10): the gated signal (still ramping up) reached the
                 -- DAC, every noise_gate output matched the model in place,
                 -- the model's gate opened, and dry again after the button.
