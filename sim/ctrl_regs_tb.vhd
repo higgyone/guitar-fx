@@ -13,10 +13,12 @@
 --      mod base 1536 (1 ms), mod depth 7680 (5 ms), mod feedback and mix
 --      16384 (0.5); reverb feedback 27525 (0.84), damp 6554 (0.2), mix
 --      8192 (0.25); gate threshold 2097 (-60 dBFS), fade step 16 (42.7
---      ms). PC control off: fx_* follow the switches.
---   2. Address decode: 0x00..0x0D and 0x11..0x15 valid + writable; 0x10
---      and 0x7F valid, read only; every other number not valid (0x0E and
---      0x0F included). The read flag (bit 7) is ignored: 0x81 answers like
+--      ms); compressor threshold -4082 (-24 dBFS, reads back 0xF00E),
+--      slope 49152 (4:1), make-up 1020 (+6 dB). PC control off: fx_*
+--      follow the switches.
+--   2. Address decode: 0x00..0x0D and 0x11..0x18 valid + writable; 0x10,
+--      0x19 and 0x7F valid, read only; every other number not valid (0x0E
+--      and 0x0F included). The read flag (bit 7) is ignored: 0x81 answers like
 --      0x01.
 --   3. Writes: each register stores reg_data, reads it back, and its output
 --      changes to the converted value. Depth 0x8000 (1.0) and 0xFFFF must
@@ -32,19 +34,31 @@
 --      positive (no clamp here: reverb_stage clamps).
 --      Gate registers: threshold and fade step pass straight through,
 --      0, 0x8000 and 0xFFFF included (16 bits in, 16 bits out).
---   4. A write pulse to a read-only or unknown address changes nothing.
+--      Compressor: the threshold is signed (0xE815 = -6123, 0x8000 =
+--      -32768, 0x7FFF = +32767), the slope unsigned (0, 0xFFFF); make-up
+--      clamp: 0x0FFF, 1 and 0 pass, 0x1000, 0x8000 and 0xFFFF give 0xFFF
+--      and read back as written. 0x19 reads comp_gain_reduction (0, 1234,
+--      0xFFFF), whatever is written to it.
+--   4. A write pulse to a read-only or unknown address changes nothing
+--      (0x19 included).
 --   5. Switches vs PC: control bit 7 = 0 -> fx_* = switches (all 16
 --      combinations), fx_delay, fx_mod, fx_reverb and fx_gate '0' even
---      with control bits 4..6 and 8 set (no switch); bit 7 = 1 -> fx_* =
---      control bits 0..6 and 8, whatever the switches do. The live-state
---      register 0x10 matches every time (bits 0..3 fx_*, 4..6 SW0..SW2, 7
---      PC control, 8 SW3, 9 fx_delay, 10 fx_mod, 11 fx_reverb, 12
---      fx_gate).
---   6. Version at 0x7F = g_version (the default, 6).
---   7. Every writable register gets its own value, then all 19 are read
+--      with control bits 4..6, 8 and 9 set (no switch); fx_comp too; bit
+--      7 = 1 -> fx_* = control bits 0..6, 8 and 9, whatever the switches
+--      do. The live-state register 0x10 matches every time (bits 0..3
+--      fx_*, 4..6 SW0..SW2, 7 PC control, 8 SW3, 9 fx_delay, 10 fx_mod, 11
+--      fx_reverb, 12 fx_gate, 13 fx_comp).
+--   6. Version at 0x7F = g_version (the default, 7).
+--   7. Every writable register gets its own value, then all 22 are read
 --      back: a write that lands in the wrong register (a case number off
---      by one in write_proc) shows up here.
+--      by one in write_proc) shows up here. The make-up's own value
+--      (0x2998) is over 0xFFF, so it also clamps there.
 --   8. Reset after writes brings the defaults back.
+--
+-- v7 (compressor) checked against nine mutations of ctrl_regs, each fails
+-- (2026-12-17): the threshold default's sign flipped, no make-up clamp, a
+-- clamp on bit 12 only, fx_comp without bit 7, fx_comp from bit 8, live
+-- bit 13 missing, 0x19 writable, 0x18 written into the slope, version 6.
 --
 -- Run (repo root, PowerShell):
 --   ghdl -a --std=08 -Wall --workdir=$env:TEMP rtl/ctrl_regs.vhd sim/ctrl_regs_tb.vhd
@@ -99,6 +113,11 @@ architecture sim of ctrl_regs_tb is
     signal fx_gate           : std_logic;
     signal gate_threshold    : unsigned(15 downto 0);
     signal gate_fade         : unsigned(15 downto 0);
+    signal fx_comp           : std_logic;
+    signal comp_threshold    : signed(15 downto 0);
+    signal comp_slope        : unsigned(15 downto 0);
+    signal comp_makeup       : unsigned(11 downto 0);
+    signal comp_gain_reduct  : unsigned(15 downto 0)         := (others => '0'); -- driven here: the meter
 
 begin
 
@@ -106,44 +125,49 @@ begin
 
     dut : entity work.ctrl_regs
         port map (
-            clk               => clk,
-            reset             => reset,
-            reg_addr          => reg_addr,
-            reg_data          => reg_data,
-            reg_write         => reg_write,
-            sw_distortion     => sw_distortion,
-            sw_soft           => sw_soft,
-            sw_tremolo        => sw_tremolo,
-            sw_tone           => sw_tone,
-            reg_addr_valid    => reg_addr_valid,
-            reg_addr_writable => reg_addr_writable,
-            reg_rdata         => reg_rdata,
-            fx_distortion     => fx_distortion,
-            fx_soft           => fx_soft,
-            fx_tremolo        => fx_tremolo,
-            fx_tone           => fx_tone,
-            fx_mod            => fx_mod,
-            out_gain          => out_gain,
-            drive_gain        => drive_gain,
-            threshold         => threshold,
-            tremolo_depth     => tremolo_depth,
-            tremolo_step      => tremolo_step,
-            fx_delay          => fx_delay,
-            delay_samples     => delay_samples,
-            delay_feedback    => delay_feedback,
-            delay_mix         => delay_mix,
-            mod_step          => mod_step,
-            mod_base          => mod_base,
-            mod_depth         => mod_depth,
-            mod_feedback      => mod_feedback,
-            mod_mix           => mod_mix,
-            fx_reverb         => fx_reverb,
-            reverb_feedback   => reverb_feedback,
-            reverb_damp       => reverb_damp,
-            reverb_mix        => reverb_mix,
-            fx_gate           => fx_gate,
-            gate_threshold    => gate_threshold,
-            gate_fade         => gate_fade
+            clk                 => clk,
+            reset               => reset,
+            reg_addr            => reg_addr,
+            reg_data            => reg_data,
+            reg_write           => reg_write,
+            sw_distortion       => sw_distortion,
+            sw_soft             => sw_soft,
+            sw_tremolo          => sw_tremolo,
+            sw_tone             => sw_tone,
+            reg_addr_valid      => reg_addr_valid,
+            reg_addr_writable   => reg_addr_writable,
+            reg_rdata           => reg_rdata,
+            fx_distortion       => fx_distortion,
+            fx_soft             => fx_soft,
+            fx_tremolo          => fx_tremolo,
+            fx_tone             => fx_tone,
+            fx_mod              => fx_mod,
+            out_gain            => out_gain,
+            drive_gain          => drive_gain,
+            threshold           => threshold,
+            tremolo_depth       => tremolo_depth,
+            tremolo_step        => tremolo_step,
+            fx_delay            => fx_delay,
+            delay_samples       => delay_samples,
+            delay_feedback      => delay_feedback,
+            delay_mix           => delay_mix,
+            mod_step            => mod_step,
+            mod_base            => mod_base,
+            mod_depth           => mod_depth,
+            mod_feedback        => mod_feedback,
+            mod_mix             => mod_mix,
+            fx_reverb           => fx_reverb,
+            reverb_feedback     => reverb_feedback,
+            reverb_damp         => reverb_damp,
+            reverb_mix          => reverb_mix,
+            fx_gate             => fx_gate,
+            gate_threshold      => gate_threshold,
+            gate_fade           => gate_fade,
+            fx_comp             => fx_comp,
+            comp_threshold      => comp_threshold,
+            comp_slope          => comp_slope,
+            comp_makeup         => comp_makeup,
+            comp_gain_reduction => comp_gain_reduct
         );
 
     stimulus : process is
@@ -352,6 +376,32 @@ begin
 
         end procedure check_gate;
 
+        -- Checks the three compressor outputs.
+
+        procedure check_comp (
+            constant name   : in string;
+            constant th     : in integer;
+            constant slp    : in natural;
+            constant makeup : in natural
+        ) is
+        begin
+
+            wait for 1 ns;
+            assert comp_threshold = th
+                report name & ": comp_threshold " & integer'image(to_integer(comp_threshold))
+                       & ", expected " & integer'image(th)
+                severity failure;
+            assert comp_slope = slp
+                report name & ": comp_slope " & integer'image(to_integer(comp_slope))
+                       & ", expected " & integer'image(slp)
+                severity failure;
+            assert comp_makeup = makeup
+                report name & ": comp_makeup " & integer'image(to_integer(comp_makeup))
+                       & ", expected " & integer'image(makeup)
+                severity failure;
+
+        end procedure check_comp;
+
         -- Checks fx_* and the live-state register for given expected bits.
 
         procedure check_fx (
@@ -361,7 +411,8 @@ begin
             constant md         : in std_logic;
             constant pc         : in std_logic;
             constant rv         : in std_logic := '0'; -- fx_reverb (off unless given)
-            constant gt         : in std_logic := '0'  -- fx_gate (off unless given)
+            constant gt         : in std_logic := '0'; -- fx_gate (off unless given)
+            constant cp         : in std_logic := '0'  -- fx_comp (off unless given)
         ) is
 
             variable live : std_logic_vector(15 downto 0);
@@ -391,6 +442,10 @@ begin
                 report name & ": fx_gate " & std_logic'image(fx_gate)
                        & ", expected " & std_logic'image(gt)
                 severity failure;
+            assert fx_comp = cp
+                report name & ": fx_comp " & std_logic'image(fx_comp)
+                       & ", expected " & std_logic'image(cp)
+                severity failure;
             live :=
             (
                 0 => d,
@@ -406,6 +461,7 @@ begin
                 10 => md,
                 11 => rv,
                 12 => gt,
+                13 => cp,
                 others => '0'
             );
             check_read(16#10#, to_integer(unsigned(live)));
@@ -445,12 +501,17 @@ begin
         check_read(16#13#, 8192);
         check_read(16#14#, 2097);
         check_read(16#15#, 16);
+        check_read(16#16#, 16#F00E#);                                                                                  -- -4082, two's complement
+        check_read(16#17#, 49152);
+        check_read(16#18#, 1020);
+        check_read(16#19#, 0);                                                                                         -- the meter, as driven
         check_outputs("defaults", 1024, 65536, 2 ** 20,
                       16384, 1748 * 256);
         check_delay("defaults", 12000, 16384, 16384);
         check_mod("defaults", 87 * 256, 1536, 7680, 16384, 16384);
         check_reverb("defaults", 27525, 6554, 8192);
         check_gate("defaults", 2097, 16);
+        check_comp("defaults", -4082, 49152, 1020);
         report "1 defaults: ok"
             severity note;
 
@@ -462,7 +523,7 @@ begin
 
         end loop;
 
-        for a in 16#11# to 16#15# loop
+        for a in 16#11# to 16#18# loop
 
             check_addr(a, '1', '1');
             check_addr(16#80# + a, '1', '1');                                                                          -- read flag ignored
@@ -470,12 +531,14 @@ begin
         end loop;
 
         check_addr(16#10#, '1', '0');
+        check_addr(16#19#, '1', '0');
+        check_addr(16#99#, '1', '0');                                                                                  -- read of 0x19
         check_addr(16#7F#, '1', '0');
         check_addr(16#FF#, '1', '0');                                                                                  -- read of 0x7F
 
         for a in 0 to 127 loop
 
-            if (a > 13 and (a < 16#10# or a > 16#15#) and a /= 16#7F#) then
+            if (a > 13 and (a < 16#10# or a > 16#19#) and a /= 16#7F#) then
                 check_addr(a, '0', '0');
             end if;
 
@@ -616,6 +679,55 @@ begin
         write_reg(16#14#, 4000);
         write_reg(16#15#, 64);
         check_gate("gate 4000, 64", 4000, 64);
+        -- compressor: -36 dBFS (-6123 = 0xE815), 2:1, +12 dB (2041)
+        write_reg(16#16#, 16#E815#);
+        write_reg(16#17#, 32768);
+        write_reg(16#18#, 2041);
+        check_read(16#16#, 16#E815#);
+        check_read(16#17#, 32768);
+        check_read(16#18#, 2041);
+        check_comp("comp", -6123, 32768, 2041);
+        -- threshold: the whole signed range (0x7FFF stays positive)
+        write_reg(16#16#, 16#8000#);
+        check_comp("comp threshold 0x8000", -32768, 32768, 2041);
+        write_reg(16#16#, 16#7FFF#);
+        check_comp("comp threshold 0x7FFF", 32767, 32768, 2041);
+        write_reg(16#16#, 0);
+        check_comp("comp threshold 0", 0, 32768, 2041);
+        -- slope: 1:1 and inf:1
+        write_reg(16#17#, 0);
+        check_comp("comp slope 0", 0, 0, 2041);
+        write_reg(16#17#, 16#FFFF#);
+        check_comp("comp slope 0xFFFF", 0, 65535, 2041);
+        -- make-up clamp: 12 bits out; 0x1000 and above give 0xFFF, the
+        -- register keeps what was written
+        write_reg(16#18#, 16#0FFF#);
+        check_comp("make-up 0x0FFF", 0, 65535, 16#FFF#);
+        write_reg(16#18#, 16#1000#);
+        check_read(16#18#, 16#1000#);
+        check_comp("make-up 0x1000", 0, 65535, 16#FFF#);
+        write_reg(16#18#, 16#8000#);
+        check_read(16#18#, 16#8000#);
+        check_comp("make-up 0x8000", 0, 65535, 16#FFF#);
+        write_reg(16#18#, 16#FFFF#);
+        check_read(16#18#, 16#FFFF#);
+        check_comp("make-up 0xFFFF", 0, 65535, 16#FFF#);
+        write_reg(16#18#, 1);
+        check_comp("make-up 1", 0, 65535, 1);
+        write_reg(16#18#, 0);
+        check_comp("make-up 0", 0, 65535, 0);
+        -- the meter: 0x19 reads whatever the compressor drives
+        comp_gain_reduct <= to_unsigned(1234, 16);
+        check_read(16#19#, 1234);
+        comp_gain_reduct <= (others => '1');
+        check_read(16#19#, 16#FFFF#);
+        comp_gain_reduct <= to_unsigned(16#0A5A#, 16);
+        check_read(16#19#, 16#0A5A#);
+        -- known values for section 4: -3000 (0xF448), 2:1, 2000
+        write_reg(16#16#, 16#F448#);
+        write_reg(16#17#, 32768);
+        write_reg(16#18#, 2000);
+        check_comp("comp -3000, 32768, 2000", -3000, 32768, 2000);
         report "3 writes: ok"
             severity note;
 
@@ -624,7 +736,8 @@ begin
         write_reg(16#7F#, 16#ABCD#);
         write_reg(16#0E#, 16#ABCD#);
         write_reg(16#0F#, 16#ABCD#);
-        write_reg(16#16#, 16#ABCD#);
+        write_reg(16#19#, 16#ABCD#);
+        write_reg(16#1A#, 16#ABCD#);
         write_reg(16#55#, 16#ABCD#);
         check_read(0, 0);
         check_read(1, 16#FFFF#);
@@ -648,7 +761,12 @@ begin
         check_read(16#14#, 4000);
         check_read(16#15#, 64);
         check_gate("after ignored writes", 4000, 64);
-        check_read(16#7F#, 6);
+        check_read(16#16#, 16#F448#);
+        check_read(16#17#, 32768);
+        check_read(16#18#, 2000);
+        check_read(16#19#, 16#0A5A#);                                                                                  -- still the driven value
+        check_comp("after ignored writes", -3000, 32768, 2000);
+        check_read(16#7F#, 7);
         report "4 read-only and unknown writes ignored: ok"
             severity note;
 
@@ -680,6 +798,11 @@ begin
         -- control bit 8 without PC control: no switch for the gate either
         write_reg(0, 16#0170#);
         check_fx("bits 4..6, 8, no PC control", sw_distortion, sw_soft, sw_tremolo, sw_tone, '0', '0', '0', '0', '0');
+
+        -- control bit 9 without PC control: no switch for the compressor either
+        write_reg(0, 16#0370#);
+        check_fx("bits 4..6, 8, 9, no PC control", sw_distortion, sw_soft, sw_tremolo, sw_tone,
+                 '0', '0', '0', '0', '0', '0');
 
         -- PC control on, distortion + tremolo + tone on, soft off
         write_reg(0, 16#008D#);
@@ -724,20 +847,27 @@ begin
         write_reg(0, 16#0181#);
         check_fx("PC control, gate + distortion", '1', '0', '0', '0', '0', '0', '1', '0', '1');
         write_reg(0, 16#01FF#);
-        check_fx("PC control, all on", '1', '1', '1', '1', '1', '1', '1', '1', '1');
+        check_fx("PC control, all on but the compressor", '1', '1', '1', '1', '1', '1', '1', '1', '1', '0');
+        -- PC control on, the compressor only, then + gate, then all nine
+        write_reg(0, 16#0280#);
+        check_fx("PC control, compressor only", '0', '0', '0', '0', '0', '0', '1', '0', '0', '1');
+        write_reg(0, 16#0380#);
+        check_fx("PC control, compressor + gate", '0', '0', '0', '0', '0', '0', '1', '0', '1', '1');
+        write_reg(0, 16#03FF#);
+        check_fx("PC control, all on", '1', '1', '1', '1', '1', '1', '1', '1', '1', '1');
 
-        write_reg(0, 16#016A#);                                                                                        -- bit 7 = 0: switches (bits 6, 8 set, still off)
-        check_fx("back to switches", sw_distortion, sw_soft, sw_tremolo, sw_tone, '0', '0', '0', '0', '0');
+        write_reg(0, 16#036A#);                                                                                        -- bit 7 = 0: switches (bits 6, 8, 9 set, still off)
+        check_fx("back to switches", sw_distortion, sw_soft, sw_tremolo, sw_tone, '0', '0', '0', '0', '0', '0');
         report "5 switches vs PC: ok"
             severity note;
 
         -- 6. Version.
-        check_read(16#7F#, 6);
+        check_read(16#7F#, 7);
         report "6 version: ok"
             severity note;
 
         -- 7. Every writable register its own value, then all read back.
-        for a in 0 to 16#15# loop
+        for a in 0 to 16#18# loop
 
             if (a <= 13 or a >= 16#11#) then
                 write_reg(a, 16#1000# + 16#0111# * a);
@@ -745,7 +875,7 @@ begin
 
         end loop;
 
-        for a in 0 to 16#15# loop
+        for a in 0 to 16#18# loop
 
             if (a <= 13 or a >= 16#11#) then
                 check_read(a, 16#1000# + 16#0111# * a);
@@ -756,6 +886,8 @@ begin
         check_reverb("own values", 16#1000# + 16#0111# * 16#11#, 16#1000# + 16#0111# * 16#12#,
                      16#1000# + 16#0111# * 16#13#);
         check_gate("own values", 16#1000# + 16#0111# * 16#14#, 16#1000# + 16#0111# * 16#15#);
+        check_comp("own values", 16#1000# + 16#0111# * 16#16#, 16#1000# + 16#0111# * 16#17#,
+                   16#FFF#);                                                                                           -- 0x2998: clamped
         report "7 every register its own value: ok"
             severity note;
 
@@ -784,12 +916,16 @@ begin
         check_read(16#13#, 8192);
         check_read(16#14#, 2097);
         check_read(16#15#, 16);
+        check_read(16#16#, 16#F00E#);
+        check_read(16#17#, 49152);
+        check_read(16#18#, 1020);
         check_outputs("after reset", 1024, 65536, 2 ** 20,
                       16384, 1748 * 256);
         check_delay("after reset", 12000, 16384, 16384);
         check_mod("after reset", 87 * 256, 1536, 7680, 16384, 16384);
         check_reverb("after reset", 27525, 6554, 8192);
         check_gate("after reset", 2097, 16);
+        check_comp("after reset", -4082, 49152, 1020);
         report "8 reset: ok"
             severity note;
 
