@@ -42,22 +42,27 @@
 -- Timing for one sample (edge 0 = the clock where sample_in_valid is '1';
 -- "edge n: x" = x is registered on edge n, ready after it). One step per
 -- edge, as the gate; merge stages later only if timing allows:
---   edge 0: s_env (steps 1-2), s_x <= sample_in
---   edge 1: s_e, s_lead, s_zero (step 3: find the leading 1)
---   edge 2: s_index (step 3: the 6 bits below it, a shift)
---   edge 3: s_level (step 3: the table and the sum)
---   edge 4: s_over (step 4: subtract, clamp at 0)
---   edge 5: s_red (step 4: x slope, >> 16), also gain_reduction
---   edge 6: s_gain_log (step 4: makeup - red)
---   edge 7: s_whole, s_mant (step 5: exp2's whole part and table)
---   edge 8: s_gain (step 5: exp2's shift)
---   edge 9: gain_stage: s_x x s_gain (step 5), sample_out_valid
+--   edge 0:  s_abs (step 1: abs, << g_env_frac_bits), s_x <= sample_in
+--   edge 1:  s_env (step 2: attack / release)
+--   edge 2:  s_e, s_lead, s_zero (step 3: find the leading 1)
+--   edge 3:  s_index (step 3: the 6 bits below it, a shift)
+--   edge 4:  s_level (step 3: the table and the sum)
+--   edge 5:  s_over (step 4: subtract, clamp at 0)
+--   edge 6:  s_red (step 4: x slope, >> 16), also gain_reduction
+--   edge 7:  s_gain_log (step 4: makeup - red)
+--   edge 8:  s_whole, s_mant (step 5: exp2's whole part and table)
+--   edge 9:  s_gain (step 5: exp2's shift)
+--   edge 10: gain_stage: s_x x s_gain (step 5), sample_out_valid
 -- The leading-1 search and its shift, and exp2's table and its shift, are
 -- split over two edges each: each pair would be deep logic in one clock,
 -- and the board has little timing margin (WNS +0.073 ns at 98.3 MHz on
--- 2026-12-16). Latency 10 clocks. Samples must be at least 9 clocks apart
--- (they are about 2048 apart): s_x is read at edge 9 and overwritten at
--- the next sample's edge 0. No Block RAM (the tables are 64-entry LUT ROMs); two
+-- 2026-12-16). abs and the envelope are split too (2026-12-17): the gate's
+-- gain_stage rounds and saturates after its register, so its sample_out
+-- is the end of a carry chain; abs + the envelope's subtract and add
+-- after it in the same clock missed timing by 1.26 ns (11.3 ns path).
+-- Latency 11 clocks. Samples must be at least 10 clocks apart (they are
+-- about 2048 apart): s_x is read at edge 10 and overwritten at the next
+-- sample's edge 0. No Block RAM (the tables are 64-entry LUT ROMs); two
 -- multipliers (over x slope, and the gain_stage).
 --
 -- Needs gain_stage with a g_gain_width generic (default 18): g here goes
@@ -244,6 +249,8 @@ architecture rtl of compressor is
     -- 1-2. abs and the envelope (the meter)
 
     signal s_x         : signed(23 downto 0);                                 -- sample_in held for the gain_stage
+    signal s_abs       : signed(c_env_width - 1 downto 0) := (others => '0'); -- a = abs(x) << frac: 0 .. 2**(23 + frac)
+    signal s_abs_valid : std_logic;                                           -- one clock: s_abs is new
     signal s_env       : signed(c_env_width - 1 downto 0) := (others => '0'); -- the envelope, Q1.23 + g_env_frac_bits
     signal s_env_valid : std_logic;                                           -- one clock: s_env is new
 
@@ -277,15 +284,37 @@ architecture rtl of compressor is
 
 begin
 
-    -- ---- 1-2. abs and the envelope ----------------------------------------
+    -- ---- 1. abs ------------------------------------------------------------
 
-    -- On sample_in_valid: a = abs(x) << g_env_frac_bits, then move s_env
-    -- towards a, fast (attack) if a is above it, slow (release) if not:
-    -- the gate's envelope process with wider signals. Hold sample_in in s_x
-    -- for the gain_stage (edge 7). Reset: s_env back to 0.
+    -- On sample_in_valid: s_abs = abs(x) << g_env_frac_bits (edge 0). Hold
+    -- sample_in in s_x for the gain_stage (edge 10). Its own stage: the
+    -- input may come straight off another block's rounding and saturation
+    -- (the gate's gain_stage), so only abs goes after it in this clock.
+    abs_stage : process (clk) is
+    begin
+
+        if rising_edge(clk) then
+            s_abs_valid <= '0';
+
+            if (reset = '1') then
+                s_abs <= (others => '0');
+            elsif (sample_in_valid = '1') then
+                -- Resize before abs: abs(-2**23) = +2**23 needs 25 bits.
+                s_abs       <= shift_left(abs(resize(sample_in, c_env_width)), g_env_frac_bits);
+                s_x         <= sample_in; -- held for the gain_stage at the end
+                s_abs_valid <= '1';
+            end if;
+        end if;
+
+    end process abs_stage;
+
+    -- ---- 2. the envelope ---------------------------------------------------
+
+    -- On s_abs_valid: move s_env towards s_abs, fast (attack) if it is above,
+    -- slow (release) if not: the gate's envelope process with wider signals
+    -- (edge 1). Reset: s_env back to 0.
     envelope : process (clk) is
 
-        variable v_abs  : signed(c_env_width - 1 downto 0); -- abs(x) << frac: 0 .. 2**(23 + frac)
         variable v_diff : signed(c_env_width - 1 downto 0); -- a - env
 
     begin
@@ -295,17 +324,14 @@ begin
 
             if (reset = '1') then
                 s_env <= (others => '0');
-            elsif (sample_in_valid = '1') then
-                -- Resize before abs: abs(-2**23) = +2**23 needs 25 bits.
-                v_abs  := shift_left(abs(resize(sample_in, c_env_width)), g_env_frac_bits);
-                v_diff := v_abs - s_env;
+            elsif (s_abs_valid = '1') then
+                v_diff := s_abs - s_env;
                 -- Rising level: fast attack; falling: slow release.
                 if (v_diff > 0) then
                     s_env <= s_env + shift_right(v_diff, g_attack_shift);
                 else
                     s_env <= s_env + shift_right(v_diff, g_release_shift);
                 end if;
-                s_x         <= sample_in; -- held for the gain_stage at the end
                 s_env_valid <= '1';
             end if;
         end if;

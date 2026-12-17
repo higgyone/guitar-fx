@@ -2,7 +2,7 @@
 --
 -- One compressor, default generics (attack 8, release 13, 8 extra envelope
 -- fraction bits), the same as model/compressor_model.py. Samples come every
--- 9..14 clocks instead of ~2048 (the compressor counts samples, not
+-- 10..15 clocks instead of ~2048 (the compressor counts samples, not
 -- clocks). Every expected output goes into a queue with the clock it is
 -- due on, and every clock of the run checks sample_out_valid against the
 -- queue (tick). At each output, gain_reduction (the meter) is checked too.
@@ -35,25 +35,25 @@
 --   5. Random: 40000 samples, bursts of random level (-96 .. 0 dBFS, now
 --      and then exactly full scale), length and pitch, with random hiss
 --      between; settings new every 4000 samples (threshold, slope and
---      make-up over their whole ranges); 9..14 clocks apart; resets
+--      make-up over their whole ranges); 10..15 clocks apart; resets
 --      between samples. Must visit: all 64 slots of both tables, env 0,
 --      gain above and below 1.0 (w >= 0 and < 0), attack and release,
 --      and a saturated output.
---   6. Reset in the middle of a sample, at edges 0..11, held 1..3 clocks,
+--   6. Reset in the middle of a sample, at edges 0..12, held 1..3 clocks,
 --      after 300 loud samples (env well above 0). Every stage resets, so
---      the sample comes out only if no reset at edges 0..9; after any
+--      the sample comes out only if no reset at edges 0..10; after any
 --      reset env is 0. Random samples after each reset check that.
---   7. One output per input, exactly 10 clocks after it (latency 10).
+--   7. One output per input, exactly 11 clocks after it (latency 11).
 --
 -- The level never goes above -6 (log2 units x 1024): env rises by
 -- (a - env) >> 8, which is 0 once a - env < 256, so env >> 8 stops at
 -- 2**23 - 1 (p = 22, slot 63: -1024 + 1018). So s_over is at most
 -- 32762 (threshold -32768), and the leading-1 search never finds bit 23.
 --
--- Samples must be at least 9 clocks apart: the next sample overwrites s_x
--- at its edge 0, which is this sample's edge 9, where the gain_stage reads
+-- Samples must be at least 10 clocks apart: the next sample overwrites s_x
+-- at its edge 0, which is this sample's edge 10, where the gain_stage reads
 -- s_x (it still sees the old value on that edge). Tests 1-4 and 6 run at
--- that limit. Checked: 8 apart fails (test 2).
+-- that limit. Checked: 9 apart fails (test 2).
 --
 -- Checked that it catches (each put into a copy of the DUT, 2026-12-17):
 -- the exp2 index read as signed (index -1 at the first sample), red from
@@ -81,8 +81,8 @@ architecture sim of compressor_tb is
     constant clk_period : time    := 10 ns;
     constant c_max      : integer := 2 ** 23 - 1; -- Q1.23 max
     constant c_min      : integer := -(2 ** 23);  -- Q1.23 min
-    constant c_latency  : natural := 10;          -- clocks from sample_in_valid to sample_out_valid
-    constant c_min_gap  : natural := 8;           -- idle clocks after each sample, at least (9 apart)
+    constant c_latency  : natural := 11;          -- clocks from sample_in_valid to sample_out_valid
+    constant c_min_gap  : natural := 9;           -- idle clocks after each sample, at least (10 apart)
 
     -- The design values, copied from model/compressor_model.py, not from
     -- the DUT's generics.
@@ -744,7 +744,7 @@ begin
 
         end function rand_int;
 
-        -- A random gap: 9..14 clocks apart.
+        -- A random gap: 10..15 clocks apart.
 
         procedure new_gap is
         begin
