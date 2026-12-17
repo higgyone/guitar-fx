@@ -349,13 +349,28 @@ After the gate, WNS was +0.073 ns; the worst paths were all in the reverb.
   latency 10, gap 8..15, test 7's resets at edges 0..11: 38977 checks
   pass; top_tb mode 7 passes. Build: **WNS +0.073 -> +0.188 ns**, WHS
   +0.024; 3152 LUTs, 44 Block RAM tiles, 47 DSPs. Not flashed.
-- ⏳ **Fix 2, the comb damping** (next). All 10 worst paths (+0.188 ..
-  +0.289 ns) are now inside `comb_filter`: `out_damp`'s DSP -> gain_stage's
-  saturate mux -> `store_add`'s add (5 carry chains) -> its saturate ->
-  `s_store`. Plan: register the two products (`s_out_part`,
-  `s_store_part`) before `store_add`, so `s_store` lands at edge 3 (write
-  at edge 6); the comb's output stays at edge 1, so the reverb latency stays
-  10. gain_stage untouched (the `effect-compressor` branch changes it).
+- ✅ **Fix 2, the comb damping** (user; skeleton by Claude). All 10 worst
+  paths (+0.188 .. +0.289 ns) were inside `comb_filter`: `out_damp`'s DSP
+  -> gain_stage's saturate mux -> `store_add`'s add (5 carry chains) -> its
+  saturate -> `s_store`. New `damp_regs` registers the two products
+  (`s_out_reg`, `s_store_reg`, `s_parts_valid`) at edge 2; `store_add`
+  starts on `s_parts_valid`, so `s_store` lands at edge 3 and the RAM write
+  at edge 6 (the update takes 6 clocks; samples at least 7 apart). The
+  comb's output stays at edge 1, so the reverb latency stays 10.
+  gain_stage untouched (the `effect-compressor` branch changes it). Slip
+  in review: `store_add` still started on `s_damp_valid`, the same edge
+  `damp_regs` loads, so it read the previous sample's parts
+  (`comb_filter_tb` failed at test 1). `comb_filter_tb`: gap 7..12, test 9
+  resets at edges 0..6, 12522 checks pass; `reverb_stage_tb` test 7 combs
+  write only with no reset at edges 0..5, 38977 checks pass; top_tb mode 7
+  passes. Build: **WNS +0.188 -> +0.370 ns**, WHS +0.024; 3116 LUTs, 44
+  Block RAM tiles, 47 DSPs. Not flashed.
+- Worst paths now: **`s_reset` fan-out** (+0.370 / +0.440 ns: 0 logic
+  levels, 1062 loads, 8.6 ns of routing; fix: a `max_fanout` attribute on
+  `s_reset` in top so Vivado copies the register) and **`mod_delay`'s dry
+  mix** (+0.471 ns: gain_stage saturate + add + saturate in one clock;
+  fix: register the mix products, as the comb). Neither needed before the
+  compressor.
 
 ## Effect #9: noise gate — designed (2026-12-14, branch `effect-noise-gate`)
 

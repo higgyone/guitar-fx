@@ -39,7 +39,7 @@
 --   7. Reset in the middle of a sample, at edges 0..11, held 1..3 clocks.
 --      The model works out, from the timing in reverb_stage's header, which
 --      blocks still do their part: a reset at edge 0 drops the sample; the
---      combs write only if no reset at edges 0..4 (their store chain); the
+--      combs write only if no reset at edges 0..5 (their store chain); the
 --      sum and all-pass i pass the sample on only if no reset at edges 2, 3
 --      and 4..4 + i; the output only if none at 8, 9 either. A reset at edge 1
 --      alone lets the comb outputs through (comb_filter's output register
@@ -483,7 +483,7 @@ begin
 
             if (not in_w(0)) then
                 inp     := to_signed(floor_div(x, 6), 24);
-                comb_wr := not (in_w(1) or in_w(2) or in_w(3) or in_w(4));
+                comb_wr := not (in_w(1) or in_w(2) or in_w(3) or in_w(4) or in_w(5));
                 sum     := 0;
 
                 for c in 0 to 7 loop
