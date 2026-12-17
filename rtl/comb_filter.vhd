@@ -22,11 +22,14 @@
 --   edge 0: s_ram_rdata already holds out; the two damping gain_stages
 --           start (out and the OLD s_store); hold sample_in
 --   edge 1: sample_out = out, sample_out_valid; damping products ready
---   edge 2: s_store = the saturated sum of the two products
---   edge 3: store x feedback ready (feedback gain_stage)
---   edge 4: write data = held input + that product (saturated); write
---   edge 5: RAM written at s_wr_ptr; s_wr_ptr + 1
--- Latency 1 clock; the whole update takes 5, against ~2048 per sample.
+--   edge 2: the two products registered (s_out_reg, s_store_reg)
+--   edge 3: s_store = the saturated sum of the two products
+--   edge 4: store x feedback ready (feedback gain_stage)
+--   edge 5: write data = held input + that product (saturated); write
+--   edge 6: RAM written at s_wr_ptr; s_wr_ptr + 1
+-- Latency 1 clock; the whole update takes 6, against ~2048 per sample.
+-- Edge 2 is there for timing only: gain_stage's saturate and store_add's
+-- add + saturate in one clock were the design's worst path (+0.188 ns).
 
 library ieee;
     use ieee.std_logic_1164.all;
@@ -69,6 +72,9 @@ architecture rtl of comb_filter is
     signal s_out_part    : signed(23 downto 0);                    -- out x (1 - damp)
     signal s_store_part  : signed(23 downto 0);                    -- store x damp
     signal s_damp_valid  : std_logic;                              -- one clock: both parts are new
+    signal s_out_reg     : signed(23 downto 0);                    -- s_out_part, registered
+    signal s_store_reg   : signed(23 downto 0);                    -- s_store_part, registered
+    signal s_parts_valid : std_logic;                              -- one clock: both registered parts are new
     signal s_store       : signed(23 downto 0) := (others => '0'); -- the low-pass's state (its output)
     signal s_store_valid : std_logic;                              -- one clock: s_store is new
 
@@ -151,7 +157,7 @@ begin
         );
 
     -- store x damp, 1 clock, on the same valid: it reads the OLD s_store
-    -- (store_add only changes it 2 clocks later). Same latency as out_damp,
+    -- (store_add only changes it 3 clocks later). Same latency as out_damp,
     -- so its own valid isn't needed.
     store_damp : entity work.gain_stage
         port map (
@@ -163,6 +169,28 @@ begin
             sample_out       => s_store_part,
             sample_out_valid => open
         );
+
+    -- The two parts registered, for timing (edge 2): each gain_stage's
+    -- round and saturate are combinational after its multiply, so without
+    -- this register they shared a clock with store_add's add and saturate.
+    -- No arithmetic here: a straight copy, so the result is unchanged.
+    -- Reset: no state to clear; it only stops a valid going to store_add.
+    damp_regs : process (clk) is
+    begin
+
+        if rising_edge(clk) then
+            s_parts_valid <= '0';                                           -- default: no new registered parts
+
+            if (reset = '1') then
+                null;                                                       -- no sample starts during reset
+            elsif (s_damp_valid = '1') then                                 -- both parts are ready
+                s_out_reg     <= s_out_part;
+                s_store_reg   <= s_store_part;
+                s_parts_valid <= '1';
+            end if;
+        end if;
+
+    end process damp_regs;
 
     -- The new store: the two parts added at 25 bits and saturated (as
     -- delay_stage's write_add). s_store_valid '1' for one clock starts the
@@ -178,8 +206,8 @@ begin
 
             if (reset = '1') then
                 s_store <= (others => '0');
-            elsif (s_damp_valid = '1') then                                 -- both parts are ready
-                v_sum := resize(s_out_part, 25) + resize(s_store_part, 25);
+            elsif (s_parts_valid = '1') then                                -- both registered parts are ready
+                v_sum := resize(s_out_reg, 25) + resize(s_store_reg, 25);
 
                 if (v_sum > to_signed(2 ** 23 - 1, 24)) then                -- above the biggest Q1.23 value
                     s_store <= to_signed(2 ** 23 - 1, 24);

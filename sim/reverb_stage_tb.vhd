@@ -1,7 +1,7 @@
 -- Self-checking testbench for reverb_stage.
 --
 -- One reverb (the real one: 8 combs, 4 all-passes, the mix). Samples come
--- every 7..14 clocks instead of ~2048 (the blocks count samples, not
+-- every 8..15 clocks instead of ~2048 (the blocks count samples, not
 -- clocks), so up to two samples are in the pipeline at once: every expected
 -- output goes into a queue with the clock it is due on, and every clock of
 -- the run checks sample_out_valid against the queue (tick).
@@ -33,23 +33,23 @@
 --      header says, so a missing or wrong clamp fails the compare. Test 6
 --      also takes a third of its settings from the whole 18-bit range.
 --   6. Random: 3000 samples, full-range values, settings changed every 250
---      samples, 7..14 clocks apart; two resets between samples (every
+--      samples, 8..15 clocks apart; two resets between samples (every
 --      pointer and comb store back to 0, buffers kept: block RAM isn't
 --      cleared).
---   7. Reset in the middle of a sample, at edges 0..10, held 1..3 clocks.
+--   7. Reset in the middle of a sample, at edges 0..11, held 1..3 clocks.
 --      The model works out, from the timing in reverb_stage's header, which
 --      blocks still do their part: a reset at edge 0 drops the sample; the
---      combs write only if no reset at edges 0..4 (their store chain); the
---      sum and all-pass i pass the sample on only if no reset at edges 2 and
---      3..3 + i; the output only if none at 7, 8 either. A reset at edge 1
+--      combs write only if no reset at edges 0..5 (their store chain); the
+--      sum and all-pass i pass the sample on only if no reset at edges 2, 3
+--      and 4..4 + i; the output only if none at 8, 9 either. A reset at edge 1
 --      alone lets the comb outputs through (comb_filter's output register
 --      has no reset) but puts the all-pass pointers to 0 before they read.
 --      Random samples after each reset check every pointer and store.
---   8. One output per input, exactly 9 clocks after it (latency 9).
+--   8. One output per input, exactly 10 clocks after it (latency 10).
 --
--- Samples must be at least 7 clocks apart: s_dry is overwritten by the
--- next sample at its edge 0, and the dry gain reads it at edge 7. Checked:
--- 6 apart fails.
+-- Samples must be at least 8 clocks apart: s_dry is overwritten by the
+-- next sample at its edge 0, and the dry gain reads it at edge 8. Checked:
+-- 7 apart fails.
 --
 -- Run (repo root, PowerShell):
 --   ghdl -a --std=08 -Wall --workdir=$env:TEMP rtl/gain_stage.vhd rtl/comb_filter.vhd rtl/allpass_filter.vhd rtl/reverb_stage.vhd sim/reverb_stage_tb.vhd
@@ -73,8 +73,8 @@ architecture sim of reverb_stage_tb is
     constant c_max      : integer := 2 ** 23 - 1; -- Q1.23 max
     constant c_min      : integer := -(2 ** 23);  -- Q1.23 min
     constant c_one      : integer := 32768;       -- 1.0 in Q.15
-    constant c_latency  : natural := 9;           -- clocks from sample_in_valid to sample_out_valid
-    constant c_min_gap  : natural := 6;           -- idle clocks after each sample, at least (7 apart)
+    constant c_latency  : natural := 10;          -- clocks from sample_in_valid to sample_out_valid
+    constant c_min_gap  : natural := 7;           -- idle clocks after each sample, at least (8 apart)
 
     -- The lengths, copied from model/reverb_model.py (COMB_N, ALLPASS_N),
     -- not from the DUT.
@@ -359,21 +359,21 @@ begin
         variable q_head  : natural := 0;
         variable q_count : natural := 0;
 
-        variable cycle    : natural := 0;     -- clocks since the start
-        variable started  : boolean := false; -- after the power-up reset (valid is 'U' before the first edge)
-        variable n_sent   : natural := 0;     -- samples sent in the whole run
-        variable test     : natural := 0;     -- the test running (for messages)
+        variable cycle    : natural := 0;            -- clocks since the start
+        variable started  : boolean := false;        -- after the power-up reset (valid is 'U' before the first edge)
+        variable n_sent   : natural := 0;            -- samples sent in the whole run
+        variable test     : natural := 0;            -- the test running (for messages)
         variable n_checks : natural := 0;
-        variable k        : natural := 0;     -- sample number within the current test
+        variable k        : natural := 0;            -- sample number within the current test
         variable gap      : natural := c_min_gap;
 
         type t_hist is array (0 to 2999) of integer;
 
-        variable hist_in  : t_hist;           -- inputs of the current test
-        variable hist_out : t_hist;           -- model outputs of the current test
+        variable hist_in  : t_hist;                  -- inputs of the current test
+        variable hist_out : t_hist;                  -- model outputs of the current test
 
-        variable n_comb_sat : natural := 0;   -- comb sums that saturated
-        variable n_mix_sat  : natural := 0;   -- mix sums that saturated
+        variable n_comb_sat : natural := 0;          -- comb sums that saturated
+        variable n_mix_sat  : natural := 0;          -- mix sums that saturated
 
         variable seed1 : positive := 7;
         variable seed2 : positive := 1215;
@@ -483,7 +483,7 @@ begin
 
             if (not in_w(0)) then
                 inp     := to_signed(floor_div(x, 6), 24);
-                comb_wr := not (in_w(1) or in_w(2) or in_w(3) or in_w(4));
+                comb_wr := not (in_w(1) or in_w(2) or in_w(3) or in_w(4) or in_w(5));
                 sum     := 0;
 
                 for c in 0 to 7 loop
@@ -505,15 +505,15 @@ begin
                 end if;
 
                 w    := sat24(sum);
-                runs := not in_w(2);
+                runs := not in_w(2) and not in_w(3); -- the comb sum: edges 2 and 3
 
                 for a in 0 to 3 loop
 
-                    runs := runs and not in_w(3 + a);
+                    runs := runs and not in_w(4 + a);
 
                     if (runs) then
                         if (in_w(1)) then
-                            aptr(a) := 0;     -- reset before this all-pass read its buffer
+                            aptr(a) := 0;            -- reset before this all-pass read its buffer
                         end if;
 
                         bufout           := abuf(a)((aptr(a) - c_ap_n(a)) mod c_ap_b);
@@ -524,7 +524,7 @@ begin
 
                 end loop;
 
-                produced := runs and not in_w(7) and not in_w(8);
+                produced := runs and not in_w(8) and not in_w(9);
                 sum      := to_integer(model_gain(to_signed(x, 24), c_one - mx)) + to_integer(model_gain(w, mx));
 
                 if (sum > c_max or sum < c_min) then
@@ -536,19 +536,19 @@ begin
 
             -- After a reset: every comb pointer and store is 0; an all-pass
             -- pointer too, unless the all-pass ran and the reset was over
-            -- before its write (edge 4 + a), which then moved it on.
+            -- before its write (edge 5 + a), which then moved it on.
             if (held > 0) then
                 cptr  := (others => 0);
                 store := (others => (others => '0'));
 
-                runs := not in_w(0) and not in_w(2);
+                runs := not in_w(0) and not in_w(2) and not in_w(3);
 
                 for a in 0 to 3 loop
 
-                    runs := runs and not in_w(3 + a);
+                    runs := runs and not in_w(4 + a);
                     ran  := runs;
 
-                    if (not ran or first + held - 1 >= 4 + a) then
+                    if (not ran or first + held - 1 >= 5 + a) then
                         aptr(a) := 0;
                     end if;
 
@@ -916,7 +916,7 @@ begin
         -- at once: the buffers are full of random values).
         set(30000, 6554, 20000, 7);
 
-        for first in 0 to 10 loop
+        for first in 0 to 11 loop
 
             for held in 1 to 3 loop
 
@@ -939,7 +939,7 @@ begin
         end loop;
 
         drain;
-        report "7 reset mid-sample: edges 0..10, held 1..3 clocks"
+        report "7 reset mid-sample: edges 0..11, held 1..3 clocks"
             severity note;
 
         report integer'image(n_checks) & " checks; ALL TESTS PASSED"

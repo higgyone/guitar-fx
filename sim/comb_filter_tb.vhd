@@ -24,7 +24,7 @@
 --      which the store add can go over (both products round up at full
 --      scale): it saturates too.
 --   6. Random: 3000 samples, full-range values, feedback 0.70..0.98 and
---      damp 0..0.4 changed every 250 samples, 6..11 clocks apart.
+--      damp 0..0.4 changed every 250 samples, 7..12 clocks apart.
 --   7. Reset between samples: store and pointer back to 0, the buffer
 --      kept (block RAM isn't cleared); both models do the same.
 --   8. One output per input, 1 clock after it (latency 1).
@@ -33,8 +33,8 @@
 --      happens only if reset came after write_add had fired, and the
 --      sample's own output still comes out.
 --
--- Samples must be at least 6 clocks apart (the update takes 5); checked:
--- 5 apart fails (the next out is read before the write lands).
+-- Samples must be at least 7 clocks apart (the update takes 6); checked:
+-- 6 apart fails (the next out is read before the write lands).
 --
 -- Run (repo root, PowerShell):
 --   ghdl -a --std=08 -Wall --workdir=$env:TEMP rtl/gain_stage.vhd rtl/comb_filter.vhd sim/comb_filter_tb.vhd
@@ -59,7 +59,7 @@ architecture sim of comb_filter_tb is
     constant c_min      : integer := -(2 ** 23);  -- Q1.23 min
     constant c_half     : integer := 2 ** 22;     -- 0.5 full scale
     constant c_one      : integer := 32768;       -- 1.0 in Q.15
-    constant c_min_gap  : natural := 5;           -- idle clocks after each sample, at least (6 apart)
+    constant c_min_gap  : natural := 6;           -- idle clocks after each sample, at least (7 apart)
 
     -- The two combs.
     constant c_len_s  : natural := 5;    -- small: g_length
@@ -445,11 +445,12 @@ begin
         -- 9. Reset in the middle of a sample. The sample is sent (valid at
         -- edge 0) and reset is '1' at edges first .. first + held - 1. The
         -- update runs: edge 0 the damping products (gain_stages), edge 1
-        -- the store, edge 2 store x feedback, edge 3 write_add (s_wr_en),
-        -- edge 4 the RAM write and the pointer. Whatever the timing, after
+        -- them registered (damp_regs), edge 2 the store, edge 3 store x
+        -- feedback, edge 4 write_add (s_wr_en), edge 5 the RAM write and the
+        -- pointer. Whatever the timing, after
         -- the reset the pointer and the store must be 0, as after a reset
         -- between samples. The write lands at the old pointer only if
-        -- reset misses edges 0..3 (write_add fired before the reset came);
+        -- reset misses edges 0..4 (write_add fired before the reset came);
         -- a write that reset interrupts is dropped. The sample's own output
         -- (read before the update) still comes out, unchanged, 1 clock
         -- later.
@@ -478,7 +479,7 @@ begin
             st  := model_add(model_gain(o_r, to_signed(c_one, 18) - damp), model_gain(store_r, damp));
             w_r := model_add(to_signed(value, 24), model_gain(st, feedback));
 
-            if (first >= 4) then          -- reset missed edges 0..3: the write happens
+            if (first >= 5) then          -- reset missed edges 0..4: the write happens
                 buf_s(ptr_s) := w_s;
                 buf_r(ptr_r) := w_r;
             end if;
@@ -723,7 +724,7 @@ begin
             for i in 1 to 250 loop
 
                 uniform(seed1, seed2, rnd);
-                -- 6 .. 11 clocks apart
+                -- 7 .. 12 clocks apart
                 gap := c_min_gap + integer(rnd * 5.0);
                 uniform(seed1, seed2, rnd);
                 v   := integer(rnd * 16777215.0) - 2 ** 23;
@@ -738,13 +739,13 @@ begin
             severity note;
 
         -- 9. Reset in the middle of a sample: at every edge of the update
-        -- (0..5), held 1..3 clocks. Before each: random samples, so the
+        -- (0..6), held 1..3 clocks. Before each: random samples, so the
         -- pointer and the store aren't 0. After each: 40 random samples,
         -- checked against the model (a pointer or store left wrong after
         -- the reset shows up here).
         set(27525, 6554);
 
-        for first in 0 to 5 loop
+        for first in 0 to 6 loop
 
             for held in 1 to 3 loop
 
@@ -770,7 +771,7 @@ begin
 
         end loop;
 
-        report "9 reset mid-sample: every edge 0..5, held 1..3 clocks; pointer and store 0 after"
+        report "9 reset mid-sample: every edge 0..6, held 1..3 clocks; pointer and store 0 after"
             severity note;
 
         report integer'image(n_checks) & " checks; ALL TESTS PASSED"
