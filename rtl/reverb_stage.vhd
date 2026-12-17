@@ -39,12 +39,13 @@
 -- "edge n: x" = x is registered on edge n, ready after it):
 --   edge 0:    s_dry <= sample_in; s_comb_in <= sample_in >> 6, valid
 --   edge 1:    the 8 comb outputs, all on the same edge (latency 1)
---   edge 2:    s_ap_sample(0) = their saturated sum, valid
---   edge 3..6: the 4 all-passes, one edge each (latency 1):
---              s_ap_sample(4), the wet signal, after edge 6
---   edge 7:    both mix products (the two gain_stages)
---   edge 8:    sample_out, sample_out_valid
--- Latency 9 clocks (out 9 clocks after the input, as the comb's 1). The combs need samples at least 6 clocks apart, the
+--   edge 2:    s_comb_sum_a / _b = two partial sums of 4 (Q3.23), valid
+--   edge 3:    s_ap_sample(0) = their sum, saturated, valid
+--   edge 4..7: the 4 all-passes, one edge each (latency 1):
+--              s_ap_sample(4), the wet signal, after edge 7
+--   edge 8:    both mix products (the two gain_stages)
+--   edge 9:    sample_out, sample_out_valid
+-- Latency 10 clocks (out 10 clocks after the input, as the comb's 1). The combs need samples at least 6 clocks apart, the
 -- all-passes 3; in the design they are ~2048 apart.
 --
 -- Resources: 8 combs x 2048 + 4 all-passes x 1024 samples of 24 bits =
@@ -89,7 +90,7 @@ architecture rtl of reverb_stage is
     type t_samples is array (natural range <>) of signed(23 downto 0);
 
     -- 1. The input.
-    signal s_dry           : signed(23 downto 0); -- sample_in held for the mix (9 clocks later)
+    signal s_dry           : signed(23 downto 0); -- sample_in held for the mix (read at edge 8)
     signal s_comb_in       : signed(23 downto 0); -- sample_in >> 6, to every comb
     signal s_comb_in_valid : std_logic;           -- one clock: s_comb_in is new
 
@@ -103,6 +104,12 @@ architecture rtl of reverb_stage is
     -- the same clock (same input, same latency), so only index 0 is used.
     signal s_comb_out   : t_samples(0 to 7);
     signal s_comb_valid : std_logic_vector(0 to 7);
+
+    -- 4a. The comb sum, first half: two partial sums of four combs each.
+    -- Q3.23 (26 bits): 4 x full scale can't wrap.
+    signal s_comb_sum_a     : signed(25 downto 0); -- combs 0 .. 3
+    signal s_comb_sum_b     : signed(25 downto 0); -- combs 4 .. 7
+    signal s_comb_sum_valid : std_logic;           -- one clock: both partial sums are new
 
     -- 4 and 5. The all-pass chain: index 0 is the comb sum (into the first
     -- all-pass), index i + 1 the output of all-pass i, so index 4 is the
@@ -205,13 +212,35 @@ begin
 
     -- ---- 4. Comb sum ------------------------------------------------------
 
-    -- On the combs' valid (all 8 arrive on the same clock, so index 0 is
-    -- enough): add the 8 outputs, saturate once to Q1.23 into s_ap_sample(0),
-    -- the first all-pass's input, and pulse s_ap_valid(0). As the model's
-    -- sat24(sum(...)): all 8 added first, saturated at the end. 27 bits:
-    -- 8 x full scale needs 3 more than 24, so no partial sum can wrap.
-    -- Reset: as input_stage, no state to clear; it only stops a valid going
-    -- to the all-passes.
+    -- In two clocks, for timing: all 8 added and saturated in one clock was
+    -- the design's worst path (14 logic levels, +0.073 ns). As the model's
+    -- sat24(sum(...)): everything added first, saturated once at the end, so
+    -- the output is unchanged (bit-exact); only the latency grows by 1.
+
+    -- 4a. On the combs' valid (all 8 arrive on the same clock, so index 0 is
+    -- enough): two partial sums of four, Q3.23, and pulse s_comb_sum_valid.
+    -- No saturation here: 26 bits hold 4 x full scale.
+    -- Reset: as input_stage, no state to clear; it only stops a valid.
+    comb_sum_halves : process (clk) is
+    begin
+
+        if rising_edge(clk) then
+            s_comb_sum_valid <= '0';                                                                                                               -- default: no new sample
+
+            if (reset = '1') then
+                null;                                                                                                                              -- no sample starts during reset
+            elsif (s_comb_valid(0) = '1') then                                                                                                     -- the 8 comb outputs are ready
+                s_comb_sum_a     <= resize(s_comb_out(0), 26) + resize(s_comb_out(1), 26) + resize(s_comb_out(2), 26) + resize(s_comb_out(3), 26); -- Q3.23, 26 bits
+                s_comb_sum_b     <= resize(s_comb_out(4), 26) + resize(s_comb_out(5), 26) + resize(s_comb_out(6), 26) + resize(s_comb_out(7), 26); -- Q3.23, 26 bits
+                s_comb_sum_valid <= '1';
+            end if;
+        end if;
+
+    end process comb_sum_halves;
+
+    -- 4b. On s_comb_sum_valid: add the two partial sums (Q4.23, 27 bits: 8 x
+    -- full scale can't wrap), saturate once to Q1.23 into s_ap_sample(0), the
+    -- first all-pass's input, and pulse s_ap_valid(0).
     comb_sum : process (clk) is
 
         variable v_comb_sum : signed(26 downto 0); -- the sum, 3 bits wider: can't wrap
@@ -219,26 +248,20 @@ begin
     begin
 
         if rising_edge(clk) then
-            s_ap_valid(0) <= '0';                                         -- default: no new sample
+            s_ap_valid(0) <= '0';                                                  -- default: no new sample
 
             if (reset = '1') then
-                null;                                                     -- no sample starts during reset
-            elsif (s_comb_valid(0) = '1') then                            -- the 8 comb outputs are ready
-                v_comb_sum := (others => '0');                            -- start from 0 every sample
+                null;                                                              -- no sample starts during reset
+            elsif (s_comb_sum_valid = '1') then                                    -- both partial sums are ready
+                v_comb_sum := resize(s_comb_sum_a, 27) + resize(s_comb_sum_b, 27);
 
-                for i in s_comb_out'range loop
-
-                    v_comb_sum := v_comb_sum + resize(s_comb_out(i), 27);
-
-                end loop;
-
-                if (v_comb_sum > to_signed(2 ** 23 - 1, 27)) then         -- above the biggest Q1.23 value
+                if (v_comb_sum > to_signed(2 ** 23 - 1, 27)) then                  -- above the biggest Q1.23 value
                     v_comb_sum := to_signed(2 ** 23 - 1, 27);
-                elsif (v_comb_sum < to_signed(-2 ** 23, 27)) then         -- below the most negative
+                elsif (v_comb_sum < to_signed(-2 ** 23, 27)) then                  -- below the most negative
                     v_comb_sum := to_signed(-2 ** 23, 27);
                 end if;
 
-                s_ap_sample(0) <= v_comb_sum(23 downto 0);                -- saturated, so it fits Q1.23
+                s_ap_sample(0) <= v_comb_sum(23 downto 0);                         -- saturated, so it fits Q1.23
                 s_ap_valid(0)  <= '1';
             end if;
         end if;
