@@ -50,8 +50,14 @@ class FakeFpga:
             0x13: 8192,  # reverb mix 0.25
             0x14: 2097,  # gate threshold -60 dBFS
             0x15: 16,  # gate fade 42.7 ms
+            0x16: 0xF00E,  # compressor threshold -24 dBFS (-4082, two's complement)
+            0x17: 49152,  # compressor ratio 4:1
+            0x18: 1020,  # compressor make-up +6 dB
         }
-        self.version = 6
+        self.version = 7
+        # Register 0x19 (read only): no audio here, so tests set it; None
+        # makes it NAK, as a board older than version 7 does.
+        self.comp_reduction: int | None = 0
         self.switches = 0b0000  # SW3 SW2 SW1 SW0, as on the board
         self._rx: list[int] = []  # bytes of the command being received
         self._tx = bytearray()  # reply bytes waiting to be read
@@ -97,10 +103,11 @@ class FakeFpga:
         """Register 0x10: the live state (effects, switches, PC control).
 
         Bits: effects 0..3, SW0..SW2 4..6, PC 7, SW3 8, delay 9, mod 10, reverb 11,
-        gate 12.
+        gate 12, compressor 13.
 
-        The delay, the mod delay, the reverb and the gate have no switch:
-        each is on only under PC control with its bit (4, 5, 6, 8) set.
+        The delay, the mod delay, the reverb, the gate and the compressor
+        have no switch: each is on only under PC control with its bit
+        (4, 5, 6, 8, 9) set.
 
         Returns:
             The 16-bit live-state value.
@@ -112,6 +119,7 @@ class FakeFpga:
         mod = (self.regs[0x00] >> 5) & 1 if pc else 0
         reverb = (self.regs[0x00] >> 6) & 1 if pc else 0
         gate = (self.regs[0x00] >> 8) & 1 if pc else 0
+        comp = (self.regs[0x00] >> 9) & 1 if pc else 0
         return (
             fx
             | ((sw & 0b111) << 4)
@@ -121,6 +129,7 @@ class FakeFpga:
             | (mod << 10)
             | (reverb << 11)
             | (gate << 12)
+            | (comp << 13)
         )
 
     def _reply(self, data: bytes) -> None:
@@ -145,6 +154,8 @@ class FakeFpga:
         reg = byte1 & 0x7F
         read = bool(byte1 & 0x80)
         readable = {**self.regs, 0x10: self._live(), 0x7F: self.version}
+        if self.comp_reduction is not None:  # None: an older board, without 0x19
+            readable[0x19] = self.comp_reduction
         if reg not in readable:
             self._reply(bytes([NAK]))
         elif read:

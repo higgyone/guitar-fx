@@ -39,6 +39,7 @@ DOC_CONTROL_BITS = {
     "reverb": 6,
     "pc_control": 7,
     "gate": 8,
+    "compressor": 9,
 }
 
 
@@ -123,7 +124,7 @@ def test_register_list_has_every_register() -> None:
         "slider": {"min": 1.0, "max": 680.0, "step": 1.0},
     }
     read_only = [r["name"] for r in reply.json() if r["read_only"]]
-    assert read_only == ["live", "version"]
+    assert read_only == ["live", "comp_reduction", "version"]
 
 
 def test_every_setting_has_a_slider_and_nothing_else_does() -> None:
@@ -329,12 +330,13 @@ def test_status_lists_every_setting_in_signal_order() -> None:
     """Every setting is there, in the server's signal order (the page relies on it)."""
     settings = client.get("/api/status").json()["settings"]
     assert list(settings) == server.fx.SETTINGS
-    assert len(settings) == 18
+    assert len(settings) == 21
     assert list(settings)[:2] == ["gate_threshold", "gate_fade"]  # the gate is first in the chain
+    assert list(settings)[2:5] == ["comp_threshold", "comp_ratio", "comp_makeup"]  # then this
 
 
 def test_status_takes_the_lock_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """All of status's 21 reads (version, live, control, 18 settings) take the lock once."""
+    """All 25 of status's reads (version, live, control, 21 settings, a meter): one lock."""
     lock = CountingLock()
     monkeypatch.setattr(server, "port_lock", lock)
     assert client.get("/api/status").status_code == 200
@@ -412,6 +414,7 @@ def test_status_shows_the_control_and_live_bits() -> None:
         "reverb": False,
         "pc_control": True,
         "gate": False,
+        "compressor": False,
     }
     live = status["live"]
     assert live["pc_control"] is True
@@ -423,6 +426,7 @@ def test_status_shows_the_control_and_live_bits() -> None:
     assert live["mod_delay_on"] is False
     assert live["reverb_on"] is False
     assert live["gate_on"] is False
+    assert live["compressor_on"] is False
 
 
 def test_one_bit_changes_and_the_others_stay() -> None:
@@ -479,6 +483,59 @@ def test_gate_settings_in_their_units(fake: FakeFpga) -> None:
     assert client.put("/api/registers/gate_threshold", json={"value": "-20"}).status_code == 400
 
 
+def test_compressor_only_runs_under_pc_control(fake: FakeFpga) -> None:
+    """The compressor has no board switch: bit 9 counts only under PC control (live bit 13)."""
+    client.put("/api/control/compressor", json={"on": True})
+    assert client.get("/api/status").json()["live"]["compressor_on"] is False
+    client.put("/api/control/pc_control", json={"on": True})
+    status = client.get("/api/status").json()
+    assert status["live"]["compressor_on"] is True
+    assert fake.regs[0x00] == 0x280
+
+
+def test_compressor_settings_in_their_units(fake: FakeFpga) -> None:
+    """The compressor's settings go out in dBFS, a ratio and dB; writes convert as top does."""
+    settings = client.get("/api/status").json()["settings"]
+    assert settings["comp_threshold"] == {
+        "value": -24.0,
+        "unit": "dBFS",
+        "text": "-24.0 dBFS",
+        "raw": 0xF00E,  # -4082, two's complement
+    }
+    assert settings["comp_ratio"] == {"value": 4.0, "unit": "", "text": "4.0", "raw": 49152}
+    assert settings["comp_makeup"] == {"value": 6.0, "unit": "dB", "text": "6.0 dB", "raw": 1020}
+    assert client.put("/api/registers/comp_threshold", json={"value": "-40"}).status_code == 200
+    assert client.put("/api/registers/comp_ratio", json={"value": "8"}).status_code == 200
+    assert client.put("/api/registers/comp_makeup", json={"value": "3"}).status_code == 200
+    assert [fake.regs[r] for r in (0x16, 0x17, 0x18)] == [-6803 & 0xFFFF, 57344, 510]  # top_tb's
+    for name, bad in (("comp_threshold", "193"), ("comp_ratio", "0.5"), ("comp_makeup", "25")):
+        assert client.put(f"/api/registers/{name}", json={"value": bad}).status_code == 400
+
+
+def test_gain_reduction_meter(fake: FakeFpga) -> None:
+    """The status carries the gain reduction (0x19) as a meter in dB, not as a setting."""
+    fake.comp_reduction = 1532  # log2 x 1024: 9.0 dB
+    status = client.get("/api/status").json()
+    assert status["meters"] == {
+        "comp_reduction": {"value": 9.0, "unit": "dB", "text": "9.0 dB", "raw": 1532}
+    }
+    assert "comp_reduction" not in status["settings"]
+
+
+def test_meter_is_null_on_an_older_board(fake: FakeFpga) -> None:
+    """A version 6 board (no 0x16..0x19): status still works, the meter and settings are null."""
+    fake.version = 6
+    fake.comp_reduction = None
+    for addr in (0x16, 0x17, 0x18):
+        del fake.regs[addr]
+    reply = client.get("/api/status")
+    assert reply.status_code == 200
+    status = reply.json()
+    assert status["meters"] == {"comp_reduction": None}
+    assert status["settings"]["comp_ratio"] is None
+    assert status["version_ok"] is False
+
+
 def test_unknown_control_bit_is_404(fake: FakeFpga) -> None:
     """An unknown bit is refused before the board, and the reply lists the real ones."""
     reply = client.put("/api/control/looper", json={"on": True})
@@ -531,7 +588,7 @@ def test_set_control_as_a_whole() -> None:
     assert client.get("/api/status").json()["control"]["tremolo"] is True
 
 
-@pytest.mark.parametrize("name", ["version", "live"])
+@pytest.mark.parametrize("name", ["version", "live", "comp_reduction"])
 def test_read_only_register_is_405_and_never_reaches_the_board(fake: FakeFpga, name: str) -> None:
     """A read-only register is refused by the server (not NAKed by the board), with Allow: GET."""
     reply = client.put(f"/api/registers/{name}", json={"value": "1"})

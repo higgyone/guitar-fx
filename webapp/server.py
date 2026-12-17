@@ -27,7 +27,7 @@ Endpoints (docs/webapp.md section 4):
     GET /api/registers          the register list (name, number, format, read-only, slider range)
     GET /api/registers/{name}   one register, read from the board
     PUT /api/registers/{name}   set one register: {"value": "8"}; replies with the read-back
-    GET /api/status             what the pedal is doing: version, live bits, every setting
+    GET /api/status             what the pedal is doing: version, live bits, settings, meters
     PUT /api/control/{bit}      turn one effect (or PC control) on / off: {"on": true}
     GET    /api/presets              the presets' names (section 10)
     GET    /api/presets/{name}       one preset's contents
@@ -96,6 +96,11 @@ SLIDERS = {
     # 341 ms, step 1 = 683 ms): the slider stops at 340, where it still reads
     # back close to what it shows
     "gate_fade": (2.0, 340.0, 0.1),  # 0.1 ms: fx.FORMATS' 1 place (42.7 ms default)
+    # dBFS: the compressor's level tops out about -6 dBFS (its envelope
+    # never quite reaches full scale), so above that it never compresses
+    "comp_threshold": (-60.0, -6.0, 0.5),
+    "comp_ratio": (1.0, 20.0, 0.1),  # 1 = none, 4 = gentle, 20 = almost a limiter
+    "comp_makeup": (0.0, 24.0, 0.1),  # dB; fx.py takes up to 24.07 (12 bits)
     "out_gain": (0.0, 1.0, 0.001),  # small on purpose: the output is often turned well down
     "drive_gain": (0.0, 3.99, 0.01),  # Q3.13 tops out just under 4.0
     "threshold": (0.0, 0.99, 0.001),  # just under 1.0
@@ -664,13 +669,17 @@ def get_status() -> dict:
          "control": {bit name: true / false}   what the PC asks for,
          "settings": {name: {value, unit, text, raw}, or null if the board
                       doesn't have that register (see version_ok)},
+         "meters": {name: {value, unit, text, raw}, or null, as settings}
+                      read-only values that change all the time (fx.METERS:
+                      the compressor's gain reduction),
          "writes": n   the server's write count when this was read (Q11.8)}.
     """
     # version, live and control are on every board; a setting the board
     # doesn't have (a bitstream older than fx.py) is null rather than a
     # failure, so the version warning still reaches the page.
     values, writes = read_registers_counted(
-        ["version", "live", "control", *fx.SETTINGS], frozenset(fx.SETTINGS)
+        ["version", "live", "control", *fx.SETTINGS, *fx.METERS],
+        frozenset([*fx.SETTINGS, *fx.METERS]),
     )
     settings = {
         name: None if values[name] is None else shown(name, values[name]) for name in fx.SETTINGS
@@ -682,8 +691,22 @@ def get_status() -> dict:
         "live": decode_bits(values["live"], fx.LIVE_BITS),
         "control": decode_bits(values["control"], fx.CONTROL_BITS),
         "settings": settings,
+        "meters": shown_meters(values),
         "writes": writes,  # write_count when this was read (Q11.8)
     }
+
+
+def shown_meters(values: dict[str, int | None]) -> dict[str, dict | None]:
+    """The meters (fx.METERS) as the page shows them, from a read's raw values.
+
+    Args:
+        values: raw values by name, including every name in fx.METERS (None
+            for one the board doesn't have).
+
+    Returns:
+        {name: shown() of it, or None}.
+    """
+    return {name: None if values[name] is None else shown(name, values[name]) for name in fx.METERS}
 
 
 class SwitchBody(BaseModel):
@@ -1122,14 +1145,17 @@ def wake_live_loop() -> None:
         loop.call_soon_threadsafe(wake.set)
 
 
-def read_live_and_control() -> tuple[int, int]:
-    """Read just the live and control registers (the 200 ms poll).
+def read_live_and_control() -> tuple[int, int, dict[str, int | None]]:
+    """Read just the live and control registers and the meters (the 200 ms poll).
+
+    The meters (the compressor's gain reduction) go with the live bits, not
+    the 1 s settings: they move with the playing.
 
     Returns:
-        (live, control), raw.
+        (live, control, {meter name: raw, or None if the board lacks it}).
     """
-    values, _writes = read_registers_counted(["live", "control"])
-    return values["live"], values["control"]
+    values, _writes = read_registers_counted(["live", "control", *fx.METERS], frozenset(fx.METERS))
+    return values["live"], values["control"], values
 
 
 def error_message(err: Exception) -> dict:
@@ -1166,13 +1192,15 @@ async def live_poll_loop() -> None:
                 status = await asyncio.to_thread(get_status)
                 last_full = now
             else:
-                live, control = await asyncio.to_thread(read_live_and_control)
-                # Fresh switches, the settings as last read. "writes" stays
-                # the full read's count: the settings are that old (Q11.8).
+                live, control, meters = await asyncio.to_thread(read_live_and_control)
+                # Fresh switches and meters, the settings as last read.
+                # "writes" stays the full read's count: the settings are
+                # that old (Q11.8).
                 status = {
                     **status,
                     "live": decode_bits(live, fx.LIVE_BITS),
                     "control": decode_bits(control, fx.CONTROL_BITS),
+                    "meters": shown_meters(meters),
                 }
             message = status
         except Exception as err:  # noqa: BLE001 (any failure goes to the pages, the loop keeps going)
