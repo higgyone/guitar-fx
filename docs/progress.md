@@ -356,18 +356,31 @@ Not yet tried by ear. **Next, in order:**
 3. **Small fixes:** reset fan-out (`max_fanout` on `s_reset` in top, the
    old worst path), the mod delay's dry-mix path (near the limit). Now
    WNS +0.465 ns, worst path the reverb's dry mix.
-4. **Hum notch** (spec section 6, "opt": the last effect on the spec's
+4. **Compressor attack register** (found by ear 2026-12-18): with the
+   compressor and the delay on, the pick attack comes through sharp and
+   the delay echoes it. Cause: the attack is fixed at `>>8` (5.3 ms, 256
+   samples), longer than a pick transient (1-5 ms), so the click passes
+   with the full make-up and almost no reduction and sticks out above the
+   compressed sustain. Fix: an attack shift register (ctrl_regs v8, e.g.
+   `>>4` .. `>>8`: 0.3 .. 5.3 ms; `>>6` is 1.3 ms, `>>5` 0.7 ms), set by
+   ear in the web app (fx.py, fake board, slider, tests, compressor_tb,
+   top_tb, `comp_fixed` with the shift as a parameter). Very fast attacks
+   can distort low notes (the gain follows the waveform). Lookahead
+   (delay the audio a few ms behind the detector) catches the click
+   fully: a bigger change, for later. Until then: Tone on, less make-up,
+   lower delay mix.
+5. **Hum notch** (spec section 6, "opt": the last effect on the spec's
    list): IIR notches at 50 Hz and harmonics, cascaded biquads. Reuses the
    tone filter's biquad; the new ideas are a notch's pole / zero placement
    and cascading. A few DSPs (49 / 90 used), no Block RAM (44.5 / 50
    used). Suggested next effect: small, and it finishes the spec.
-5. **Then a bigger one** (see "Priorities: Later" at the top): the
+6. **Then a bigger one** (see "Priorities: Later" at the top): the
    variable tone cutoff (coefficient ROM, or CORDIC + divider: maths in
    hardware) or the **looper** (the user wants one: DDR3 through the MIG
    IP, AXI, FIFOs; Block RAM is 89 % full, so it must be DDR3). Also
    there: the Pmod rotary encoder, the Nexys A7 port, the phone without
    the PC (ESP32 bridge).
-6. Compressor extras, any time: an RMS detector (QC.3: follow x²,
+7. Compressor extras, any time: an RMS detector (QC.3: follow x²,
    halve the log2) and a soft knee (QC.5).
 
 **Done 2026-12-17 (Vivado PC):**
