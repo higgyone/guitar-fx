@@ -337,20 +337,22 @@ every session (either PC); update it at the end.**
 
 ## Effect #10: compressor — merged (PR #62, 2026-12-17), on the board, in flash
 
-**Where it stopped (2026-12-17, end of session, Vivado PC):** the
+**Where it stopped (2026-12-18, end of session, Vivado PC):** the
 compressor is built, tested, in flash and answering on the board
 (version 7); its static curve is measured on the board (below). **Merged
-into main (PR #62, 2026-12-17)**; branch `effect-compressor` deleted.
-Not yet tried by ear. **Next, in order:**
-1. **Try it by ear** with the guitar: web app, preset "Gate and
-   compressor" (gate -60 dBFS / 42.7 ms, compressor -24 dBFS / 4:1 / +6
-   dB, everything else off). The gain-reduction bar should jump on each
-   pick attack and fall back over ~171 ms. The guitar's level at the
-   compressor isn't the loopback's (that loses 12 dB), so if the bar
-   hardly moves, lower the threshold (-36). Then set the defaults by ear
-   (top's generics and the preset), and the **gate threshold** too (never
-   set by ear). `model/comp_curve.py --threshold ... --ratio ...`
-   measures any setting.
+into main (PR #62, 2026-12-17)**. **Tried by ear with the guitar
+2026-12-18:** the gain-reduction bar works; the preset "Gate and
+compressor" is now gate -60 dBFS / 48.8 ms, compressor -24.5 dBFS /
+4.1:1 / +6.9 dB (PR #64, merged). Found: with the delay on, the pick
+attack comes through sharp and is echoed (step 4). A net gain readout
+(make-up - reduction) was tried in the web app and dropped: it added
+little. **Next, in order:**
+1. **Finish the by-ear defaults:** put the preset's values in top's
+   generics (`g_comp_threshold_dbfs` -24.5, `g_comp_ratio` 4.1,
+   `g_comp_makeup_db` 6.9, and the gate fade 48.8 ms) at the next
+   rebuild (user). The **gate threshold** stayed at -60 dBFS: check the
+   hiss between notes with the guitar's volume up before fixing it.
+   `model/comp_curve.py --threshold ... --ratio ...` measures any setting.
 2. ~~Merge PR #62~~ done 2026-12-17: `git pull` main on the laptop
    (and `git fetch --prune` to drop the deleted branch).
 3. **Small fixes:** reset fan-out (`max_fanout` on `s_reset` in top, the
@@ -382,6 +384,21 @@ Not yet tried by ear. **Next, in order:**
    the PC (ESP32 bridge).
 7. Compressor extras, any time: an RMS detector (QC.3: follow x²,
    halve the log2) and a soft knee (QC.5).
+8. **More starter presets by style** (any time, web app only, set by ear
+   with the guitar, then saved to `webapp/presets.json`): generic sounds
+   from the effects there are, e.g.
+   - **Rock:** gate, compressor, distortion (hard clip, more drive),
+     tone, a little small-room reverb.
+   - **Blues:** soft clip (light crunch), compressor, tone, short slap
+     delay (~100 ms, low mix), room reverb.
+   - **Jazz:** clean, compressor (gentle ratio), tone on (warm), a little
+     hall reverb, no distortion.
+   - **Folk / acoustic:** clean, compressor, chorus (slow, low mix), hall
+     reverb.
+   - Maybe also **Country** (clean, compressor, slap delay), **Ambient**
+     (long delay, high feedback, hall), **Surf** (tremolo, big reverb).
+   Each is a name, the effect switches and the settings; the existing
+   presets show the format.
 
 **Done 2026-12-17 (Vivado PC):**
 - `gain_stage` `g_gain_width` generic (user; Claude skeleton + tidy):
