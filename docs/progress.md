@@ -346,11 +346,22 @@ compressor" is now gate -60 dBFS / 48.8 ms, compressor -24.5 dBFS /
 4.1:1 / +6.9 dB (PR #64, merged). Found: with the delay on, the pick
 attack comes through sharp and is echoed (step 4). A net gain readout
 (make-up - reduction) was tried in the web app and dropped: it added
-little. **Next, in order:**
-1. **Finish the by-ear defaults:** put the preset's values in top's
-   generics (`g_comp_threshold_dbfs` -24.5, `g_comp_ratio` 4.1,
-   `g_comp_makeup_db` 6.9, and the gate fade 48.8 ms) at the next
-   rebuild (user). The **gate threshold** stayed at -60 dBFS: check the
+little.
+
+**Where it stopped (2026-12-24, Vivado PC): the attack register, step 4
+below.** Two branches pushed, neither merged:
+- `power-on-defaults`: the by-ear defaults in top, plus their comments
+  and docs/uart.md. Compiles and elaborates in xsim's tools; not yet
+  simulated (`top_tb`), built or on the board.
+- `compressor-attack` (on top of it): `compressor` has an `attack_shift`
+  input, `unsigned(3 downto 0)`, instead of `g_attack_shift`; `ctrl_regs`
+  has register 0x1A (clamped to 4 .. 8, default 8), version 8. Both
+  testbenches updated and passing in xsim. **`top.vhd` doesn't build on
+  this branch until the new port is connected: that is the next step.**
+
+**Next, in order:**
+1. ~~By-ear defaults in top's generics~~ done 2026-12-24 (branch
+   `power-on-defaults`); on the board at the next rebuild. The **gate threshold** stayed at -60 dBFS: check the
    hiss between notes with the guitar's volume up before fixing it.
    `model/comp_curve.py --threshold ... --ratio ...` measures any setting.
 2. ~~Merge PR #62~~ done 2026-12-17: `git pull` main on the laptop
@@ -370,7 +381,18 @@ little. **Next, in order:**
    can distort low notes (the gain follows the waveform). Lookahead
    (delay the audio a few ms behind the detector) catches the click
    fully: a bigger change, for later. Until then: Tone on, less make-up,
-   lower delay mix.
+   lower delay mix. **Progress (2026-12-24):**
+   - [x] `compressor`: the `attack_shift` input (user), `compressor_tb`.
+   - [x] `ctrl_regs`: 0x1A, the clamp, version 8 (user), `ctrl_regs_tb`.
+   - [ ] `top` (user): signal `s_comp_attack` from `ctrl_regs`
+     (`comp_attack`) to the compressor (`attack_shift`); generic
+     `g_comp_attack_shift : natural range 4 to 8 := 8` to
+     `g_default_comp_attack`. Watch the `;` and `,` on the old last lines.
+     Then `top_tb` (version 8, all modes) and top's comments (Claude).
+   - [ ] `comp_fixed` with the shift as a parameter (user).
+   - [ ] fx.py, the fake board, the web app slider and tests, docs/uart.md.
+   - [ ] Build: check WNS (the shift is now a mux between the envelope's
+     subtract and add), program, set the attack by ear.
 5. **Hum notch** (spec section 6, "opt": the last effect on the spec's
    list): IIR notches at 50 Hz and harmonics, cascaded biquads. Reuses the
    tone filter's biquad; the new ideas are a notch's pole / zero placement
@@ -1532,6 +1554,10 @@ Pmod I2S2 to be bought. Guitar peak level not measured yet (scope, ×10 probe).
   prefixes (k/µ/n — use "kΩ × µF = ms"), series vs parallel resistance.
   Worked small examples (Q1.3, 8-bit) help more than formulas.
 - When stuck after a couple of tries, give a fill-in-the-blanks skeleton.
+- Say which part of an example to copy: "the same conversion as this line"
+  got the whole line copied, table lookup included (2026-12-24).
+- Mix-ups in the attack register (2026-12-24): a setting's default vs its
+  lower limit, and the 16-bit register vs the narrower output port.
 
 ## Done
 
