@@ -68,6 +68,11 @@
 --               (the register keeps what was written), as the delay time
 --   0x19 R   compressor gain reduction (the meter), log2 units x 1024
 --            (1024 = 6.02 dB), straight from the compressor
+--   0x1A R/W compressor attack shift n, 4 .. 8: the envelope closes 1/2**n
+--            of the gap per sample, about 2**n samples (4 = 0.33 ms,
+--            6 = 1.3 ms, 8 = 5.3 ms)
+--            -> comp_attack = value, clamped to 4 .. 8 (the register keeps
+--               what was written)
 --   0x7F R   version (g_version)
 -- Padding with zeros at the bottom adds fraction bits: same value, the sign
 -- bit stays on top. Any other register: not valid (cmd_decoder replies NAK);
@@ -118,7 +123,8 @@ entity ctrl_regs is
         g_default_comp_threshold : integer := -4082; -- log2 units x 1024: -24 dBFS
         g_default_comp_slope     : natural := 49152; -- Q0.16: 4:1
         g_default_comp_makeup    : natural := 1020;  -- log2 units x 1024: +6 dB
-        g_version                : natural := 7      -- read back at 0x7F (7: the compressor registers)
+        g_default_comp_attack    : natural := 8;     -- attack shift, 4 .. 8: 5.3 ms
+        g_version                : natural := 8      -- read back at 0x7F (8: the compressor attack, 0x1A)
     );
     port (
         clk   : in    std_logic; -- s_clk, 98.305 MHz
@@ -170,13 +176,14 @@ entity ctrl_regs is
         comp_threshold      : out   signed(15 downto 0);   -- log2 units x 1024, to compressor
         comp_slope          : out   unsigned(15 downto 0); -- Q0.16, to compressor
         comp_makeup         : out   unsigned(11 downto 0); -- log2 units x 1024, to compressor
+        comp_attack         : out   unsigned(3 downto 0);  -- attack shift, 4 .. 8, to compressor
         comp_gain_reduction : in    unsigned(15 downto 0)  -- from compressor: read at 0x19
     );
 end entity ctrl_regs;
 
 architecture rtl of ctrl_regs is
 
-    -- Stored registers 0x00 .. 0x0D and 0x11 .. 0x18 (16 bits each, as the
+    -- Stored registers 0x00 .. 0x0D, 0x11 .. 0x18 and 0x1A (16 bits each, as the
     -- PC sends them), starting at the defaults (power-up; reset sets them
     -- again).
     signal s_reg_ctrl            : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_ctrl, 16));
@@ -202,6 +209,7 @@ architecture rtl of ctrl_regs is
     signal s_reg_comp_threshold : std_logic_vector(15 downto 0) := std_logic_vector(to_signed(g_default_comp_threshold, 16));
     signal s_reg_comp_slope     : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_comp_slope, 16));
     signal s_reg_comp_makeup    : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_comp_makeup, 16));
+    signal s_reg_comp_attack    : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_comp_attack, 16));
 
     signal s_addr       : natural range 0 to 127;        -- register number: reg_addr bits 6..0
     signal s_pc_control : std_logic;                     -- register 0x00 bit 7
@@ -241,6 +249,7 @@ begin
                 s_reg_comp_threshold  <= std_logic_vector(to_signed(g_default_comp_threshold, 16));
                 s_reg_comp_slope      <= std_logic_vector(to_unsigned(g_default_comp_slope, 16));
                 s_reg_comp_makeup     <= std_logic_vector(to_unsigned(g_default_comp_makeup, 16));
+                s_reg_comp_attack     <= std_logic_vector(to_unsigned(g_default_comp_attack, 16));
             elsif (reg_write = '1') then
 
                 case s_addr is
@@ -332,6 +341,10 @@ begin
                     when 16#18# =>
 
                         s_reg_comp_makeup <= reg_data;
+
+                    when 16#1A# =>
+
+                        s_reg_comp_attack <= reg_data;
 
                     when others =>
 
@@ -498,6 +511,12 @@ begin
                 reg_rdata      <= std_logic_vector(comp_gain_reduction);
                 reg_addr_valid <= '1';
 
+            when 16#1A# =>
+
+                reg_rdata         <= s_reg_comp_attack;
+                reg_addr_valid    <= '1';
+                reg_addr_writable <= '1';
+
             when 16#7F# =>                                                      -- version: read only
 
                 reg_rdata      <= std_logic_vector(to_unsigned(g_version, 16));
@@ -562,6 +581,12 @@ begin
     -- than drop the bits and wrap to a small gain (as the delay time below).
     comp_makeup <= unsigned(s_reg_comp_makeup(11 downto 0)) when s_reg_comp_makeup(15 downto 12) = "0000" else
                    (others => '1');
+
+    -- Attack clamp: the compressor takes shifts 4 .. 8 only. Compares all 16
+    -- bits: 20 (low 4 bits = 4) must give 8, not 4.
+    comp_attack <= to_unsigned(4, 4) when unsigned(s_reg_comp_attack) < 4 else
+                   to_unsigned(8, 4) when unsigned(s_reg_comp_attack) > 8 else
+                   unsigned(s_reg_comp_attack(3 downto 0));
 
     -- Delay time clamp: the register is 16 bits, delay_samples 15. Bit 15
     -- set means 32768 or more, so give the maximum (0x7FFF, 683 ms) rather

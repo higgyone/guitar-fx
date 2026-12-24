@@ -10,8 +10,8 @@
 --
 -- Per sample, in this order (the same as comp_fixed in the model):
 --   1. a     = abs(x) << g_env_frac_bits      (8 extra fraction bits)
---   2. env   = env + (a - env) >> 8     if a > env   (attack, 5.3 ms)
---      env   = env + (a - env) >> 13    otherwise    (release, 171 ms)
+--   2. env   = env + (a - env) >> attack_shift  if a > env  (attack, 8: 5.3 ms)
+--      env   = env + (a - env) >> 13            otherwise   (release, 171 ms)
 --   3. level = log2 of (env >> g_env_frac_bits), in log2 units x 1024,
 --              0 = full scale (1 unit = 6.02 dB, 1 LSB = 0.006 dB):
 --                env 0: -23 x 1024 (the lowest level)
@@ -33,6 +33,9 @@
 --                    round(dBFS / 6.0206 x 1024); -24 dBFS = -4082
 --   slope          : 1 - 1/ratio, Q0.16: 1:1 = 0, 4:1 = 49152, inf:1 = 65535
 --   makeup         : log2 units x 1024, 0 .. 4095 = 0 .. +24.07 dB; +6 dB = 1020
+--   attack_shift   : n, 4 .. 8 (ctrl_regs clamps it): the envelope closes
+--                    1/2**n of the gap per sample; 4 = 0.33 ms, 6 = 1.3 ms,
+--                    8 = 5.3 ms. Smaller = faster.
 --   gain_reduction : red, log2 units x 1024 (0 = none; 1024 = 6.02 dB)
 --   sample_out     : Q1.23, saturated
 --

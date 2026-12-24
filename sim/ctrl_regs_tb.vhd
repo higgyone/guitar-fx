@@ -14,9 +14,9 @@
 --      16384 (0.5); reverb feedback 27525 (0.84), damp 6554 (0.2), mix
 --      8192 (0.25); gate threshold 2097 (-60 dBFS), fade step 16 (42.7
 --      ms); compressor threshold -4082 (-24 dBFS, reads back 0xF00E),
---      slope 49152 (4:1), make-up 1020 (+6 dB). PC control off: fx_*
---      follow the switches.
---   2. Address decode: 0x00..0x0D and 0x11..0x18 valid + writable; 0x10,
+--      slope 49152 (4:1), make-up 1020 (+6 dB), attack shift 8 (5.3 ms).
+--      PC control off: fx_* follow the switches.
+--   2. Address decode: 0x00..0x0D, 0x11..0x18 and 0x1A valid + writable; 0x10,
 --      0x19 and 0x7F valid, read only; every other number not valid (0x0E
 --      and 0x0F included). The read flag (bit 7) is ignored: 0x81 answers like
 --      0x01.
@@ -38,7 +38,9 @@
 --      -32768, 0x7FFF = +32767), the slope unsigned (0, 0xFFFF); make-up
 --      clamp: 0x0FFF, 1 and 0 pass, 0x1000, 0x8000 and 0xFFFF give 0xFFF
 --      and read back as written. 0x19 reads comp_gain_reduction (0, 1234,
---      0xFFFF), whatever is written to it.
+--      0xFFFF), whatever is written to it. Attack clamp: 4 .. 8 pass, 0
+--      and 3 give 4; 9, 20 (low 4 bits 4), 0x8000 and 0xFFFF give 8; all
+--      read back as written.
 --   4. A write pulse to a read-only or unknown address changes nothing
 --      (0x19 included).
 --   5. Switches vs PC: control bit 7 = 0 -> fx_* = switches (all 16
@@ -48,11 +50,12 @@
 --      do. The live-state register 0x10 matches every time (bits 0..3
 --      fx_*, 4..6 SW0..SW2, 7 PC control, 8 SW3, 9 fx_delay, 10 fx_mod, 11
 --      fx_reverb, 12 fx_gate, 13 fx_comp).
---   6. Version at 0x7F = g_version (the default, 7).
---   7. Every writable register gets its own value, then all 22 are read
+--   6. Version at 0x7F = g_version (the default, 8).
+--   7. Every writable register gets its own value, then all 23 are read
 --      back: a write that lands in the wrong register (a case number off
 --      by one in write_proc) shows up here. The make-up's own value
---      (0x2998) is over 0xFFF, so it also clamps there.
+--      (0x2998) is over 0xFFF, so it also clamps there; the attack's
+--      (0x2BBA) is over 8, so it does too.
 --   8. Reset after writes brings the defaults back.
 --
 -- v7 (compressor) checked against nine mutations of ctrl_regs, each fails
@@ -117,6 +120,7 @@ architecture sim of ctrl_regs_tb is
     signal comp_threshold    : signed(15 downto 0);
     signal comp_slope        : unsigned(15 downto 0);
     signal comp_makeup       : unsigned(11 downto 0);
+    signal comp_attack       : unsigned(3 downto 0);
     signal comp_gain_reduct  : unsigned(15 downto 0)         := (others => '0'); -- driven here: the meter
 
 begin
@@ -167,6 +171,7 @@ begin
             comp_threshold      => comp_threshold,
             comp_slope          => comp_slope,
             comp_makeup         => comp_makeup,
+            comp_attack         => comp_attack,
             comp_gain_reduction => comp_gain_reduct
         );
 
@@ -376,13 +381,14 @@ begin
 
         end procedure check_gate;
 
-        -- Checks the three compressor outputs.
+        -- Checks the four compressor outputs.
 
         procedure check_comp (
             constant name   : in string;
             constant th     : in integer;
             constant slp    : in natural;
-            constant makeup : in natural
+            constant makeup : in natural;
+            constant attack : in natural := 8          -- the default unless given
         ) is
         begin
 
@@ -398,6 +404,10 @@ begin
             assert comp_makeup = makeup
                 report name & ": comp_makeup " & integer'image(to_integer(comp_makeup))
                        & ", expected " & integer'image(makeup)
+                severity failure;
+            assert comp_attack = attack
+                report name & ": comp_attack " & integer'image(to_integer(comp_attack))
+                       & ", expected " & integer'image(attack)
                 severity failure;
 
         end procedure check_comp;
@@ -470,6 +480,13 @@ begin
 
         variable sw : unsigned(3 downto 0);
 
+        -- Attack register values and the shift each must give.
+
+        type t_nats is array (natural range <>) of natural;
+
+        constant c_attack_in  : t_nats := (0, 3, 4, 5, 6, 7, 8, 9, 20, 16#8000#, 16#FFFF#);
+        constant c_attack_out : t_nats := (4, 4, 4, 5, 6, 7, 8, 8, 8, 8, 8);
+
     begin
 
         for i in 1 to 3 loop
@@ -504,6 +521,7 @@ begin
         check_read(16#16#, 16#F00E#);                                                                                  -- -4082, two's complement
         check_read(16#17#, 49152);
         check_read(16#18#, 1020);
+        check_read(16#1A#, 8);
         check_read(16#19#, 0);                                                                                         -- the meter, as driven
         check_outputs("defaults", 1024, 65536, 2 ** 20,
                       16384, 1748 * 256);
@@ -530,6 +548,8 @@ begin
 
         end loop;
 
+        check_addr(16#1A#, '1', '1');
+        check_addr(16#9A#, '1', '1');
         check_addr(16#10#, '1', '0');
         check_addr(16#19#, '1', '0');
         check_addr(16#99#, '1', '0');                                                                                  -- read of 0x19
@@ -538,7 +558,7 @@ begin
 
         for a in 0 to 127 loop
 
-            if (a > 13 and (a < 16#10# or a > 16#19#) and a /= 16#7F#) then
+            if (a > 13 and (a < 16#10# or a > 16#1A#) and a /= 16#7F#) then
                 check_addr(a, '0', '0');
             end if;
 
@@ -716,6 +736,15 @@ begin
         check_comp("make-up 1", 0, 65535, 1);
         write_reg(16#18#, 0);
         check_comp("make-up 0", 0, 65535, 0);
+        -- attack clamp: 4 .. 8 out, the register keeps what was written
+        for i in c_attack_in'range loop
+
+            write_reg(16#1A#, c_attack_in(i));
+            check_read(16#1A#, c_attack_in(i));
+            check_comp("attack " & integer'image(c_attack_in(i)), 0, 65535, 0, c_attack_out(i));
+
+        end loop;
+
         -- the meter: 0x19 reads whatever the compressor drives
         comp_gain_reduct <= to_unsigned(1234, 16);
         check_read(16#19#, 1234);
@@ -723,11 +752,12 @@ begin
         check_read(16#19#, 16#FFFF#);
         comp_gain_reduct <= to_unsigned(16#0A5A#, 16);
         check_read(16#19#, 16#0A5A#);
-        -- known values for section 4: -3000 (0xF448), 2:1, 2000
+        -- known values for section 4: -3000 (0xF448), 2:1, 2000, attack 5
         write_reg(16#16#, 16#F448#);
         write_reg(16#17#, 32768);
         write_reg(16#18#, 2000);
-        check_comp("comp -3000, 32768, 2000", -3000, 32768, 2000);
+        write_reg(16#1A#, 5);
+        check_comp("comp -3000, 32768, 2000, 5", -3000, 32768, 2000, 5);
         report "3 writes: ok"
             severity note;
 
@@ -737,7 +767,7 @@ begin
         write_reg(16#0E#, 16#ABCD#);
         write_reg(16#0F#, 16#ABCD#);
         write_reg(16#19#, 16#ABCD#);
-        write_reg(16#1A#, 16#ABCD#);
+        write_reg(16#1B#, 16#ABCD#);
         write_reg(16#55#, 16#ABCD#);
         check_read(0, 0);
         check_read(1, 16#FFFF#);
@@ -765,8 +795,9 @@ begin
         check_read(16#17#, 32768);
         check_read(16#18#, 2000);
         check_read(16#19#, 16#0A5A#);                                                                                  -- still the driven value
-        check_comp("after ignored writes", -3000, 32768, 2000);
-        check_read(16#7F#, 7);
+        check_read(16#1A#, 5);
+        check_comp("after ignored writes", -3000, 32768, 2000, 5);
+        check_read(16#7F#, 8);
         report "4 read-only and unknown writes ignored: ok"
             severity note;
 
@@ -862,22 +893,22 @@ begin
             severity note;
 
         -- 6. Version.
-        check_read(16#7F#, 7);
+        check_read(16#7F#, 8);
         report "6 version: ok"
             severity note;
 
         -- 7. Every writable register its own value, then all read back.
-        for a in 0 to 16#18# loop
+        for a in 0 to 16#1A# loop
 
-            if (a <= 13 or a >= 16#11#) then
+            if (a <= 13 or (a >= 16#11# and a /= 16#19#)) then
                 write_reg(a, 16#1000# + 16#0111# * a);
             end if;
 
         end loop;
 
-        for a in 0 to 16#18# loop
+        for a in 0 to 16#1A# loop
 
-            if (a <= 13 or a >= 16#11#) then
+            if (a <= 13 or (a >= 16#11# and a /= 16#19#)) then
                 check_read(a, 16#1000# + 16#0111# * a);
             end if;
 
@@ -919,6 +950,7 @@ begin
         check_read(16#16#, 16#F00E#);
         check_read(16#17#, 49152);
         check_read(16#18#, 1020);
+        check_read(16#1A#, 8);
         check_outputs("after reset", 1024, 65536, 2 ** 20,
                       16384, 1748 * 256);
         check_delay("after reset", 12000, 16384, 16384);
