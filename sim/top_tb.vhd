@@ -235,16 +235,16 @@ architecture sim of top_tb is
     constant c_reverb_damp_q : integer := 6554;                          -- 0.2 in Q.15
     constant c_reverb_mix_q  : integer := 8192;                          -- 0.25 in Q.15
     constant c_gate_dbfs     : real    := -40.0;                         -- gate open level, dBFS (not the default -60: a missed conversion shows)
-    constant c_gate_fade_ms  : real    := 10.0;                          -- gate fade, ms (not the default 42.7)
+    constant c_gate_fade_ms  : real    := 10.0;                          -- gate fade, ms (not the default 48.8)
     constant c_gate_th_q     : integer := 20972;                         -- 10 ** (-40 / 20) x 2**23 / 4 = 20971.5, rounded
     constant c_gate_fade_q   : integer := 68;                            -- 32768 / (10 ms x 48) = 68.3, rounded
     constant c_gate_attack   : natural := 6;                             -- noise_gate's design values (model/noise_gate_model.py)
     constant c_gate_release  : natural := 10;
     constant c_gate_hold     : natural := 2400;
     constant c_gate_up       : natural := 512;
-    constant c_comp_th_dbfs  : real    := -40.0;                         -- compressor threshold, dBFS (not the default -24)
-    constant c_comp_ratio    : real    := 8.0;                           -- compressor ratio (not the default 4)
-    constant c_comp_mk_db    : real    := 3.0;                           -- compressor make-up, dB (not the default 6)
+    constant c_comp_th_dbfs  : real    := -40.0;                         -- compressor threshold, dBFS (not the default -24.5)
+    constant c_comp_ratio    : real    := 8.0;                           -- compressor ratio (not the default 4.1)
+    constant c_comp_mk_db    : real    := 3.0;                           -- compressor make-up, dB (not the default 6.9)
     constant c_comp_th_q     : integer := -6803;                         -- -40 / 6.0206 x 1024 = -6803.3, rounded (threshold_reg)
     constant c_comp_slope_q  : integer := 57344;                         -- (1 - 1/8) x 65536 (slope_reg)
     constant c_comp_mk_q     : integer := 510;                           -- 3 / 6.0206 x 1024 = 510.2, rounded (makeup_reg)
