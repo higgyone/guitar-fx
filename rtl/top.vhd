@@ -188,17 +188,17 @@
 -- (Q1.15). reverb_stage clamps them (0.98, 0.4, 1.0).
 -- g_gate_threshold_dbfs (real, dBFS, -126 .. -30) and g_gate_fade_ms (real,
 -- ms, 0.01 .. 682) are the power-up gate settings, registers 0x14 and 0x15
--- (defaults -60 dBFS and 42.7 ms). Built like the others: 10 ** (dB / 20)
+-- (defaults -60 dBFS and 48.8 ms). Built like the others: 10 ** (dB / 20)
 -- x 2**23 / 4 (the register is the open level / 4), and 32768 / (the fade
 -- in samples) (g falls from 1.0 = 32768 by this step each sample), each
--- rounded: 2097 and 16. Close is half the open level, inside noise_gate.
+-- rounded: 2097 and 14. Close is half the open level, inside noise_gate.
 -- g_comp_threshold_dbfs (real, dBFS, -192 .. 0), g_comp_ratio (real, 1.0
 -- and up; 1.0 = no compression, 1000.0 = a limiter) and g_comp_makeup_db
 -- (real, 0 .. +24) are the power-up compressor settings, registers 0x16 ..
--- 0x18 (defaults -24 dBFS, 4:1, +6 dB). In log2 units x 1024 (1 unit =
+-- 0x18 (defaults -24.5 dBFS, 4.1:1, +6.9 dB). In log2 units x 1024 (1 unit =
 -- 20 log10(2) = 6.0206 dB): threshold and make-up = round(dB / 6.0206 x
--- 1024), -4082 and 1020; the ratio as the slope 1 - 1/ratio in Q0.16 =
--- round((1 - 1/ratio) x 65536), at most 65535: 49152. The same sums as
+-- 1024), -4167 and 1174; the ratio as the slope 1 - 1/ratio in Q0.16 =
+-- round((1 - 1/ratio) x 65536), at most 65535: 49552. The same sums as
 -- threshold_reg, slope_reg and makeup_reg in the model (and fx.py).
 --
 -- Test tone: g_test_tone = true sends tone_gen's 1 kHz, -20 dBFS sine

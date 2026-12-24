@@ -505,7 +505,7 @@ distortion the hiss would be squashed up to the notes' level).
 |-----|--------|---------|----------|------|---------|
 | 0x00 | R/W | control | + bit 8 gate on (PC only) | `fx_gate` = bit 8 when PC control, else '0' | bit 7 = 0 |
 | 0x14 | R/W | gate threshold | open level / 4, 2**23 = full scale, unsigned | `unsigned(15 downto 0)`, opens at value << 2 | 2 097 (-60 dBFS) |
-| 0x15 | R/W | gate fade step | g's fall per sample once shut, Q.15 (1.0 = 32 768) | `unsigned(15 downto 0)` | 16 (42.7 ms) |
+| 0x15 | R/W | gate fade step | g's fall per sample once shut, Q.15 (1.0 = 32 768) | `unsigned(15 downto 0)` | 14 (48.8 ms) |
 | 0x10 | R | live state | — | + bit 12 gate on | — |
 
 - **0x16 and up were not used** (NAK) until v7 (the compressor, below).
@@ -518,7 +518,7 @@ distortion the hiss would be squashed up to the notes' level).
   (>> 6), release 21.3 ms (>> 10), hold 50 ms (2400 samples), ramp up
   1.33 ms (512 a sample).
 - **Defaults in top:** `g_gate_threshold_dbfs` (-60.0) and
-  `g_gate_fade_ms` (42.7), reals: `10 ** (dB / 20) x 2**23 / 4` and
+  `g_gate_fade_ms` (48.8), reals: `10 ** (dB / 20) x 2**23 / 4` and
   `32768 / (ms x 48)`, each rounded.
 - **fx.py:** `write gate_threshold -55` (dBFS), `write gate_fade 20` (ms),
   then `write control 0x180` to turn the gate on (PC control, the other
@@ -544,9 +544,9 @@ notes isn't lifted by the make-up gain).
 | Reg | Access | Setting | PC sends | FPGA | Default |
 |-----|--------|---------|----------|------|---------|
 | 0x00 | R/W | control | + bit 9 compressor on (PC only) | `fx_comp` = bit 9 when PC control, else '0' | bit 7 = 0 |
-| 0x16 | R/W | threshold | log2 units x 1024, signed: round(dBFS / 6.0206 x 1024) | `signed(15 downto 0)` | -4 082 (-24 dBFS) |
-| 0x17 | R/W | slope | 1 - 1/ratio, Q0.16: round((1 - 1/R) x 65 536), at most 65 535 | `unsigned(15 downto 0)` | 49 152 (4:1) |
-| 0x18 | R/W | make-up | log2 units x 1024: round(dB / 6.0206 x 1024) | `unsigned(11 downto 0)`; above 4 095 sends 4 095 | 1 020 (+6 dB) |
+| 0x16 | R/W | threshold | log2 units x 1024, signed: round(dBFS / 6.0206 x 1024) | `signed(15 downto 0)` | -4 167 (-24.5 dBFS) |
+| 0x17 | R/W | slope | 1 - 1/ratio, Q0.16: round((1 - 1/R) x 65 536), at most 65 535 | `unsigned(15 downto 0)` | 49 552 (4.1:1) |
+| 0x18 | R/W | make-up | log2 units x 1024: round(dB / 6.0206 x 1024) | `unsigned(11 downto 0)`; above 4 095 sends 4 095 | 1 174 (+6.9 dB) |
 | 0x19 | R | gain reduction | — | the compressor's latest reduction, log2 units x 1024 | — |
 | 0x10 | R | live state | — | + bit 13 compressor on | — |
 
@@ -563,8 +563,8 @@ notes isn't lifted by the make-up gain).
 - **Fixed in `compressor`** (generics, not registers): hard knee; attack
   5.3 ms (>> 8), release 171 ms (>> 13); 8 extra envelope fraction bits;
   log2 and exp2 from 64-entry tables. Latency 11 clocks.
-- **Defaults in top:** `g_comp_threshold_dbfs` (-24.0), `g_comp_ratio`
-  (4.0) and `g_comp_makeup_db` (6.0), reals, converted with the formulas
+- **Defaults in top:** `g_comp_threshold_dbfs` (-24.5), `g_comp_ratio`
+  (4.1) and `g_comp_makeup_db` (6.9), reals, converted with the formulas
   above, each rounded (the slope with `minimum(65535, ...)` after the
   round).
 - **fx.py:** `write comp_threshold -30` (dBFS), `write comp_ratio 6`,
