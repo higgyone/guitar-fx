@@ -78,7 +78,6 @@ library ieee;
 
 entity compressor is
     generic (
-        g_attack_shift  : natural := 8;  -- envelope rises 1/256 per sample: 5.3 ms
         g_release_shift : natural := 13; -- envelope falls 1/8192 per sample: 171 ms
         g_env_frac_bits : natural := 8   -- extra fraction bits in s_env
     );
@@ -90,6 +89,7 @@ entity compressor is
         threshold        : in    signed(15 downto 0);   -- log2 units x 1024, 0 or below
         slope            : in    unsigned(15 downto 0); -- 1 - 1/ratio, Q0.16
         makeup           : in    unsigned(11 downto 0); -- log2 units x 1024, 0 .. +24 dB
+        attack_shift     : in    unsigned(3 downto 0);  -- envelope rises 1/(2**attack_shift) per sample
         gain_reduction   : out   unsigned(15 downto 0); -- the meter: red, log2 units x 1024
         sample_out       : out   signed(23 downto 0);
         sample_out_valid : out   std_logic
@@ -328,7 +328,7 @@ begin
                 v_diff := s_abs - s_env;
                 -- Rising level: fast attack; falling: slow release.
                 if (v_diff > 0) then
-                    s_env <= s_env + shift_right(v_diff, g_attack_shift);
+                    s_env <= s_env + shift_right(v_diff, to_integer(attack_shift));
                 else
                     s_env <= s_env + shift_right(v_diff, g_release_shift);
                 end if;

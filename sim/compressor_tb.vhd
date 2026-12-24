@@ -1,7 +1,8 @@
 -- Self-checking testbench for compressor.
 --
--- One compressor, default generics (attack 8, release 13, 8 extra envelope
--- fraction bits), the same as model/compressor_model.py. Samples come every
+-- One compressor, default generics (release 13, 8 extra envelope fraction
+-- bits), the same as model/compressor_model.py. attack_shift is 8, the
+-- model's value, unless a test says otherwise. Samples come every
 -- 10..15 clocks instead of ~2048 (the compressor counts samples, not
 -- clocks). Every expected output goes into a queue with the clock it is
 -- due on, and every clock of the run checks sample_out_valid against the
@@ -32,13 +33,16 @@
 --      c. 1:1 (slope 0), make-up 4095 (+24 dB, g = 63.6 x 2**13 > 4.0:
 --         the 21-bit gain): +-100 000 -> +-1 591 357, +-1 000 000
 --         saturates. gain_reduction always 0.
+--      d. attack_shift 4 .. 8, settings as 4a: one sample of -2**23 from
+--         reset puts env at 2**(23 - n), so by hand the level is
+--         -1024 n + 11 and gain_reduction is 32778 - 1024 n.
 --   5. Random: 40000 samples, bursts of random level (-96 .. 0 dBFS, now
 --      and then exactly full scale), length and pitch, with random hiss
 --      between; settings new every 4000 samples (threshold, slope and
---      make-up over their whole ranges); 10..15 clocks apart; resets
---      between samples. Must visit: all 64 slots of both tables, env 0,
---      gain above and below 1.0 (w >= 0 and < 0), attack and release,
---      and a saturated output.
+--      make-up over their whole ranges, attack_shift 4 .. 8 in turn);
+--      10..15 clocks apart; resets between samples. Must visit: all 64
+--      slots of both tables, env 0, gain above and below 1.0 (w >= 0 and
+--      < 0), the attack at every shift, the release, and a saturated output.
 --   6. Reset in the middle of a sample, at edges 0..12, held 1..3 clocks,
 --      after 300 loud samples (env well above 0). Every stage resets, so
 --      the sample comes out only if no reset at edges 0..10; after any
@@ -46,7 +50,8 @@
 --   7. One output per input, exactly 11 clocks after it (latency 11).
 --
 -- The level never goes above -6 (log2 units x 1024): env rises by
--- (a - env) >> 8, which is 0 once a - env < 256, so env >> 8 stops at
+-- (a - env) >> attack_shift, which is 0 once a - env < 2**attack_shift
+-- (256 at most), so env >> 8 stops at
 -- 2**23 - 1 (p = 22, slot 63: -1024 + 1018). So s_over is at most
 -- 32762 (threshold -32768), and the leading-1 search never finds bit 23.
 --
@@ -85,7 +90,7 @@ architecture sim of compressor_tb is
     constant c_min_gap  : natural := 9;           -- idle clocks after each sample, at least (10 apart)
 
     -- The design values, copied from model/compressor_model.py, not from
-    -- the DUT's generics.
+    -- the DUT's generics. c_attack is the attack_shift the model is fixed at.
     constant c_attack   : natural := 8;
     constant c_release  : natural := 13;
     constant c_env_frac : natural := 8;
@@ -233,6 +238,7 @@ architecture sim of compressor_tb is
     signal threshold        : signed(15 downto 0)   := (others => '0');
     signal slope            : unsigned(15 downto 0) := (others => '0');
     signal makeup           : unsigned(11 downto 0) := (others => '0');
+    signal attack_shift     : unsigned(3 downto 0)  := to_unsigned(c_attack, 4);
     signal gain_reduction   : unsigned(15 downto 0);
     signal sample_out       : signed(23 downto 0);
     signal sample_out_valid : std_logic;
@@ -315,6 +321,7 @@ begin
             threshold        => threshold,
             slope            => slope,
             makeup           => makeup,
+            attack_shift     => attack_shift,
             gain_reduction   => gain_reduction,
             sample_out       => sample_out,
             sample_out_valid => sample_out_valid
@@ -330,6 +337,7 @@ begin
         variable set_th     : integer := 0;
         variable set_slope  : integer := 0;
         variable set_makeup : integer := 0;
+        variable set_attack : natural := c_attack;
 
         -- What the model's last step made (for the named checks).
         variable last_red : integer := 0;
@@ -338,14 +346,14 @@ begin
 
         type t_seen is array (0 to 63) of boolean;
 
-        variable seen_log  : t_seen  := (others => false); -- log2 table slots
-        variable seen_exp  : t_seen  := (others => false); -- exp2 table slots
-        variable n_zero    : natural := 0;                 -- env 0 (no leading 1)
-        variable n_w_pos   : natural := 0;                 -- gain >= 1.0 (w >= 0)
-        variable n_w_neg   : natural := 0;                 -- gain < 1.0 (w < 0)
-        variable n_attack  : natural := 0;
-        variable n_release : natural := 0;
-        variable n_sat     : natural := 0;                 -- output clamped
+        variable seen_log  : t_seen         := (others => false); -- log2 table slots
+        variable seen_exp  : t_seen         := (others => false); -- exp2 table slots
+        variable n_zero    : natural        := 0;                 -- env 0 (no leading 1)
+        variable n_w_pos   : natural        := 0;                 -- gain >= 1.0 (w >= 0)
+        variable n_w_neg   : natural        := 0;                 -- gain < 1.0 (w < 0)
+        variable n_attack  : t_ints(4 to 8) := (others => 0);     -- rising samples at each attack_shift
+        variable n_release : natural        := 0;
+        variable n_sat     : natural        := 0;                 -- output clamped
 
         -- Expected outputs: value, meter, the clock it is due on, the sample number.
         constant c_q : natural := 16;
@@ -359,18 +367,19 @@ begin
         variable q_head  : natural := 0;
         variable q_count : natural := 0;
 
-        variable cycle    : natural := 0;                  -- clocks since the start
-        variable started  : boolean := false;              -- past power-up reset (valid is U before)
-        variable n_sent   : natural := 0;                  -- samples sent in the whole run
-        variable test     : natural := 0;                  -- the test running (for messages)
-        variable n_checks : natural := 0;
-        variable k        : natural := 0;                  -- sample number within the current test
-        variable gap      : natural := c_min_gap;
+        variable cycle       : natural := 0;                      -- clocks since the start
+        variable started     : boolean := false;                  -- past power-up reset (valid is U before)
+        variable n_sent      : natural := 0;                      -- samples sent in the whole run
+        variable test        : natural := 0;                      -- the test running (for messages)
+        variable n_checks    : natural := 0;
+        variable k           : natural := 0;                      -- sample number within the current test
+        variable gap         : natural := c_min_gap;
+        variable next_attack : natural := 4;                      -- random_settings' next attack_shift
 
         type t_hist is array (0 to c_gold_len - 1) of integer;
 
-        variable hist_out : t_hist;                        -- model outputs of the current test
-        variable hist_red : t_hist;                        -- model meter values of the current test
+        variable hist_out : t_hist;                               -- model outputs of the current test
+        variable hist_red : t_hist;                               -- model meter values of the current test
 
         variable seed1 : positive := 10;
         variable seed2 : positive := 2026;
@@ -469,7 +478,7 @@ begin
 
             end loop;
 
-            i           := ((e * 64) / 2 ** p) mod 64;     -- e < 2**24: e x 64 fits
+            i           := ((e * 64) / 2 ** p) mod 64;            -- e < 2**24: e x 64 fits
             seen_log(i) := true;
             return (p - c_full_bit) * c_log_one + c_log2_tab(i);
 
@@ -500,7 +509,7 @@ begin
             n_w_neg := n_w_neg + 1;
 
             if (-w > 20) then
-                return 0;                                  -- m < 2**16: shifted out
+                return 0;                                         -- m < 2**16: shifted out
             end if;
 
             return m / 2 ** (-w);
@@ -525,8 +534,8 @@ begin
             a := shift_left(to_signed(abs x, 34), c_env_frac);
 
             if (a > env) then
-                env      := env + floor_shift(a - env, c_attack);
-                n_attack := n_attack + 1;
+                env                  := env + floor_shift(a - env, set_attack);
+                n_attack(set_attack) := n_attack(set_attack) + 1;
             else
                 env       := env + floor_shift(a - env, c_release);
                 n_release := n_release + 1;
@@ -615,17 +624,20 @@ begin
         procedure set (
             th_v     : integer;
             slope_v  : integer;
-            makeup_v : integer
+            makeup_v : integer;
+            attack_v : natural := c_attack
         ) is
         begin
 
             drain;
-            set_th     := th_v;
-            set_slope  := slope_v;
-            set_makeup := makeup_v;
-            threshold  <= to_signed(th_v, 16);
-            slope      <= to_unsigned(slope_v, 16);
-            makeup     <= to_unsigned(makeup_v, 12);
+            set_th       := th_v;
+            set_slope    := slope_v;
+            set_makeup   := makeup_v;
+            set_attack   := attack_v;
+            threshold    <= to_signed(th_v, 16);
+            slope        <= to_unsigned(slope_v, 16);
+            makeup       <= to_unsigned(makeup_v, 12);
+            attack_shift <= to_unsigned(attack_v, 4);
             tick;
 
         end procedure set;
@@ -753,12 +765,19 @@ begin
 
         end procedure new_gap;
 
-        -- Random settings over the whole range of each register.
+        -- Random settings over the whole range of each register; the attack
+        -- steps through 4 .. 8, so a run of five covers them all.
 
         procedure random_settings is
         begin
 
-            set(rand_int(-32768, 0), rand_int(0, 65535), rand_int(0, 4095));
+            set(rand_int(-32768, 0), rand_int(0, 65535), rand_int(0, 4095), next_attack);
+
+            if (next_attack = 8) then
+                next_attack := 4;
+            else
+                next_attack := next_attack + 1;
+            end if;
 
         end procedure random_settings;
 
@@ -928,6 +947,18 @@ begin
         expect(1000, c_max, 0, "4c. +24 dB saturates");
         expect(1999, c_min, 0, "4c. +24 dB saturates");
 
+        -- d. every attack_shift: one full-scale sample from reset
+        for n in 4 to 8 loop
+
+            pulse_reset;
+            set(-32768, 65535, 4095, n);
+            begin_test(4);
+            send(c_min);
+            drain;
+            expect(0, 0, 32778 - 1024 * n, "4d. attack_shift " & integer'image(n));
+
+        end loop;
+
         -- ---- 5. Random ---------------------------------------------------------
         pulse_reset;
         begin_test(5);
@@ -996,13 +1027,21 @@ begin
 
         end loop;
 
-        assert n_zero > 0 and n_w_pos > 0 and n_w_neg > 0 and n_attack > 0
+        assert n_zero > 0 and n_w_pos > 0 and n_w_neg > 0
                and n_release > 0 and n_sat > 0
             report "5. a path never taken: zero " & integer'image(n_zero) & ", w >= 0 "
                    & integer'image(n_w_pos) & ", w < 0 " & integer'image(n_w_neg)
-                   & ", attack " & integer'image(n_attack) & ", release "
+                   & ", release "
                    & integer'image(n_release) & ", saturated " & integer'image(n_sat)
             severity failure;
+
+        for n in n_attack'range loop
+
+            assert n_attack(n) > 0
+                report "5. attack_shift " & integer'image(n) & " never used"
+                severity failure;
+
+        end loop;
 
         -- ---- 6. Reset in the middle of a sample ------------------------------
         gap := c_min_gap;
