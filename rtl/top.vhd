@@ -260,10 +260,10 @@ entity top is
         g_reverb_damp         : real                                  := 0.2;     -- 0.0 bright .. 0.4 dark
         g_reverb_mix          : real                                  := 0.25;    -- 0.0 dry only .. 1.0 reverb only
         g_gate_threshold_dbfs : real                                  := -60.0;   -- gate open level, dBFS (-126 .. -30)
-        g_gate_fade_ms        : real                                  := 42.7;    -- gate fade from 1 to 0 once shut, ms
-        g_comp_threshold_dbfs : real                                  := -24.0;   -- compress above this, dBFS (-192 .. 0)
-        g_comp_ratio          : real                                  := 4.0;     -- 4:1; 1.0 = none, 1000.0 = limiter
-        g_comp_makeup_db      : real                                  := 6.0      -- turn back up after, dB (0 .. +24)
+        g_gate_fade_ms        : real                                  := 48.8;    -- gate fade from 1 to 0 once shut, ms
+        g_comp_threshold_dbfs : real                                  := -24.5;   -- compress above this, dBFS (-192 .. 0)
+        g_comp_ratio          : real                                  := 4.1;     -- 4:1; 1.0 = none, 1000.0 = limiter
+        g_comp_makeup_db      : real                                  := 6.9      -- turn back up after, dB (0 .. +24)
     );
     port (
         clk100mhz     : in    std_logic; -- 100 MHz board clock (E3)
