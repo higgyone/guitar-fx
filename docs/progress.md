@@ -351,14 +351,15 @@ little.
 **Where it stopped (2026-12-26, Vivado PC): the attack register, step 4
 below.** Two branches pushed, neither merged:
 - `power-on-defaults`: the by-ear defaults in top, plus their comments
-  and docs/uart.md. Not yet built or on the board.
+  and docs/uart.md. Built as part of `compressor-attack`, not on the board.
 - `compressor-attack` (on top of it): `compressor` has an `attack_shift`
   input, `unsigned(3 downto 0)`, instead of `g_attack_shift`; `ctrl_regs`
   has register 0x1A (clamped to 4 .. 8, default 8), version 8; `top`
   connects them, with the generic `g_comp_attack_shift`. `compressor_tb`,
   `ctrl_regs_tb` and all 12 `top_tb` modes pass in xsim (real Clocking
-  Wizard model). **The VHDL is finished; not synthesised yet, so timing is
-  unknown.** The model, fx.py and the web app have it too. Next: the timing build.
+  Wizard model). The model, fx.py and the web app have it too. **Built,
+  timing met: WNS +0.402 ns** (details in step 4). Not on the board yet.
+  Next: program it, set the attack by ear.
 
 **Next, in order:**
 1. ~~By-ear defaults in top's generics~~ done 2026-12-24 (branch
@@ -369,7 +370,7 @@ below.** Two branches pushed, neither merged:
    (and `git fetch --prune` to drop the deleted branch).
 3. **Small fixes:** reset fan-out (`max_fanout` on `s_reset` in top, the
    old worst path), the mod delay's dry-mix path (near the limit). Now
-   WNS +0.465 ns, worst path the reverb's dry mix.
+   WNS +0.402 ns, worst path the noise gate's gain -> the soft start.
 4. **Compressor attack register** (found by ear 2026-12-18): with the
    compressor and the delay on, the pick attack comes through sharp and
    the delay echoes it. Cause: the attack is fixed at `>>8` (5.3 ms, 256
@@ -396,9 +397,14 @@ below.** Two branches pushed, neither merged:
      with five stops) and tests, docs/uart.md v8 (Claude, at the user's
      request, 2026-12-26). The presets don't set the attack yet: add it to
      them once it is set by ear. fx.py `status` needs a version 8 board.
-   - [ ] Build: check WNS (the shift is now a mux between the envelope's
-     subtract and add; WNS was +0.465 ns), best before the PC side: a
-     timing fix would change the VHDL. Then program, set the attack by ear.
+   - [x] Timing build (2026-12-26): **WNS +0.465 -> +0.402 ns**, WHS
+     +0.036, no failing endpoints. The attack isn't the limit: the
+     envelope's worst path (18 -> 19 logic levels) has +2.126 ns spare
+     (was +2.407). The worst path is now the noise gate's output gain ->
+     the soft start's gain. 3558 LUTs (+63), 2656 registers (+16), 49
+     DSPs and 44.5 Block RAMs (both unchanged). The build is in
+     `build/vivado_attack/`; `build/vivado/` still holds version 7.
+   - [ ] Program version 8, set the attack by ear (start at 6, 1.33 ms).
 5. **Hum notch** (spec section 6, "opt": the last effect on the spec's
    list): IIR notches at 50 Hz and harmonics, cascaded biquads. Reuses the
    tone filter's biquad; the new ideas are a notch's pole / zero placement

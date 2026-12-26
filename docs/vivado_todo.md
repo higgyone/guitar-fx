@@ -66,8 +66,8 @@ Tasks that need Vivado. Tick them off on the Vivado PC and push.
   10 skipped (the fake-only tests). Any failure that passes on the fake means
   `fake_fpga.py` and the FPGA disagree. Repeat after every new bitstream.
 - [ ] Compressor attack register (branch `compressor-attack`, 2026-12-26):
-  no new files. All 12 `top_tb` modes already pass in CLI xsim. Build:
-  check WNS (was +0.465 ns; `attack_shift` adds a mux to the envelope's
-  subtract -> add path in `compressor`). Program, then `fx.py --port COMx
-  status` (version 8) once fx.py knows register 0x1A. This build also
+  no new files. All 12 `top_tb` modes already pass in CLI xsim. Built
+  2026-12-26 in `build/vivado_attack/`: timing met, WNS +0.402 ns (was
+  +0.465). Still to do: program, then `fx.py --port COMx status`
+  (version 8). This build also
   brings the by-ear power-on defaults (`power-on-defaults`).
