@@ -63,9 +63,19 @@ LIVE_BITS = {
     "mod_delay_on": 10,
 }
 SETTINGS = [
-    "out_gain", "drive_gain", "threshold", "tremolo_depth", "tremolo_rate",
-    "mod_rate", "mod_base", "mod_depth", "mod_feedback", "mod_mix",
-    "delay_time", "delay_feedback", "delay_mix",
+    "out_gain",
+    "drive_gain",
+    "threshold",
+    "tremolo_depth",
+    "tremolo_rate",
+    "mod_rate",
+    "mod_base",
+    "mod_depth",
+    "mod_feedback",
+    "mod_mix",
+    "delay_time",
+    "delay_feedback",
+    "delay_mix",
 ]
 CONTROL_BITS = {
     "distortion": 0,
