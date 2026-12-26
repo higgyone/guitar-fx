@@ -402,8 +402,8 @@ below.** Two branches pushed, neither merged:
      envelope's worst path (18 -> 19 logic levels) has +2.126 ns spare
      (was +2.407). The worst path is now the noise gate's output gain ->
      the soft start's gain. 3558 LUTs (+63), 2656 registers (+16), 49
-     DSPs and 44.5 Block RAMs (both unchanged). The build is in
-     `build/vivado_attack/`; `build/vivado/` still holds version 7.
+     DSPs and 44.5 Block RAMs (both unchanged). Built in the
+     usual project, `build/vivado/guitar-fx.xpr`, ready to program.
    - [ ] Program version 8, set the attack by ear (start at 6, 1.33 ms).
 5. **Hum notch** (spec section 6, "opt": the last effect on the spec's
    list): IIR notches at 50 Hz and harmonics, cascaded biquads. Reuses the
