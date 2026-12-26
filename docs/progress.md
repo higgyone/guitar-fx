@@ -358,7 +358,7 @@ below.** Two branches pushed, neither merged:
   connects them, with the generic `g_comp_attack_shift`. `compressor_tb`,
   `ctrl_regs_tb` and all 12 `top_tb` modes pass in xsim (real Clocking
   Wizard model). **The VHDL is finished; not synthesised yet, so timing is
-  unknown.** Next: the timing build, or `comp_fixed` in the model.
+  unknown.** The model has it too. Next: the timing build, or the PC side.
 
 **Next, in order:**
 1. ~~By-ear defaults in top's generics~~ done 2026-12-24 (branch
@@ -387,7 +387,11 @@ below.** Two branches pushed, neither merged:
    - [x] `ctrl_regs`: 0x1A, the clamp, version 8 (user), `ctrl_regs_tb`.
    - [x] `top` (user, 2026-12-26): signal `s_comp_attack`, generic
      `g_comp_attack_shift`; `top_tb` runs with shift 6, not the default.
-   - [ ] `comp_fixed` with the shift as a parameter (user).
+   - [x] `comp_fixed`: `attack_shift` parameter, default 8 (Claude, at the
+     user's request, 2026-12-26); matches `compressor_tb`'s golden values.
+     Model, a sudden -6 dBFS square wave at the by-ear settings (settles at
+     13.9 dB): reduction after 1 ms is 2.4 dB at shift 8, 6.4 at 7, 9.8 at
+     6, 12.4 at 5, 13.7 at 4. Try 6 first by ear.
    - [ ] fx.py, the fake board, the web app slider and tests, docs/uart.md.
    - [ ] Build: check WNS (the shift is now a mux between the envelope's
      subtract and add; WNS was +0.465 ns), best before the PC side: a
