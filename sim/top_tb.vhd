@@ -93,8 +93,9 @@
 --                the drive gain and the soft clip take the gate mux's
 --                output too, not i2s_rx's.
 --              11 compressor: all switches '0' (dry), threshold -40 dBFS,
---                ratio 8:1, make-up +3 dB (c_comp_*: registers -6803,
---                57344 and 510, through top's dB -> log2 units and ratio
+--                ratio 8:1, make-up +3 dB, attack shift 6 (c_comp_*:
+--                registers -6803, 57344, 510 and 6, through top's dB ->
+--                log2 units and ratio
 --                -> slope conversions; not top's defaults, so a missed
 --                conversion shows). The PC turns it on: control 0x0280
 --                (PC control + compressor). comp_model watches the
@@ -111,7 +112,7 @@
 --              top's generics x 2**15 (27525, 6554, 8192), the gate's
 --              top's dBFS and ms converted (20972, 68), and the
 --              compressor's top's dB and ratio converted (-6803, 57344,
---              510).
+--              510) and its attack shift (6).
 --              SW2 and SW3 are '0' in the other modes, so those still check
 --              exact output.
 --   ADC model  CS5343 on ad_mclk / ad_lrck / ad_sclk / ad_sdout: drives sdout
@@ -151,7 +152,7 @@
 --      So each path is exercised through the real chain.
 --   7. UART commands (g_uart_clks_per_bit 16), through uart, cmd_decoder
 --      and ctrl_regs: soon after lock the PC model sends, back-to-back:
---      read version (0xFF) -> ACK 0x00 0x07; read live state (0x90) -> ACK
+--      read version (0xFF) -> ACK 0x00 0x08; read live state (0x90) -> ACK
 --      + SW3 in bit 8, the effects and switches in bits 0..6 (effects =
 --      switches, since the PC has not taken control); read an unknown
 --      register (0xC0) -> NAK; read tremolo depth (0x84) -> ACK 0x40 0x00
@@ -248,6 +249,7 @@ architecture sim of top_tb is
     constant c_comp_th_q     : integer := -6803;                         -- -40 / 6.0206 x 1024 = -6803.3, rounded (threshold_reg)
     constant c_comp_slope_q  : integer := 57344;                         -- (1 - 1/8) x 65536 (slope_reg)
     constant c_comp_mk_q     : integer := 510;                           -- 3 / 6.0206 x 1024 = 510.2, rounded (makeup_reg)
+    constant c_comp_attack   : natural := 6;                             -- compressor attack shift, 1.3 ms (not the default 8)
 
     -- The reverb's comb and all-pass lengths (reverb_stage's constants).
 
@@ -576,7 +578,8 @@ begin
             g_gate_fade_ms        => c_gate_fade_ms,
             g_comp_threshold_dbfs => c_comp_th_dbfs,
             g_comp_ratio          => c_comp_ratio,
-            g_comp_makeup_db      => c_comp_mk_db
+            g_comp_makeup_db      => c_comp_mk_db,
+            g_comp_attack_shift   => c_comp_attack
         )
         port map (
             clk100mhz     => clk100mhz,
@@ -680,7 +683,7 @@ begin
         (
             x"06",
             x"00",
-            x"07",                                                                                -- version: ACK, 7
+            x"08",                                                                                -- version: ACK, 8
             x"06",
             "0000000" & tone_sw,
             live,                                                                                 -- live: ACK, value
@@ -1309,7 +1312,8 @@ begin
     -- Mode 11: the compressor model, on top's own clock and reset, fed with
     -- the compressor's real input (the gate mux's output). Per sample, as
     -- comp_fixed in model/compressor_model.py and compressor_tb:
-    --   a = |x| << 8; env += (a - env) >> 8 if a > env, else >> 13 (floor)
+    --   a = |x| << 8; env += (a - env) >> c_comp_attack if a > env, else
+    --     >> 13 (floor)
     --   level = log2 of env >> 8: (p - 23) x 1024 + LOG2_TABLE(i), p the
     --     leading 1, i the 6 bits below it; -23 x 1024 if 0
     --   over = max(level - threshold, 0); red = (over x slope) >> 16
@@ -1332,6 +1336,7 @@ begin
         alias c_th      is << signal .top_tb.dut.s_comp_threshold : signed(15 downto 0) >>;
         alias c_slope   is << signal .top_tb.dut.s_comp_slope : unsigned(15 downto 0) >>;
         alias c_mk      is << signal .top_tb.dut.s_comp_makeup : unsigned(11 downto 0) >>;
+        alias c_att     is << signal .top_tb.dut.s_comp_attack : unsigned(3 downto 0) >>;
 
         type t_table is array (0 to 63) of integer;
 
@@ -1392,11 +1397,12 @@ begin
         wait until led_locked = '1';
         wait until rising_edge(s_clk) and s_reset = '0';
         assert to_integer(c_th) = c_comp_th_q and to_integer(c_slope) = c_comp_slope_q
-               and to_integer(c_mk) = c_comp_mk_q
+               and to_integer(c_mk) = c_comp_mk_q and to_integer(c_att) = c_comp_attack
             report "compressor settings from ctrl_regs: threshold " & integer'image(to_integer(c_th))
                    & ", slope " & integer'image(to_integer(c_slope)) & ", make-up "
-                   & integer'image(to_integer(c_mk)) & "; expected " & integer'image(c_comp_th_q)
-                   & ", " & integer'image(c_comp_slope_q) & ", " & integer'image(c_comp_mk_q)
+                   & integer'image(to_integer(c_mk)) & ", attack " & integer'image(to_integer(c_att))
+                   & "; expected " & integer'image(c_comp_th_q) & ", " & integer'image(c_comp_slope_q)
+                   & ", " & integer'image(c_comp_mk_q) & ", " & integer'image(c_comp_attack)
             severity failure;
 
         if (g_mode /= 11) then
@@ -1436,7 +1442,7 @@ begin
                 d := a - env;
 
                 if (a > env) then
-                    env := env + floor_shift(d, 8);
+                    env := env + floor_shift(d, c_comp_attack);
                 else
                     env := env + floor_shift(d, 13);
                 end if;

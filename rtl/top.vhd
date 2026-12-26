@@ -59,7 +59,8 @@
 -- above a threshold by a ratio (4:1: 4 dB more in, 1 dB more out), then
 -- everything is turned back up by the make-up gain, so quiet picking comes
 -- up and a dying note seems to ring longer (sustain). Its own peak follower
--- (attack 5.3 ms, release 171 ms); the gain curve in log2 units (a
+-- (attack 0.33 .. 5.3 ms, register 0x1A; release 171 ms, fixed); the gain
+-- curve in log2 units (a
 -- leading-one search and two 64-entry tables). After the gate (the gate's
 -- shut notes stay shut: make-up would turn the hiss up) and before the
 -- distortion (an even level into the clip). Design and model:
@@ -200,6 +201,9 @@
 -- 1024), -4167 and 1174; the ratio as the slope 1 - 1/ratio in Q0.16 =
 -- round((1 - 1/ratio) x 65536), at most 65535: 49552. The same sums as
 -- threshold_reg, slope_reg and makeup_reg in the model (and fx.py).
+-- g_comp_attack_shift (natural, 4 .. 8) is the power-up compressor attack,
+-- register 0x1A, passed on as it is: the envelope closes 1/2**n of the gap
+-- per sample (4 = 0.33 ms, 6 = 1.3 ms, default 8 = 5.3 ms).
 --
 -- Test tone: g_test_tone = true sends tone_gen's 1 kHz, -20 dBFS sine
 -- straight to i2s_tx instead of the audio path, to check the DAC and line
@@ -215,7 +219,7 @@
 --   rate, base, depth, feedback and mix, 0x10 live state, 0x11 .. 0x13
 --   reverb feedback, damp and mix, 0x14 gate threshold, 0x15 gate fade,
 --   0x16 .. 0x18 compressor threshold, slope and make-up, 0x19 gain
---   reduction, 0x7F version).
+--   reduction, 0x1A compressor attack shift, 0x7F version).
 -- ctrl_regs gives the effects their on/off bits (the switches while
 -- register 0x00 bit 7 is '0', which is how it starts; the PC's bits once
 -- it sets bit 7; the mod delay, the delay, the reverb, the gate and the
@@ -263,7 +267,8 @@ entity top is
         g_gate_fade_ms        : real                                  := 48.8;    -- gate fade from 1 to 0 once shut, ms
         g_comp_threshold_dbfs : real                                  := -24.5;   -- compress above this, dBFS (-192 .. 0)
         g_comp_ratio          : real                                  := 4.1;     -- 4:1; 1.0 = none, 1000.0 = limiter
-        g_comp_makeup_db      : real                                  := 6.9      -- turn back up after, dB (0 .. +24)
+        g_comp_makeup_db      : real                                  := 6.9;     -- turn back up after, dB (0 .. +24)
+        g_comp_attack_shift   : natural range 4 to 8                  := 8        -- compressor attack: 4 = 0.33 ms, 8 = 5.3 ms
     );
     port (
         clk100mhz     : in    std_logic; -- 100 MHz board clock (E3)
@@ -451,6 +456,7 @@ architecture rtl of top is
     signal s_comp_threshold      : signed(15 downto 0);   -- log2 units x 1024, 0 or below
     signal s_comp_slope          : unsigned(15 downto 0); -- 1 - 1/ratio, Q0.16
     signal s_comp_makeup         : unsigned(11 downto 0); -- log2 units x 1024, 0 .. +24 dB
+    signal s_comp_attack         : unsigned(3 downto 0);  -- attack shift, 4 .. 8
     signal s_comp_gain_reduction : unsigned(15 downto 0); -- the meter, to ctrl_regs (0x19)
     -- compressor -> the comp mux.
     signal s_comp_sample       : signed(23 downto 0);
@@ -519,9 +525,9 @@ begin
             sample_out_valid => s_gate_sample_valid
         );
 
-    -- Compressor: evens out the level after the gate. Threshold, slope and
-    -- make-up from ctrl_regs; the gain-reduction meter back to it. Attack and
-    -- release are fixed: compressor's generics, at their defaults.
+    -- Compressor: evens out the level after the gate. Threshold, slope,
+    -- make-up and attack from ctrl_regs; the gain-reduction meter back to it.
+    -- The release is fixed: compressor's generic, at its default.
     compressor : entity work.compressor
         port map (
             clk              => s_clk,
@@ -531,6 +537,7 @@ begin
             threshold        => s_comp_threshold,
             slope            => s_comp_slope,
             makeup           => s_comp_makeup,
+            attack_shift     => s_comp_attack,
             gain_reduction   => s_comp_gain_reduction,
             sample_out       => s_comp_sample,
             sample_out_valid => s_comp_sample_valid
@@ -751,7 +758,8 @@ begin
     -- 256, ms x 48 = samples, samples x 32 = UQ11.5; the gate's dBFS -> the
     -- open level / 4, its ms -> 32768 / samples; the compressor's dB ->
     -- log2 units x 1024 (/ 6.0206 dB, no 10 ** here: the compressor works in
-    -- logs), its ratio -> the slope 1 - 1/ratio x 65536, at most 65535).
+    -- logs), its ratio -> the slope 1 - 1/ratio x 65536, at most 65535;
+    -- its attack shift needs no conversion).
     ctrl_stage : entity work.ctrl_regs
         generic map (
             g_default_out_gain        => g_gain / 2 ** 2,
@@ -774,7 +782,8 @@ begin
             g_default_gate_fade       => integer(round(32768.0 / (g_gate_fade_ms / 1000.0 * 48000.0))),
             g_default_comp_threshold  => integer(round(g_comp_threshold_dbfs / (20.0 * log10(2.0)) * 1024.0)),
             g_default_comp_slope      => minimum(65535, integer(round((1.0 - 1.0 / g_comp_ratio) * 65536.0))),
-            g_default_comp_makeup     => integer(round(g_comp_makeup_db / (20.0 * log10(2.0)) * 1024.0))
+            g_default_comp_makeup     => integer(round(g_comp_makeup_db / (20.0 * log10(2.0)) * 1024.0)),
+            g_default_comp_attack     => g_comp_attack_shift
         )
         port map (
             clk                 => s_clk,
@@ -819,6 +828,7 @@ begin
             comp_threshold      => s_comp_threshold,
             comp_slope          => s_comp_slope,
             comp_makeup         => s_comp_makeup,
+            comp_attack         => s_comp_attack,
             comp_gain_reduction => s_comp_gain_reduction
         );
 
