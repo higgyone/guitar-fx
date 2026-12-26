@@ -348,16 +348,17 @@ attack comes through sharp and is echoed (step 4). A net gain readout
 (make-up - reduction) was tried in the web app and dropped: it added
 little.
 
-**Where it stopped (2026-12-24, Vivado PC): the attack register, step 4
+**Where it stopped (2026-12-26, Vivado PC): the attack register, step 4
 below.** Two branches pushed, neither merged:
 - `power-on-defaults`: the by-ear defaults in top, plus their comments
-  and docs/uart.md. Compiles and elaborates in xsim's tools; not yet
-  simulated (`top_tb`), built or on the board.
+  and docs/uart.md. Not yet built or on the board.
 - `compressor-attack` (on top of it): `compressor` has an `attack_shift`
   input, `unsigned(3 downto 0)`, instead of `g_attack_shift`; `ctrl_regs`
-  has register 0x1A (clamped to 4 .. 8, default 8), version 8. Both
-  testbenches updated and passing in xsim. **`top.vhd` doesn't build on
-  this branch until the new port is connected: that is the next step.**
+  has register 0x1A (clamped to 4 .. 8, default 8), version 8; `top`
+  connects them, with the generic `g_comp_attack_shift`. `compressor_tb`,
+  `ctrl_regs_tb` and all 12 `top_tb` modes pass in xsim (real Clocking
+  Wizard model). **The VHDL is finished; not synthesised yet, so timing is
+  unknown.** Next: the timing build, or `comp_fixed` in the model.
 
 **Next, in order:**
 1. ~~By-ear defaults in top's generics~~ done 2026-12-24 (branch
@@ -384,15 +385,13 @@ below.** Two branches pushed, neither merged:
    lower delay mix. **Progress (2026-12-24):**
    - [x] `compressor`: the `attack_shift` input (user), `compressor_tb`.
    - [x] `ctrl_regs`: 0x1A, the clamp, version 8 (user), `ctrl_regs_tb`.
-   - [ ] `top` (user): signal `s_comp_attack` from `ctrl_regs`
-     (`comp_attack`) to the compressor (`attack_shift`); generic
-     `g_comp_attack_shift : natural range 4 to 8 := 8` to
-     `g_default_comp_attack`. Watch the `;` and `,` on the old last lines.
-     Then `top_tb` (version 8, all modes) and top's comments (Claude).
+   - [x] `top` (user, 2026-12-26): signal `s_comp_attack`, generic
+     `g_comp_attack_shift`; `top_tb` runs with shift 6, not the default.
    - [ ] `comp_fixed` with the shift as a parameter (user).
    - [ ] fx.py, the fake board, the web app slider and tests, docs/uart.md.
    - [ ] Build: check WNS (the shift is now a mux between the envelope's
-     subtract and add), program, set the attack by ear.
+     subtract and add; WNS was +0.465 ns), best before the PC side: a
+     timing fix would change the VHDL. Then program, set the attack by ear.
 5. **Hum notch** (spec section 6, "opt": the last effect on the spec's
    list): IIR notches at 50 Hz and harmonics, cascaded biquads. Reuses the
    tone filter's biquad; the new ideas are a notch's pole / zero placement
