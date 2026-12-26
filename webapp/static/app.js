@@ -352,12 +352,12 @@ function showMeter(meter, shown) {
 // slider and the number box. Both start greyed out until the first status.
 function makeSetting(name) {
     const info = REGISTERS[name];
-    const unit = info.unit ? ` (${info.unit})` : "";
+    const unit = info.unit ? ` (${info.unit})` : ""; // for screen readers: on the page it is in the box
     SENDING[name] = { inFlight: false, waiting: null, dragging: false, lastWrites: 0 };
 
     const block = document.createElement("div");
     block.id = `block-${name}`; // hidden as a whole when it doesn't apply (soft clip)
-    const line = makeElement("label", `${pretty(name)}${unit}: `);
+    const line = makeElement("label", `${pretty(name)}: `);
     line.appendChild(makeElement("strong", "?", `setting-${name}`));
     block.appendChild(line);
 
@@ -386,7 +386,7 @@ function makeSetting(name) {
     box.step = "any"; // the number box takes anything fx.py accepts, not just slider steps
     box.inputMode = "decimal"; // the iPhone shows a number pad with a "." key
     box.disabled = true;
-    box.setAttribute("aria-label", `${pretty(name)} value`);
+    box.setAttribute("aria-label", `${pretty(name)} value${unit}`);
 
     // Slider: send on every move, and copy the value into the box as you go.
     // dragging: set on press; cleared on "change" (fires on release), on
@@ -408,10 +408,43 @@ function makeSetting(name) {
         }
     });
 
-    row.appendChild(slider);
-    row.appendChild(box);
+    row.appendChild(info.slider.stops ? withDetents(name, slider) : slider);
+    row.appendChild(withUnit(box, info.unit));
     block.appendChild(row);
     return block;
+}
+
+// A number box with its unit shown inside, at the right (index.html's .value-box
+// styles). A number box can only hold a number, so the unit is laid over it,
+// and the box keeps that much room clear. No unit (a ratio, a mix): just the box.
+function withUnit(box, unit) {
+    const holder = document.createElement("div");
+    holder.className = "value-box";
+    holder.appendChild(box);
+    if (unit) {
+        const text = makeElement("span", unit);
+        text.setAttribute("aria-hidden", "true"); // the box's aria-label has it
+        holder.appendChild(text);
+        box.style.paddingRight = `calc(${unit.length}ch + 1.25rem)`;
+    }
+    return holder;
+}
+
+// A slider with stops, plus a mark and its value under each one (index.html's
+// .detents styles line them up with the thumb). The marks are only to look at:
+// screen readers get the value from the slider itself (describeSlider).
+function withDetents(name, slider) {
+    const holder = document.createElement("div");
+    holder.className = "detents";
+    const marks = document.createElement("div");
+    marks.className = "detent-marks";
+    marks.setAttribute("aria-hidden", "true");
+    for (const stop of REGISTERS[name].slider.stops) {
+        marks.appendChild(makeElement("span", fixed(name, stop)));
+    }
+    holder.appendChild(slider);
+    holder.appendChild(marks);
+    return holder;
 }
 
 // A setting's value as text with its format's decimal places (fx.FORMATS),

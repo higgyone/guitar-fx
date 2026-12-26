@@ -611,7 +611,7 @@ One more compressor setting; `g_version` = 8. By ear (2026-12-18) the fixed
   and reads back 1.33 ms; it refuses below 0.24 and above 7.5 ms. With a
   version 7 bitstream `status` stops at `comp_attack` (NAK); the web app
   shows "not on this board" instead.
-- **Web app:** a slider with five stops (`server.SLIDER_STOPS`).
+- **Web app:** a slider with five marked stops (`server.SLIDER_STOPS`).
 - **Checked by** `ctrl_regs_tb` (default, decode, the clamp at 0, 3, 9, 20,
   0x8000 and 0xFFFF, version 8), `compressor_tb` (every shift, 77 718
   checks) and `top_tb` (shift 6 from top's generic, all modes; mode 11
