@@ -53,8 +53,9 @@ class FakeFpga:
             0x16: 0xF00E,  # compressor threshold -24 dBFS (-4082, two's complement)
             0x17: 49152,  # compressor ratio 4:1
             0x18: 1020,  # compressor make-up +6 dB
+            0x1A: 8,  # compressor attack shift: 5.3 ms
         }
-        self.version = 7
+        self.version = 8
         # Register 0x19 (read only): no audio here, so tests set it; None
         # makes it NAK, as a board older than version 7 does.
         self.comp_reduction: int | None = 0

@@ -144,6 +144,18 @@ def test_slider_ends_are_accepted_by_fx(name: str) -> None:
     server.fx.to_raw(fmt, str(high))
 
 
+def test_slider_stops_are_every_value_the_setting_can_take() -> None:
+    """The attack's slider has a stop for each shift 4 .. 8, and each converts back to it."""
+    registers = {r["name"]: r for r in client.get("/api/registers").json()}
+    stops = registers["comp_attack"]["slider"]["stops"]
+    assert stops == [0.33, 0.67, 1.33, 2.67, 5.33]
+    assert [server.fx.to_raw("comp_ms", str(stop)) for stop in stops] == [4, 5, 6, 7, 8]
+    with_stops = [n for n, r in registers.items() if r["slider"] and "stops" in r["slider"]]
+    assert with_stops == list(server.SLIDER_STOPS)
+    for name, values in server.SLIDER_STOPS.items():
+        assert (values[0], values[-1]) == server.SLIDERS[name][:2]
+
+
 # --- The page ------------------------------------------------------------------
 
 
@@ -330,13 +342,14 @@ def test_status_lists_every_setting_in_signal_order() -> None:
     """Every setting is there, in the server's signal order (the page relies on it)."""
     settings = client.get("/api/status").json()["settings"]
     assert list(settings) == server.fx.SETTINGS
-    assert len(settings) == 21
+    assert len(settings) == 22
     assert list(settings)[:2] == ["gate_threshold", "gate_fade"]  # the gate is first in the chain
-    assert list(settings)[2:5] == ["comp_threshold", "comp_ratio", "comp_makeup"]  # then this
+    compressor = ["comp_threshold", "comp_ratio", "comp_makeup", "comp_attack"]
+    assert list(settings)[2:6] == compressor  # then this
 
 
 def test_status_takes_the_lock_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """All 25 of status's reads (version, live, control, 21 settings, a meter): one lock."""
+    """All 26 of status's reads (version, live, control, 22 settings, a meter): one lock."""
     lock = CountingLock()
     monkeypatch.setattr(server, "port_lock", lock)
     assert client.get("/api/status").status_code == 200
@@ -512,6 +525,29 @@ def test_compressor_settings_in_their_units(fake: FakeFpga) -> None:
         assert client.put(f"/api/registers/{name}", json={"value": bad}).status_code == 400
 
 
+def test_compressor_attack_takes_the_nearest_setting(fake: FakeFpga) -> None:
+    """The attack goes out in ms and is stored as a shift 4 .. 8, the nearest one."""
+    attack = client.get("/api/status").json()["settings"]["comp_attack"]
+    assert attack == {"value": 5.33, "unit": "ms", "text": "5.33 ms", "raw": 8}
+    reply = client.put("/api/registers/comp_attack", json={"value": "1.2"})
+    assert reply.status_code == 200
+    assert reply.json()["text"] == "1.33 ms"  # what the board holds, not what was typed
+    assert fake.regs[0x1A] == 6
+    for bad in ("0", "0.2", "8"):
+        assert client.put("/api/registers/comp_attack", json={"value": bad}).status_code == 400
+    assert fake.regs[0x1A] == 6
+
+
+def test_version_7_board_has_no_attack(fake: FakeFpga) -> None:
+    """A version 7 board (no 0x1A): the attack is null, the rest of the compressor works."""
+    fake.version = 7
+    del fake.regs[0x1A]
+    status = client.get("/api/status").json()
+    assert status["settings"]["comp_attack"] is None
+    assert status["settings"]["comp_makeup"]["raw"] == 1020
+    assert status["version_ok"] is False
+
+
 def test_gain_reduction_meter(fake: FakeFpga) -> None:
     """The status carries the gain reduction (0x19) as a meter in dB, not as a setting."""
     fake.comp_reduction = 1532  # log2 x 1024: 9.0 dB
@@ -523,10 +559,10 @@ def test_gain_reduction_meter(fake: FakeFpga) -> None:
 
 
 def test_meter_is_null_on_an_older_board(fake: FakeFpga) -> None:
-    """A version 6 board (no 0x16..0x19): status still works, the meter and settings are null."""
+    """A version 6 board (no 0x16..0x1A): status still works, the meter and settings are null."""
     fake.version = 6
     fake.comp_reduction = None
-    for addr in (0x16, 0x17, 0x18):
+    for addr in (0x16, 0x17, 0x18, 0x1A):
         del fake.regs[addr]
     reply = client.get("/api/status")
     assert reply.status_code == 200

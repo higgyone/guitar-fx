@@ -47,7 +47,7 @@ const EFFECTS = [
         title: "Compressor",
         controlBit: "compressor",
         liveBit: "compressor_on",
-        settings: ["comp_threshold", "comp_ratio", "comp_makeup"],
+        settings: ["comp_threshold", "comp_ratio", "comp_makeup", "comp_attack"],
         meter: { name: "comp_reduction", label: "gain reduction", max: 24 },
         help: {
             about:
@@ -62,6 +62,10 @@ const EFFECTS = [
                     "How hard it turns down above the threshold: 4 means 4 dB in gives 1 dB out. " +
                     "1: none; 20: almost a limiter.",
                 comp_makeup: "Gain added after, to win back the level it took off.",
+                comp_attack:
+                    "How quickly it turns down when a note starts. Long: the pick click comes " +
+                    "through; short: the click is caught too, but very short can distort low " +
+                    "notes. Five settings only; the box takes the nearest.",
             },
         },
     },
@@ -207,7 +211,8 @@ const TOKEN_KEY = "guitar-fx-token";
 
 // Each setting's slider range, unit and decimal places, from GET
 // /api/registers (filled in by loadRegisters before the cards are built):
-// {name: {slider, unit, decimals}}.
+// {name: {slider, unit, decimals}}. slider is {min, max, step}, in the unit;
+// a setting that only takes a few values also has stops: [values].
 const REGISTERS = {};
 
 // Per setting: is a PUT on its way, and the newest value waiting to go
@@ -362,9 +367,16 @@ function makeSetting(name) {
     const slider = document.createElement("input");
     slider.type = "range";
     slider.id = `slider-${name}`;
-    slider.min = info.slider.min;
-    slider.max = info.slider.max;
-    slider.step = info.slider.step;
+    if (info.slider.stops) {
+        // Only a few values: the slider's own value is the stop's number, 0, 1, ...
+        slider.min = 0;
+        slider.max = info.slider.stops.length - 1;
+        slider.step = 1;
+    } else {
+        slider.min = info.slider.min;
+        slider.max = info.slider.max;
+        slider.step = info.slider.step;
+    }
     slider.disabled = true;
     slider.setAttribute("aria-label", pretty(name));
 
@@ -384,8 +396,10 @@ function makeSetting(name) {
     slider.addEventListener("change", () => (SENDING[name].dragging = false));
     slider.addEventListener("lostpointercapture", () => (SENDING[name].dragging = false));
     slider.addEventListener("input", () => {
-        box.value = fixed(name, slider.value);
-        sendSetting(name, slider.value);
+        const value = sliderValue(name);
+        box.value = fixed(name, value);
+        describeSlider(name);
+        sendSetting(name, value);
     });
     // Number box: "change" fires on Enter or when the box loses focus.
     box.addEventListener("change", () => {
@@ -404,6 +418,35 @@ function makeSetting(name) {
 // so the number box matches the label: 3.00, not 3, for a 2-place format.
 function fixed(name, value) {
     return Number(value).toFixed(REGISTERS[name].decimals);
+}
+
+// The value a setting's slider stands at, as text in the setting's unit.
+function sliderValue(name) {
+    const position = document.getElementById(`slider-${name}`).value;
+    const stops = REGISTERS[name].slider.stops;
+    return stops ? String(stops[position]) : position;
+}
+
+// Move a setting's slider to a value in the setting's unit. With stops, to the
+// nearest one (the server's values are the stops, so normally exactly).
+function moveSlider(name, value) {
+    const slider = document.getElementById(`slider-${name}`);
+    const stops = REGISTERS[name].slider.stops;
+    if (stops) {
+        const distances = stops.map((stop) => Math.abs(stop - value));
+        slider.value = distances.indexOf(Math.min(...distances));
+    } else {
+        slider.value = value; // a value past the slider's ends sits at the end
+    }
+    describeSlider(name);
+}
+
+// With stops, tell screen readers the value ("1.33 ms"), not the stop's number.
+function describeSlider(name) {
+    if (REGISTERS[name].slider.stops) {
+        const text = `${fixed(name, sliderValue(name))} ${REGISTERS[name].unit}`.trim();
+        document.getElementById(`slider-${name}`).setAttribute("aria-valuetext", text);
+    }
 }
 
 // Is this setting being used right now? Then a pushed status leaves its
@@ -476,7 +519,7 @@ function showSetting(name, setting, writes) {
         return;
     }
     document.getElementById(`setting-${name}`).textContent = setting.text;
-    slider.value = setting.value; // a value past the slider's ends sits at the end
+    moveSlider(name, setting.value);
     box.value = fixed(name, setting.value);
 }
 

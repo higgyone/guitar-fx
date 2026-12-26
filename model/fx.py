@@ -20,6 +20,7 @@ Usage (repo root):
     .venv\Scripts\python model\fx.py write control 0x180  (PC control, noise gate on)
     .venv\Scripts\python model\fx.py write comp_threshold -30
     .venv\Scripts\python model\fx.py write comp_ratio 6
+    .venv\Scripts\python model\fx.py write comp_attack 1.3
     .venv\Scripts\python model\fx.py write control 0x280  (PC control, compressor on)
     .venv\Scripts\python model\fx.py read comp_reduction   (the gain reduction now, dB)
     .venv\Scripts\python model\fx.py read out_gain
@@ -33,8 +34,8 @@ registers): conversions user-written, the rest by Claude. Stage 3 (delay
 registers) and stage 4 (mod delay registers): the same split. Stage 5
 (reverb registers): all by Claude (the user asked). Stage 6 (noise gate
 registers): conversions user-written, the rest by Claude. Stage 7
-(compressor registers): all by Claude (the user asked). No arguments:
-self-test.
+(compressor registers) and stage 8 (compressor attack): all by Claude (the
+user asked). No arguments: self-test.
 """
 
 import argparse
@@ -64,13 +65,15 @@ DB_PER_OCTAVE = 20 * math.log10(2)  # 6.0206 dB: the compressor works in log2 un
 COMP_UNIT = 1024  # the compressor's log2 values are log2 x 1024
 COMP_MAKEUP_MAX = 0xFFF  # make-up is 12 bits (+24.07 dB); ctrl_regs clamps above
 COMP_SLOPE_ONE = 2**16  # the compressor's slope is Q0.16: 1 - 1/ratio, x 65536
-EXPECTED_VERSION = 7  # ctrl_regs version (register 0x7F) this map is for: bump together
+COMP_ATTACK_MIN = 4  # fastest attack shift: 2**4 samples, 0.33 ms; ctrl_regs clamps below
+COMP_ATTACK_MAX = 8  # slowest attack shift: 2**8 samples, 5.3 ms; ctrl_regs clamps above
+EXPECTED_VERSION = 8  # ctrl_regs version (register 0x7F) this map is for: bump together
 
 # --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
 # name: Register(register number, format, read_only).
 # Formats: "bits", "q3_13", "q0_16", "q1_15", "rate", "delay", "feedback", "mod_ms",
 # "reverb_fb", "reverb_damp", "gate_db", "gate_ms", "comp_dbfs", "comp_ratio",
-# "comp_makeup", "comp_red", "raw".
+# "comp_makeup", "comp_red", "comp_ms", "raw".
 
 
 @dataclass(frozen=True)
@@ -116,6 +119,7 @@ REGISTERS = {
     "comp_ratio": Register(0x17, "comp_ratio"),  # 4.0 = 4:1; register = (1 - 1/ratio) x 65536
     "comp_makeup": Register(0x18, "comp_makeup"),  # dB added after; register = log2 x 1024
     "comp_reduction": Register(0x19, "comp_red", read_only=True),  # dB taken off now: the meter
+    "comp_attack": Register(0x1A, "comp_ms"),  # ms; register = shift n, 4 .. 8: 2**n samples
     "version": Register(0x7F, "raw", read_only=True),  # ctrl_regs version, fixed in the bitstream
 }
 
@@ -168,6 +172,7 @@ SETTINGS = [
     "comp_threshold",
     "comp_ratio",
     "comp_makeup",
+    "comp_attack",
     "out_gain",
     "drive_gain",
     "threshold",
@@ -237,6 +242,7 @@ FORMATS = {
     "comp_ratio": Format("", 1),  # comp_ratio: 4.0 (4:1); no unit, it reads "4.0"
     "comp_makeup": Format("dB", 1),  # comp_makeup: 6.0 dB
     "comp_red": Format("dB", 1),  # comp_reduction: 3.5 dB
+    "comp_ms": Format("ms", 2),  # comp_attack: 0.33, 0.67, 1.33, 2.67 or 5.33 ms, nothing between
     "raw": Format("", 0),  # printed as an integer: decimals unused
 }
 
@@ -858,6 +864,55 @@ def comp_reduction_to_db(value: int) -> float:
     return value / COMP_UNIT * DB_PER_OCTAVE
 
 
+# --- Stage 8 conversions: the compressor's attack (Claude, the user asked) --
+# The register is a shift n: each sample the envelope closes 1/2**n of the
+# gap to a louder input, a time constant of 2**n samples. So shift -> ms is
+# a power of two, and ms -> shift is its inverse, a log2. Only five settings:
+#   n    4     5     6     7     8
+#   ms   0.33  0.67  1.33  2.67  5.33
+
+
+def ms_to_comp_attack(ms: float) -> int:
+    """Convert a compressor attack time in ms to the shift for register 0x1A.
+
+    Picks the nearest of the five settings, nearest as a ratio (the rounding
+    is on the log2): the change-over between 1.33 and 2.67 ms is at 1.89 ms,
+    1.41 times each way.
+
+    Args:
+        ms: the attack time constant, in ms, e.g. 1.3.
+
+    Returns:
+        The shift to send, COMP_ATTACK_MIN .. COMP_ATTACK_MAX (1.3 -> 6).
+
+    Raises:
+        ValueError: ms is 0 or negative, or the nearest shift is outside
+            4 .. 8: below about 0.236 ms or above about 7.54 ms.
+    """
+    if ms <= 0:  # first: log2 of 0 or less has no answer
+        raise ValueError(f"compressor attack {ms} ms is not above 0")
+    samples = ms / 1000 * SAMPLE_RATE  # 1.3 ms -> 62.4
+    shift = round(math.log2(samples))  # -> 5.96 -> 6: 2**6 = 64 is the nearest
+    if shift < COMP_ATTACK_MIN or shift > COMP_ATTACK_MAX:  # checked after rounding
+        raise ValueError(f"compressor attack {ms} ms is outside 0.24 .. 7.5 ms")
+    return shift
+
+
+def comp_attack_to_ms(value: int) -> float:
+    """Convert a compressor attack shift read back from the FPGA to ms.
+
+    Args:
+        value: the 16-bit value. Outside 4 .. 8 (fx.py never writes that)
+            ctrl_regs sends the compressor 4 or 8, so that is what is shown.
+
+    Returns:
+        The attack time constant in ms (6 -> about 1.33).
+    """
+    shift = min(max(value, COMP_ATTACK_MIN), COMP_ATTACK_MAX)  # as ctrl_regs clamps
+    samples = 2**shift  # 6 -> 64
+    return samples / SAMPLE_RATE * 1000  # -> 1.333 ms
+
+
 # --- Step 4: the command line (written by Claude: plumbing, not DSP) ---------
 
 
@@ -909,6 +964,8 @@ def to_raw(fmt: str, text: str) -> int:
         return ratio_to_comp_slope(float(text))
     if fmt == "comp_makeup":
         return db_to_comp_makeup(float(text))
+    if fmt == "comp_ms":
+        return ms_to_comp_attack(float(text))
     value = int(text, 0)  # base from the prefix: 0x.. hex, 0b.. binary, else decimal
     if not 0 <= value <= 0xFFFF:
         raise ValueError(f"{text} is not a 16-bit value")
@@ -957,6 +1014,8 @@ def raw_to_number(fmt: str, value: int) -> float:
         return comp_makeup_to_db(value)
     if fmt == "comp_red":
         return comp_reduction_to_db(value)
+    if fmt == "comp_ms":
+        return comp_attack_to_ms(value)
     raise ValueError(f"no number for format {fmt!r}")  # bits, raw, or a typo
 
 
@@ -1170,7 +1229,7 @@ def self_test() -> None:
     write_reg(fake, 0x03, 0x1234)
     assert read_reg(fake, 0x03) == 0x1234
     assert read_reg(fake, 0x01) == 0x1000  # out_gain written above
-    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # version (7: the compressor registers)
+    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # version (8: the compressor attack)
     print("write_reg / read_reg ok")
 
     # Step 4: helpers.
@@ -1348,11 +1407,10 @@ def self_test() -> None:
 
     # Stage 7: the compressor. Registers and bits first, then the conversions.
     fake = FakeFpga()
-    assert read_reg(fake, 0x7F) == 7  # ctrl_regs version 7
     assert [read_reg(fake, r) for r in (0x16, 0x17, 0x18, 0x19)] == [0xF00E, 49152, 1020, 0]
     try:
-        read_reg(fake, 0x1A)  # the first unused register after the compressor's
-        raise AssertionError("register 0x1A did not NAK")
+        read_reg(fake, 0x1B)  # the first unused register after the compressor's
+        raise AssertionError("register 0x1B did not NAK")
     except RuntimeError:
         pass
     try:
@@ -1404,6 +1462,28 @@ def self_test() -> None:
     assert from_raw("comp_dbfs", read_reg(fake, 0x16)) == "-30.0 dBFS"
     assert from_raw("comp_red", read_reg(fake, 0x19)) == "9.0 dB"
     print("compressor threshold / ratio / make-up / reduction ok")
+
+    # Stage 8: the compressor's attack.
+    fake = FakeFpga()
+    assert read_reg(fake, 0x7F) == 8  # ctrl_regs version 8
+    assert read_reg(fake, 0x1A) == 8  # the default, 5.33 ms
+    for shift, text in ((4, "0.33"), (5, "0.67"), (6, "1.33"), (7, "2.67"), (8, "5.33")):
+        assert from_raw("comp_ms", shift) == f"{text} ms"
+        assert to_raw("comp_ms", text) == shift  # what is shown loads back (presets)
+        assert ms_to_comp_attack(comp_attack_to_ms(shift)) == shift
+    for ms, shift in ((0.24, 4), (1.0, 6), (1.88, 6), (1.89, 7), (4.0, 8), (7.5, 8)):
+        assert ms_to_comp_attack(ms) == shift  # the nearest setting
+    for value, shift in ((0, 4), (3, 4), (9, 8), (20, 8), (0xFFFF, 8)):
+        assert comp_attack_to_ms(value) == comp_attack_to_ms(shift)  # ctrl_regs clamps
+    for bad in ("0", "-1", "0.23", "7.6", "inf"):
+        try:
+            to_raw("comp_ms", bad)
+            raise AssertionError(f"compressor attack {bad} ms did not raise")
+        except ValueError:
+            pass
+    write_reg(fake, 0x1A, to_raw("comp_ms", "1.3"))
+    assert from_raw("comp_ms", read_reg(fake, 0x1A)) == "1.33 ms"
+    print("compressor attack ok")
 
 
 if __name__ == "__main__":

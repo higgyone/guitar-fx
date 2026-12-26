@@ -101,6 +101,7 @@ SLIDERS = {
     "comp_threshold": (-60.0, -6.0, 0.5),
     "comp_ratio": (1.0, 20.0, 0.1),  # 1 = none, 4 = gentle, 20 = almost a limiter
     "comp_makeup": (0.0, 24.0, 0.1),  # dB; fx.py takes up to 24.07 (12 bits)
+    "comp_attack": (0.33, 5.33, 0.01),  # ms; only five settings exist: see SLIDER_STOPS
     "out_gain": (0.0, 1.0, 0.001),  # small on purpose: the output is often turned well down
     "drive_gain": (0.0, 3.99, 0.01),  # Q3.13 tops out just under 4.0
     "threshold": (0.0, 0.99, 0.001),  # just under 1.0
@@ -117,6 +118,18 @@ SLIDERS = {
     "reverb_feedback": (0.0, 0.98, 0.01),  # fx.py refuses above 0.98 (the FPGA clamps there)
     "reverb_damp": (0.0, 0.4, 0.01),  # fx.py refuses above 0.4 (the FPGA clamps there)
     "reverb_mix": (0.0, 1.0, 0.01),
+}
+
+# Settings that can only take a few values: the page's slider moves from one
+# stop to the next, evenly spaced, instead of through min .. max in steps.
+# In the setting's unit, as shown, lowest first; the first and last are the
+# SLIDERS ends (a test checks it).
+SLIDER_STOPS = {
+    # 0.33, 0.67, 1.33, 2.67, 5.33 ms: the attack is 2**n samples, n = 4 .. 8
+    "comp_attack": [
+        round(fx.comp_attack_to_ms(shift), fx.FORMATS["comp_ms"].decimals)
+        for shift in range(fx.COMP_ATTACK_MIN, fx.COMP_ATTACK_MAX + 1)
+    ],
 }
 
 # Decimal places the page shows, where fewer than fx.FORMATS' are enough:
@@ -548,7 +561,8 @@ def list_registers() -> list[dict]:
         One entry per register: name, number, format, read_only, unit,
         decimals (fx.FORMATS' places, so the page's number box shows 3.00,
         not 3, as the label does), and slider ({"min", "max", "step"} in the
-        unit; null if the page has no slider for it).
+        unit, plus "stops": [values] if it only takes a few (SLIDER_STOPS);
+        null if the page has no slider for it).
     """
     registers = []
     for name, register in fx.REGISTERS.items():
@@ -556,6 +570,8 @@ def list_registers() -> list[dict]:
         if name in SLIDERS:
             low, high, step = SLIDERS[name]
             slider = {"min": low, "max": high, "step": step}
+            if name in SLIDER_STOPS:
+                slider["stops"] = SLIDER_STOPS[name]
         registers.append(
             {
                 "name": name,
