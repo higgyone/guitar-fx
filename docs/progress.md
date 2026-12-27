@@ -428,8 +428,14 @@ below.** Two branches pushed, neither merged:
      the 50 Hz notch lands at 59.7 Hz), state Q3.35 (38 bits: with Q1.23
      state the noise is -77 dBFS). Low G (98 Hz) loses 4 dB, the D string
      2 dB: judge the width by ear.
-   - [ ] VHDL (user). b1 = a1, b2 = b0 and a2 = 2*b0 - 1, so it should
-     need fewer than five multiplies per notch: work that out first.
+   - [x] `rtl/hum_notch.vhd` (user, 2026-12-27): two multiplies per notch,
+     y = b0*(x + x2 - 2*y2) + a1*(x1 - y1) + y2, all six through one shared
+     40 x 25 multiplier and a state machine; 26 clocks per sample.
+     `sim/hum_notch_tb.vhd` (Claude): 26,992 outputs match the model bit for
+     bit, hum cut by 32 dB; it caught five deliberate bugs.
+   - [ ] Connect it in top: its place in the chain, a control bit / PC
+     switch. Then fx.py, the web app, a build (timing and DSP use unknown;
+     re-run `create_project.tcl` first, there are new files) and by ear.
 6. **Then a bigger one** (see "Priorities: Later" at the top): the
    variable tone cutoff (coefficient ROM, or CORDIC + divider: maths in
    hardware) or the **looper** (the user wants one: DDR3 through the MIG
@@ -1588,6 +1594,9 @@ Pmod I2S2 to be bought. Guitar peak level not measured yet (scope, ×10 probe).
 - When stuck after a couple of tries, give a fill-in-the-blanks skeleton.
 - Say which part of an example to copy: "the same conversion as this line"
   got the whole line copied, table lookup included (2026-12-24).
+- Range slips again in hum_notch (2026-12-27): top bit = bottom + bits - 1
+  (check: top - bottom + 1 = bits). Decimal worked examples cleared up which
+  shift lines up the binary points.
 - Mix-ups in the attack register (2026-12-24): a setting's default vs its
   lower limit, and the 16-bit register vs the narrower output port.
 
