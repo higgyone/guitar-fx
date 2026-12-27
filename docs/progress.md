@@ -420,6 +420,16 @@ below.** Two branches pushed, neither merged:
    tone filter's biquad; the new ideas are a notch's pole / zero placement
    and cascading. A few DSPs (49 / 90 used), no Block RAM (44.5 / 50
    used). Suggested next effect: small, and it finishes the spec.
+   **Started 2026-12-27, branch `hum-notch` (on top of
+   `compressor-attack`):**
+   - [x] The maths, step by step: zeros, poles, width, cascading.
+   - [x] `model/notch_model.py` (Claude, at the user's request): three
+     notches, 50 / 100 / 150 Hz, 5 Hz wide. Coefficients Q2.23 (in Q2.16
+     the 50 Hz notch lands at 59.7 Hz), state Q3.35 (38 bits: with Q1.23
+     state the noise is -77 dBFS). Low G (98 Hz) loses 4 dB, the D string
+     2 dB: judge the width by ear.
+   - [ ] VHDL (user). b1 = a1, b2 = b0 and a2 = 2*b0 - 1, so it should
+     need fewer than five multiplies per notch: work that out first.
 6. **Then a bigger one** (see "Priorities: Later" at the top): the
    variable tone cutoff (coefficient ROM, or CORDIC + divider: maths in
    hardware) or the **looper** (the user wants one: DDR3 through the MIG
