@@ -92,6 +92,7 @@ def test_first_message_is_the_status(client: TestClient) -> None:
     assert {"version", "live", "control", "settings", "writes"} <= set(status)
 
 
+@pytest.mark.writes_settings
 def test_another_pages_write_is_pushed_at_once(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -146,6 +147,7 @@ def test_nothing_pushed_until_the_keepalive(client: TestClient) -> None:
     assert 0.3 < gap < 1.5  # ~0.5 s: many polls (every 0.02 s) sent nothing
 
 
+@pytest.mark.writes_settings
 def test_writes_counted(client: TestClient) -> None:
     """Q11.8: each write adds one; replies and statuses carry the count."""
     before = client.get("/api/status").json()["writes"]
@@ -156,19 +158,20 @@ def test_writes_counted(client: TestClient) -> None:
     assert client.get("/api/status").json()["writes"] == second
 
 
+@pytest.mark.writes_settings
 def test_two_pages_both_hear(client: TestClient) -> None:
     """One poll loop for every page: both get the change."""
-    with (
-        client.websocket_connect("/ws", headers=ORIGIN) as one,
-        client.websocket_connect("/ws", headers=ORIGIN) as two,
-    ):
+    # Each page says hello as soon as it connects: on the real board the first
+    # status takes longer than the server waits for a hello (TOKEN_WAIT_S).
+    with client.websocket_connect("/ws", headers=ORIGIN) as one:
         hello(one)
-        hello(two)
-        client.put("/api/registers/reverb_mix", json={"value": "0.4"})
-        for ws in (one, two):
-            status = ws.receive_json()
-            while status["settings"]["reverb_mix"]["value"] != 0.4:  # a poll may come first
+        with client.websocket_connect("/ws", headers=ORIGIN) as two:
+            hello(two)
+            client.put("/api/registers/reverb_mix", json={"value": "0.4"})
+            for ws in (one, two):
                 status = ws.receive_json()
+                while status["settings"]["reverb_mix"]["value"] != 0.4:  # a poll may come first
+                    status = ws.receive_json()
 
 
 def test_poll_loop_stops_with_the_last_page(client: TestClient, fake: FakeFpga) -> None:

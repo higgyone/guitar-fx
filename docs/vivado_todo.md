@@ -65,9 +65,9 @@ Tasks that need Vivado. Tick them off on the Vivado PC and push.
   `.venv\Scripts\python -m pytest webapp -v --board COMx`. Expect 27 passed,
   10 skipped (the fake-only tests). Any failure that passes on the fake means
   `fake_fpga.py` and the FPGA disagree. Repeat after every new bitstream.
-- [ ] Compressor attack register (branch `compressor-attack`, 2026-12-26):
+- [x] Compressor attack register (branch `compressor-attack`, 2026-12-26):
   no new files. All 12 `top_tb` modes already pass in CLI xsim. Built
   2026-12-26 in `build/vivado/`: timing met, WNS +0.402 ns (was
-  +0.465). Still to do: program, then `fx.py --port COMx status`
-  (version 8). This build also
+  +0.465). In the flash 2026-12-27, `fx.py status` reads version 8 (the
+  ear test is in progress.md). This build also
   brings the by-ear power-on defaults (`power-on-defaults`).

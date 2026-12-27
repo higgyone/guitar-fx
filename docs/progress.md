@@ -348,22 +348,23 @@ attack comes through sharp and is echoed (step 4). A net gain readout
 (make-up - reduction) was tried in the web app and dropped: it added
 little.
 
-**Where it stopped (2026-12-26, Vivado PC): the attack register, step 4
+**Where it stopped (2026-12-27, Vivado PC): the attack register, step 4
 below.** Two branches pushed, neither merged:
 - `power-on-defaults`: the by-ear defaults in top, plus their comments
-  and docs/uart.md. Built as part of `compressor-attack`, not on the board.
+  and docs/uart.md. On the board as part of `compressor-attack`.
 - `compressor-attack` (on top of it): `compressor` has an `attack_shift`
   input, `unsigned(3 downto 0)`, instead of `g_attack_shift`; `ctrl_regs`
   has register 0x1A (clamped to 4 .. 8, default 8), version 8; `top`
   connects them, with the generic `g_comp_attack_shift`. `compressor_tb`,
   `ctrl_regs_tb` and all 12 `top_tb` modes pass in xsim (real Clocking
   Wizard model). The model, fx.py and the web app have it too. **Built,
-  timing met: WNS +0.402 ns** (details in step 4). Not on the board yet.
-  Next: program it, set the attack by ear.
+  timing met: WNS +0.402 ns** (details in step 4). **Version 8 is in the
+  pedal's flash (2026-12-27).** Next: set the attack by ear (needs the
+  guitar; not done yet).
 
 **Next, in order:**
 1. ~~By-ear defaults in top's generics~~ done 2026-12-24 (branch
-   `power-on-defaults`); on the board at the next rebuild. The **gate threshold** stayed at -60 dBFS: check the
+   `power-on-defaults`); on the board 2026-12-27. The **gate threshold** stayed at -60 dBFS: check the
    hiss between notes with the guitar's volume up before fixing it.
    `model/comp_curve.py --threshold ... --ratio ...` measures any setting.
 2. ~~Merge PR #62~~ done 2026-12-17: `git pull` main on the laptop
@@ -404,7 +405,16 @@ below.** Two branches pushed, neither merged:
      the soft start's gain. 3558 LUTs (+63), 2656 registers (+16), 49
      DSPs and 44.5 Block RAMs (both unchanged). Built in the
      usual project, `build/vivado/guitar-fx.xpr`, ready to program.
-   - [ ] Program version 8, set the attack by ear (start at 6, 1.33 ms).
+   - [x] On the board (2026-12-27, in the flash): version 8, the by-ear
+     defaults read back, all five attack settings write and read back.
+     Web app tests with `--board`: 164 passed; the other three were faults
+     in `test_live.py` (not marked `writes_settings`, a hello sent too late
+     for the real board's speed), fixed, and that file passes on the board.
+     After programming the flash, press PROG: until then the FPGA runs
+     Vivado's flash helper and the UART doesn't answer.
+   - [ ] Set the attack by ear (start at 6, 1.33 ms; compressor and delay
+     on; check low notes for roughness). Then make it the default in top
+     and add it to the presets, then merge both branches into main.
 5. **Hum notch** (spec section 6, "opt": the last effect on the spec's
    list): IIR notches at 50 Hz and harmonics, cascaded biquads. Reuses the
    tone filter's biquad; the new ideas are a notch's pole / zero placement
