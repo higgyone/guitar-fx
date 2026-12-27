@@ -348,7 +348,15 @@ attack comes through sharp and is echoed (step 4). A net gain readout
 (make-up - reduction) was tried in the web app and dropped: it added
 little.
 
-**Where it stopped (2026-12-27, Vivado PC): the attack register, step 4
+**Where it stopped (2026-12-27, end of day): the hum notch, step 5 below.**
+Branch `hum-notch` (on top of `compressor-attack`): the model, the VHDL and
+its testbench are done and pushed. **Next: connect `hum_notch` in top**
+(suggested place: first in the chain, before the noise gate and compressor,
+so they react to the playing and not the hum, and before the distortion,
+which would turn hum into harmonics the notches can't remove). Still open
+from before: the attack ear test (step 4), needs the guitar.
+
+**Before that (2026-12-27, Vivado PC): the attack register, step 4
 below.** Two branches pushed, neither merged:
 - `power-on-defaults`: the by-ear defaults in top, plus their comments
   and docs/uart.md. On the board as part of `compressor-attack`.
