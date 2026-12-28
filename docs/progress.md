@@ -353,10 +353,10 @@ Branch `hum-notch` (on top of `compressor-attack`): the model, the VHDL and
 its testbench are done; `hum_notch` is first in top's chain with its mux;
 `ctrl_regs` has the control bit (10), the live bit (14) and version 9.
 `fx_notch` is connected in top, so the PC can switch the notch on; all 13
-`top_tb` modes pass (12 is the hum notch). `fx.py`, the web
-app and docs/uart.md have it too. **Next: a build** (re-run
-`create_project.tcl` first). The board still runs version 8.
-Still open from before: the attack ear test (step 4), needs the guitar.
+`top_tb` modes pass (12 is the hum notch). `fx.py`, the web app and
+docs/uart.md have it too. Built (timing met) and in the pedal's flash:
+**the board runs version 9.** **Next, with the guitar: listen to the hum
+notch (step 5) and set the attack by ear (step 4).** Version 9 has both.
 
 **Before that (2026-12-27, Vivado PC): the attack register, step 4
 below.** Two branches pushed, neither merged:
@@ -428,7 +428,7 @@ below.** Two branches pushed, neither merged:
 5. **Hum notch** (spec section 6, "opt": the last effect on the spec's
    list): IIR notches at 50 Hz and harmonics, cascaded biquads. Reuses the
    tone filter's biquad; the new ideas are a notch's pole / zero placement
-   and cascading. A few DSPs (49 / 90 used), no Block RAM (44.5 / 50
+   and cascading. A few DSPs (49 / 90 used before it), no Block RAM (44.5 / 50
    used). Suggested next effect: small, and it finishes the spec.
    **Started 2026-12-27, branch `hum-notch` (on top of
    `compressor-attack`):**
@@ -455,8 +455,15 @@ below.** Two branches pushed, neither merged:
      the DAC; five deliberate wiring bugs caught.
    - [x] fx.py (`write control 0x480`, `status`), the web app's Hum notch
      card and docs/uart.md v9 (Claude, 2026-12-28); tested on the fake.
-   - [ ] A build (timing and DSP use unknown; re-run `create_project.tcl`
-     first, there are new files), then the board and by ear.
+   - [x] Built 2026-12-28 in `build/vivado/`: timing met, WNS +0.535 ns
+     (version 8: +0.402), WHS +0.024. 4153 LUTs (+595), 3352 registers,
+     52 DSPs (+3, all in `hum_notch`), Block RAM the same (44.5 of 50).
+   - [x] On the board (2026-12-28, in the flash): version 9; the notch goes
+     on only with PC control, apart from the gate and compressor bits. Web
+     app tests with `--board COM4`: 166 passed, 48 skipped (fake only).
+   - [ ] By ear: does the hum drop, with and without the distortion? Do
+     low G and open D sound weak (4 dB and 2 dB down)? If so, a narrower
+     notch (`g_width_hz`).
 6. **Then a bigger one** (see "Priorities: Later" at the top): the
    variable tone cutoff (coefficient ROM, or CORDIC + divider: maths in
    hardware) or the **looper** (the user wants one: DDR3 through the MIG

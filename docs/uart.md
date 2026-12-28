@@ -615,7 +615,8 @@ One more compressor setting; `g_version` = 8. By ear (2026-12-18) the fixed
 - **Checked by** `ctrl_regs_tb` (default, decode, the clamp at 0, 3, 9, 20,
   0x8000 and 0xFFFF, version 8), `compressor_tb` (every shift, 77 718
   checks) and `top_tb` (shift 6 from top's generic, all modes; mode 11
-  through the compressor), in xsim. Not on the board yet.
+  through the compressor), in xsim. On the board 2026-12-27: all five
+  settings write and read back.
 
 ### v9: the hum notch (2026-12-28)
 
@@ -644,7 +645,8 @@ distortion can't turn hum into harmonics the notches would miss.
 - **Checked by** `ctrl_regs_tb` (`fx_notch` off without the PC and on with
   it, live bit 14, version 9) and `top_tb` mode 12 (the notch turned on over
   the UART alone, a bit-exact model checked in place and at the DAC), in
-  xsim. Not on the board yet.
+  xsim. On the board 2026-12-28: version 9, live bit 14 with control
+  0x480, off with 0x400 (no PC control).
 
 ### Reading registers (user request, 2026-11-17)
 

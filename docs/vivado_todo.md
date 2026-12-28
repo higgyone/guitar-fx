@@ -71,3 +71,9 @@ Tasks that need Vivado. Tick them off on the Vivado PC and push.
   +0.465). In the flash 2026-12-27, `fx.py status` reads version 8 (the
   ear test is in progress.md). This build also
   brings the by-ear power-on defaults (`power-on-defaults`).
+- [x] Hum notch (branch `hum-notch`, 2026-12-28): new files `hum_notch.vhd`
+  and its testbench, so `scripts/create_project.tcl` re-run. All 13
+  `top_tb` modes pass in CLI xsim. Built in `build/vivado/`: timing met,
+  WNS +0.535 ns (was +0.402), 52 DSPs. In the flash the same day (this time
+  it answered without pressing PROG), `fx.py status` reads version 9; the
+  web app tests pass on the board (166 passed, 48 skipped). Left: by ear.
