@@ -455,8 +455,8 @@ architecture rtl of top is
     -- The reverb mux -> soft_start ("space": the room).
     signal s_space_sample       : signed(23 downto 0);
     signal s_space_sample_valid : std_logic;
-    -- ctrl_regs -> the notch mux (held off here: fx_notch isn't connected yet).
-    signal s_fx_notch : std_logic := '0'; -- '1' = hum notch on
+    -- ctrl_regs -> the notch mux.
+    signal s_fx_notch : std_logic; -- '1' = hum notch on
     -- hum_notch -> the notch mux.
     signal s_notch_sample       : signed(23 downto 0);
     signal s_notch_sample_valid : std_logic;
@@ -859,6 +859,7 @@ begin
             gate_threshold      => s_gate_threshold,
             gate_fade           => s_gate_fade,
             fx_comp             => s_fx_comp,
+            fx_notch            => s_fx_notch,
             comp_threshold      => s_comp_threshold,
             comp_slope          => s_comp_slope,
             comp_makeup         => s_comp_makeup,
