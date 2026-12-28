@@ -26,7 +26,7 @@ from fake_fpga import ACK, FakeFpga
 # (server.check_request), and TestClient's own default, "testserver", is one.
 client = TestClient(server.app, base_url="http://127.0.0.1:8000")
 
-# The control register's bits, from docs/uart.md (ctrl_regs v6). Written out
+# The control register's bits, from docs/uart.md (ctrl_regs v9). Written out
 # here on purpose, not taken from fx.CONTROL_BITS: a test that copied the
 # server's table would agree with any mistake in it.
 DOC_CONTROL_BITS = {
@@ -40,6 +40,7 @@ DOC_CONTROL_BITS = {
     "pc_control": 7,
     "gate": 8,
     "compressor": 9,
+    "hum_notch": 10,
 }
 
 
@@ -343,7 +344,7 @@ def test_status_lists_every_setting_in_signal_order() -> None:
     settings = client.get("/api/status").json()["settings"]
     assert list(settings) == server.fx.SETTINGS
     assert len(settings) == 22
-    assert list(settings)[:2] == ["gate_threshold", "gate_fade"]  # the gate is first in the chain
+    assert list(settings)[:2] == ["gate_threshold", "gate_fade"]  # the hum notch has none
     compressor = ["comp_threshold", "comp_ratio", "comp_makeup", "comp_attack"]
     assert list(settings)[2:6] == compressor  # then this
 
@@ -428,6 +429,7 @@ def test_status_shows_the_control_and_live_bits() -> None:
         "pc_control": True,
         "gate": False,
         "compressor": False,
+        "hum_notch": False,
     }
     live = status["live"]
     assert live["pc_control"] is True
@@ -440,6 +442,7 @@ def test_status_shows_the_control_and_live_bits() -> None:
     assert live["reverb_on"] is False
     assert live["gate_on"] is False
     assert live["compressor_on"] is False
+    assert live["hum_notch_on"] is False
 
 
 def test_one_bit_changes_and_the_others_stay() -> None:
@@ -504,6 +507,20 @@ def test_compressor_only_runs_under_pc_control(fake: FakeFpga) -> None:
     status = client.get("/api/status").json()
     assert status["live"]["compressor_on"] is True
     assert fake.regs[0x00] == 0x280
+
+
+def test_hum_notch_only_runs_under_pc_control(fake: FakeFpga) -> None:
+    """The hum notch has no board switch: bit 10 counts only under PC control (live bit 14)."""
+    client.put("/api/control/hum_notch", json={"on": True})
+    assert client.get("/api/status").json()["live"]["hum_notch_on"] is False
+    client.put("/api/control/pc_control", json={"on": True})
+    status = client.get("/api/status").json()
+    assert status["live"]["hum_notch_on"] is True
+    assert status["live"]["compressor_on"] is False  # only its own bit
+    assert fake.regs[0x00] == 0x480
+    client.put("/api/control/hum_notch", json={"on": False})
+    assert client.get("/api/status").json()["live"]["hum_notch_on"] is False
+    assert fake.regs[0x00] == 0x080  # PC control stays
 
 
 def test_compressor_settings_in_their_units(fake: FakeFpga) -> None:

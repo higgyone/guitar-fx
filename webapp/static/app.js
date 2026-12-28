@@ -27,12 +27,25 @@
 // header, which says what each effect and setting does in the hardware.
 const EFFECTS = [
     {
+        title: "Hum notch",
+        controlBit: "hum_notch",
+        liveBit: "hum_notch_on",
+        settings: [],
+        help: {
+            about:
+                "Takes out mains hum: narrow cuts at 50, 100 and 150 Hz. First in the chain, so " +
+                "the hum never reaches the other effects. Notes close to a cut get a little quieter: " +
+                "low G (6th string, 3rd fret) by about 4 dB, open D by about 2. Fixed, so no settings.",
+            settings: {},
+        },
+    },
+    {
         title: "Noise gate",
         controlBit: "gate",
         liveBit: "gate_on",
         settings: ["gate_threshold", "gate_fade"],
         help: {
-            about: "Mutes the hiss between notes. First in the chain, so it listens to the guitar itself.",
+            about: "Mutes the hiss between notes. Before the other effects, so it listens to the guitar itself.",
             settings: {
                 gate_threshold:
                     "Below this the gate shuts. Set it just above the hiss with nothing played; " +

@@ -22,6 +22,7 @@ Usage (repo root):
     .venv\Scripts\python model\fx.py write comp_ratio 6
     .venv\Scripts\python model\fx.py write comp_attack 1.3
     .venv\Scripts\python model\fx.py write control 0x280  (PC control, compressor on)
+    .venv\Scripts\python model\fx.py write control 0x480  (PC control, hum notch on)
     .venv\Scripts\python model\fx.py read comp_reduction   (the gain reduction now, dB)
     .venv\Scripts\python model\fx.py read out_gain
     .venv\Scripts\python model\fx.py status
@@ -34,8 +35,8 @@ registers): conversions user-written, the rest by Claude. Stage 3 (delay
 registers) and stage 4 (mod delay registers): the same split. Stage 5
 (reverb registers): all by Claude (the user asked). Stage 6 (noise gate
 registers): conversions user-written, the rest by Claude. Stage 7
-(compressor registers) and stage 8 (compressor attack): all by Claude (the
-user asked). No arguments: self-test.
+(compressor registers), stage 8 (compressor attack) and stage 9 (hum notch
+bits): all by Claude (the user asked). No arguments: self-test.
 """
 
 import argparse
@@ -67,7 +68,7 @@ COMP_MAKEUP_MAX = 0xFFF  # make-up is 12 bits (+24.07 dB); ctrl_regs clamps abov
 COMP_SLOPE_ONE = 2**16  # the compressor's slope is Q0.16: 1 - 1/ratio, x 65536
 COMP_ATTACK_MIN = 4  # fastest attack shift: 2**4 samples, 0.33 ms; ctrl_regs clamps below
 COMP_ATTACK_MAX = 8  # slowest attack shift: 2**8 samples, 5.3 ms; ctrl_regs clamps above
-EXPECTED_VERSION = 8  # ctrl_regs version (register 0x7F) this map is for: bump together
+EXPECTED_VERSION = 9  # ctrl_regs version (register 0x7F) this map is for: bump together
 
 # --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
 # name: Register(register number, format, read_only).
@@ -94,7 +95,7 @@ class Register:
 
 REGISTERS = {
     # control: bit 0 distortion, 1 soft, 2 tremolo, 3 tone, 4 delay, 5 mod delay,
-    # 6 reverb, 7 PC, 8 noise gate, 9 compressor
+    # 6 reverb, 7 PC, 8 noise gate, 9 compressor, 10 hum notch
     "control": Register(0x00, "bits"),
     "out_gain": Register(0x01, "q3_13"),
     "drive_gain": Register(0x02, "q3_13"),
@@ -142,13 +143,14 @@ LIVE_BITS = {
     "reverb_on": 11,
     "gate_on": 12,
     "compressor_on": 13,
+    "hum_notch_on": 14,
 }
 
 # The control register (0x00, written by the PC), bit by bit: name -> bit
 # number. What the PC asks for; the board only follows it while pc_control
 # is 1. Not the live layout (delay is bit 4 here, bit 9 there).
-# delay, mod_delay, reverb, gate and compressor have no board switch, so they
-# only run under PC control. gate is bit 8: added after bits 0..7 were taken.
+# delay, mod_delay, reverb, gate, compressor and hum_notch have no board
+# switch, so they only run under PC control. gate is bit 8: added after bits 0..7 were taken.
 # Used by the web app (PUT /api/control/{bit}).
 CONTROL_BITS = {
     "distortion": 0,
@@ -161,6 +163,7 @@ CONTROL_BITS = {
     "pc_control": 7,  # 1 = the PC decides, 0 = the board's switches decide
     "gate": 8,  # PC only: no switch
     "compressor": 9,  # PC only: no switch
+    "hum_notch": 10,  # PC only: no switch; no settings either
 }
 
 # The settings, in signal order (gate, compressor, gain, tremolo, mod delay,
@@ -1068,6 +1071,7 @@ def show_status(port: Port) -> None:
 
     print(f"guitar-fx version {version}")
     print(f"control:    {'PC' if is_set('pc_control') else 'switches'}")
+    print(f"hum notch:  {on('hum_notch_on')} (PC only)")
     print(f"gate:       {on('gate_on')} (PC only)")
     print(f"compressor: {on('compressor_on')} (PC only)")
     kind = "soft" if is_set("soft_clip") else "hard"
@@ -1229,7 +1233,7 @@ def self_test() -> None:
     write_reg(fake, 0x03, 0x1234)
     assert read_reg(fake, 0x03) == 0x1234
     assert read_reg(fake, 0x01) == 0x1000  # out_gain written above
-    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # version (8: the compressor attack)
+    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # version (9: the hum notch)
     print("write_reg / read_reg ok")
 
     # Step 4: helpers.
@@ -1465,7 +1469,6 @@ def self_test() -> None:
 
     # Stage 8: the compressor's attack.
     fake = FakeFpga()
-    assert read_reg(fake, 0x7F) == 8  # ctrl_regs version 8
     assert read_reg(fake, 0x1A) == 8  # the default, 5.33 ms
     for shift, text in ((4, "0.33"), (5, "0.67"), (6, "1.33"), (7, "2.67"), (8, "5.33")):
         assert from_raw("comp_ms", shift) == f"{text} ms"
@@ -1484,6 +1487,16 @@ def self_test() -> None:
     write_reg(fake, 0x1A, to_raw("comp_ms", "1.3"))
     assert from_raw("comp_ms", read_reg(fake, 0x1A)) == "1.33 ms"
     print("compressor attack ok")
+
+    # Stage 9: the hum notch: two bits, no registers of its own.
+    fake = FakeFpga()
+    assert read_reg(fake, 0x7F) == 9  # ctrl_regs version 9
+    write_reg(fake, 0x00, 0x400)  # hum notch bit without PC control: still off
+    assert read_reg(fake, 0x10) == 0
+    write_reg(fake, 0x00, 0x480)  # PC control + hum notch
+    assert read_reg(fake, 0x10) == 0x4080  # hum notch on (bit 14), PC (bit 7)
+    assert (CONTROL_BITS["hum_notch"], LIVE_BITS["hum_notch_on"]) == (10, 14)
+    print("hum notch bits ok")
 
 
 if __name__ == "__main__":

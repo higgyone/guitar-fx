@@ -617,6 +617,35 @@ One more compressor setting; `g_version` = 8. By ear (2026-12-18) the fixed
   checks) and `top_tb` (shift 6 from top's generic, all modes; mode 11
   through the compressor), in xsim. Not on the board yet.
 
+### v9: the hum notch (2026-12-28)
+
+An on/off bit for the hum notch (`hum_notch`: 50, 100 and 150 Hz, 5 Hz
+wide); `g_version` = 9. Like the gate, **it has no switch: it is on only
+under PC control** (bit 7 and bit 10 both set). In top it goes **first**, so
+the gate and the compressor react to the playing and not the hum, and the
+distortion can't turn hum into harmonics the notches would miss.
+
+**Register map v9** (v8 plus):
+
+| Reg | Access | Setting | PC sends | FPGA | Default |
+|-----|--------|---------|----------|------|---------|
+| 0x00 | R/W | control | + bit 10 hum notch on (PC only) | `fx_notch` = bit 10 when PC control, else '0' | bit 7 = 0 |
+| 0x10 | R | live state | — | + bit 14 hum notch on | — |
+
+- **No settings registers:** the frequencies and the width are fixed in
+  `hum_notch`. **0x1B and up are still not used** (NAK).
+- **An older bitstream** stores bit 10 (0x00 reads back as written) but does
+  nothing with it: live bit 14 stays 0. fx.py and the web app show the
+  notch as off there; the web app also warns that the versions differ.
+- **fx.py:** `write control 0x480` turns it on (PC control, the other
+  effects off); `status` shows the hum notch line.
+- **Web app:** a Hum notch card, first in the list, with only a switch.
+  Presets save it; one saved before v9 leaves it as it was.
+- **Checked by** `ctrl_regs_tb` (`fx_notch` off without the PC and on with
+  it, live bit 14, version 9) and `top_tb` mode 12 (the notch turned on over
+  the UART alone, a bit-exact model checked in place and at the DAC), in
+  xsim. Not on the board yet.
+
 ### Reading registers (user request, 2026-11-17)
 
 Bit 7 of byte 1 = read. Still 3 bytes (value bytes ignored), so byte

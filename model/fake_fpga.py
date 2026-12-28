@@ -55,7 +55,7 @@ class FakeFpga:
             0x18: 1020,  # compressor make-up +6 dB
             0x1A: 8,  # compressor attack shift: 5.3 ms
         }
-        self.version = 8
+        self.version = 9
         # Register 0x19 (read only): no audio here, so tests set it; None
         # makes it NAK, as a board older than version 7 does.
         self.comp_reduction: int | None = 0
@@ -104,11 +104,11 @@ class FakeFpga:
         """Register 0x10: the live state (effects, switches, PC control).
 
         Bits: effects 0..3, SW0..SW2 4..6, PC 7, SW3 8, delay 9, mod 10, reverb 11,
-        gate 12, compressor 13.
+        gate 12, compressor 13, hum notch 14.
 
-        The delay, the mod delay, the reverb, the gate and the compressor
-        have no switch: each is on only under PC control with its bit
-        (4, 5, 6, 8, 9) set.
+        The delay, the mod delay, the reverb, the gate, the compressor and
+        the hum notch have no switch: each is on only under PC control with
+        its bit (4, 5, 6, 8, 9, 10) set.
 
         Returns:
             The 16-bit live-state value.
@@ -121,6 +121,7 @@ class FakeFpga:
         reverb = (self.regs[0x00] >> 6) & 1 if pc else 0
         gate = (self.regs[0x00] >> 8) & 1 if pc else 0
         comp = (self.regs[0x00] >> 9) & 1 if pc else 0
+        notch = (self.regs[0x00] >> 10) & 1 if pc else 0
         return (
             fx
             | ((sw & 0b111) << 4)
@@ -131,6 +132,7 @@ class FakeFpga:
             | (reverb << 11)
             | (gate << 12)
             | (comp << 13)
+            | (notch << 14)
         )
 
     def _reply(self, data: bytes) -> None:

@@ -353,8 +353,9 @@ Branch `hum-notch` (on top of `compressor-attack`): the model, the VHDL and
 its testbench are done; `hum_notch` is first in top's chain with its mux;
 `ctrl_regs` has the control bit (10), the live bit (14) and version 9.
 `fx_notch` is connected in top, so the PC can switch the notch on; all 13
-`top_tb` modes pass (12 is the hum notch). **Next: `fx.py`**, then the web
-app, docs/uart.md and a build. The board still runs version 8.
+`top_tb` modes pass (12 is the hum notch). `fx.py`, the web
+app and docs/uart.md have it too. **Next: a build** (re-run
+`create_project.tcl` first). The board still runs version 8.
 Still open from before: the attack ear test (step 4), needs the guitar.
 
 **Before that (2026-12-27, Vivado PC): the attack register, step 4
@@ -452,9 +453,10 @@ below.** Two branches pushed, neither merged:
    - [x] `fx_notch` connected in top (user, 2026-12-28). `top_tb` expects
      version 9 and has mode 12: hum notch on over the UART, bit-exact at
      the DAC; five deliberate wiring bugs caught.
-   - [ ] fx.py, the web app, docs/uart.md, a build (timing and DSP use
-     unknown; re-run `create_project.tcl` first, there are new files) and
-     by ear.
+   - [x] fx.py (`write control 0x480`, `status`), the web app's Hum notch
+     card and docs/uart.md v9 (Claude, 2026-12-28); tested on the fake.
+   - [ ] A build (timing and DSP use unknown; re-run `create_project.tcl`
+     first, there are new files), then the board and by ear.
 6. **Then a bigger one** (see "Priorities: Later" at the top): the
    variable tone cutoff (coefficient ROM, or CORDIC + divider: maths in
    hardware) or the **looper** (the user wants one: DDR3 through the MIG
