@@ -45,12 +45,12 @@
 --      (0x19 included).
 --   5. Switches vs PC: control bit 7 = 0 -> fx_* = switches (all 16
 --      combinations), fx_delay, fx_mod, fx_reverb and fx_gate '0' even
---      with control bits 4..6, 8 and 9 set (no switch); fx_comp too; bit
---      7 = 1 -> fx_* = control bits 0..6, 8 and 9, whatever the switches
---      do. The live-state register 0x10 matches every time (bits 0..3
+--      with control bits 4..6 and 8..10 set (no switch); fx_comp and
+--      fx_notch too; bit 7 = 1 -> fx_* = control bits 0..6 and 8..10,
+--      whatever the switches do. The live-state register 0x10 matches every time (bits 0..3
 --      fx_*, 4..6 SW0..SW2, 7 PC control, 8 SW3, 9 fx_delay, 10 fx_mod, 11
---      fx_reverb, 12 fx_gate, 13 fx_comp).
---   6. Version at 0x7F = g_version (the default, 8).
+--      fx_reverb, 12 fx_gate, 13 fx_comp, 14 fx_notch).
+--   6. Version at 0x7F = g_version (the default, 9).
 --   7. Every writable register gets its own value, then all 23 are read
 --      back: a write that lands in the wrong register (a case number off
 --      by one in write_proc) shows up here. The make-up's own value
@@ -116,6 +116,7 @@ architecture sim of ctrl_regs_tb is
     signal fx_gate           : std_logic;
     signal gate_threshold    : unsigned(15 downto 0);
     signal gate_fade         : unsigned(15 downto 0);
+    signal fx_notch          : std_logic;
     signal fx_comp           : std_logic;
     signal comp_threshold    : signed(15 downto 0);
     signal comp_slope        : unsigned(15 downto 0);
@@ -167,6 +168,7 @@ begin
             fx_gate             => fx_gate,
             gate_threshold      => gate_threshold,
             gate_fade           => gate_fade,
+            fx_notch            => fx_notch,
             fx_comp             => fx_comp,
             comp_threshold      => comp_threshold,
             comp_slope          => comp_slope,
@@ -422,7 +424,8 @@ begin
             constant pc         : in std_logic;
             constant rv         : in std_logic := '0'; -- fx_reverb (off unless given)
             constant gt         : in std_logic := '0'; -- fx_gate (off unless given)
-            constant cp         : in std_logic := '0'  -- fx_comp (off unless given)
+            constant cp         : in std_logic := '0'; -- fx_comp (off unless given)
+            constant hn         : in std_logic := '0'  -- fx_notch (off unless given)
         ) is
 
             variable live : std_logic_vector(15 downto 0);
@@ -456,6 +459,10 @@ begin
                 report name & ": fx_comp " & std_logic'image(fx_comp)
                        & ", expected " & std_logic'image(cp)
                 severity failure;
+            assert fx_notch = hn
+                report name & ": fx_notch " & std_logic'image(fx_notch)
+                       & ", expected " & std_logic'image(hn)
+                severity failure;
             live :=
             (
                 0 => d,
@@ -472,6 +479,7 @@ begin
                 11 => rv,
                 12 => gt,
                 13 => cp,
+                14 => hn,
                 others => '0'
             );
             check_read(16#10#, to_integer(unsigned(live)));
@@ -797,7 +805,7 @@ begin
         check_read(16#19#, 16#0A5A#);                                                                                  -- still the driven value
         check_read(16#1A#, 5);
         check_comp("after ignored writes", -3000, 32768, 2000, 5);
-        check_read(16#7F#, 8);
+        check_read(16#7F#, 9);
         report "4 read-only and unknown writes ignored: ok"
             severity note;
 
@@ -834,6 +842,11 @@ begin
         write_reg(0, 16#0370#);
         check_fx("bits 4..6, 8, 9, no PC control", sw_distortion, sw_soft, sw_tremolo, sw_tone,
                  '0', '0', '0', '0', '0', '0');
+
+        -- control bit 10 without PC control: no switch for the hum notch either
+        write_reg(0, 16#0770#);
+        check_fx("bits 4..6, 8..10, no PC control", sw_distortion, sw_soft, sw_tremolo, sw_tone,
+                 '0', '0', '0', '0', '0', '0', '0');
 
         -- PC control on, distortion + tremolo + tone on, soft off
         write_reg(0, 16#008D#);
@@ -885,15 +898,22 @@ begin
         write_reg(0, 16#0380#);
         check_fx("PC control, compressor + gate", '0', '0', '0', '0', '0', '0', '1', '0', '1', '1');
         write_reg(0, 16#03FF#);
-        check_fx("PC control, all on", '1', '1', '1', '1', '1', '1', '1', '1', '1', '1');
+        check_fx("PC control, all on but the hum notch", '1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '0');
+        -- PC control on, the hum notch only, then + compressor, then all ten
+        write_reg(0, 16#0480#);
+        check_fx("PC control, hum notch only", '0', '0', '0', '0', '0', '0', '1', '0', '0', '0', '1');
+        write_reg(0, 16#0680#);
+        check_fx("PC control, hum notch + compressor", '0', '0', '0', '0', '0', '0', '1', '0', '0', '1', '1');
+        write_reg(0, 16#07FF#);
+        check_fx("PC control, all on", '1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '1');
 
-        write_reg(0, 16#036A#);                                                                                        -- bit 7 = 0: switches (bits 6, 8, 9 set, still off)
-        check_fx("back to switches", sw_distortion, sw_soft, sw_tremolo, sw_tone, '0', '0', '0', '0', '0', '0');
+        write_reg(0, 16#076A#);                                                                                        -- bit 7 = 0: switches (bits 6, 8..10 set, still off)
+        check_fx("back to switches", sw_distortion, sw_soft, sw_tremolo, sw_tone, '0', '0', '0', '0', '0', '0', '0');
         report "5 switches vs PC: ok"
             severity note;
 
         -- 6. Version.
-        check_read(16#7F#, 8);
+        check_read(16#7F#, 9);
         report "6 version: ok"
             severity note;
 

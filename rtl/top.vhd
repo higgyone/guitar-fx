@@ -3,7 +3,12 @@
 -- Audio path (one sample per frame, 48 kHz, 24-bit, mono = left channel in,
 -- the same sample to both channels out):
 --
---   ad_sdout -> i2s_rx -+-> noise_gate -+-> gate mux (PC) -+-> compressor -+-> comp mux (PC) -+
+--   ad_sdout -> i2s_rx -+-> hum_notch -+-> notch mux (PC) -+
+--                       +--- bypass ---+                   |
+--                                                          |
+--                       +----------------------------------+
+--                       |
+--                       +-> noise_gate -+-> gate mux (PC) -+-> compressor -+-> comp mux (PC) -+
 --                       +--- bypass ----+                  +--- bypass ----+                  |
 --                                                                                             |
 --                       +---------------------------------------------------------------------+
@@ -41,12 +46,21 @@
 --                            v
 --      da_sdin <- i2s_tx <- output_gain_stage <- soft_start
 --
+-- Hum notch: hum_notch cuts mains hum with three narrow notches, at 50, 100
+-- and 150 Hz (5 Hz wide). First in the chain, so the gate and the compressor
+-- react to the playing and not the hum, and before the distortion, which
+-- would turn the hum into harmonics the notches can't remove. Notes close to
+-- a notch lose a little (98 Hz, low G: 4 dB). Model: model/notch_model.py.
+--   hum notch (PC only: no switch left) on -> filtered, off -> passed
+--   straight through. Off at power-up and while the switches are in charge.
+--   Runs all the time; adds 26 clocks when on.
+--
 -- Noise gate (effect #9): noise_gate shuts the signal off between notes,
 -- so the hiss (made much louder by the distortion) goes quiet when you stop
 -- playing. A peak follower tracks the level (attack 1.33 ms, release 21.3
 -- ms); above the open threshold the gain rises to 1 in 1.33 ms; below half
--- of it the gate holds open 50 ms, then fades to 0 by the fade step. First
--- in the chain, so it gates the guitar's own level: after the distortion
+-- of it the gate holds open 50 ms, then fades to 0 by the fade step. Before
+-- the other effects, so it gates the guitar's own level: after the distortion
 -- the hiss would be squashed up to the notes' level and nothing could tell
 -- them apart. Design and model: model/noise_gate_model.py.
 --   gate (PC only: no switch left) on -> gated, off -> passed straight
@@ -69,7 +83,7 @@
 --   straight through. Off at power-up and while the switches are in
 --   charge. Runs all the time; adds 10 clocks when on. Its gain-reduction
 --   meter goes to ctrl_regs (register 0x19) for the web app.
-
+--
 -- Distortion (effects #2 hard, #3 soft), two kinds:
 --   hard: drive_gain_stage (a gain_stage, g_drive_gain) pushes the signal
 --         into clip_stage (hard_clip_stage, g_threshold).
@@ -222,8 +236,8 @@
 --   reduction, 0x1A compressor attack shift, 0x7F version).
 -- ctrl_regs gives the effects their on/off bits (the switches while
 -- register 0x00 bit 7 is '0', which is how it starts; the PC's bits once
--- it sets bit 7; the mod delay, the delay, the reverb, the gate and the
--- compressor have no switch, so only the PC turns them on) and their
+-- it sets bit 7; the mod delay, the delay, the reverb, the gate, the
+-- compressor and the hum notch have no switch, so only the PC turns them on) and their
 -- settings (gains, threshold, tremolo, mod delay, delay, reverb, gate,
 -- compressor). With no PC commands the pedal
 -- behaves exactly as with the switches and generics alone.
@@ -319,7 +333,7 @@ architecture rtl of top is
     signal s_sclk_fall   : std_logic;
     signal s_frame_start : std_logic;
 
-    -- i2s_rx -> noise_gate and the gate mux.
+    -- i2s_rx -> hum_notch and the notch mux.
     signal s_rx_sample       : signed(23 downto 0);
     signal s_rx_sample_valid : std_logic;
     -- drive_gain_stage -> clip_stage.
@@ -441,6 +455,14 @@ architecture rtl of top is
     -- The reverb mux -> soft_start ("space": the room).
     signal s_space_sample       : signed(23 downto 0);
     signal s_space_sample_valid : std_logic;
+    -- ctrl_regs -> the notch mux (held off here: fx_notch isn't connected yet).
+    signal s_fx_notch : std_logic := '0'; -- '1' = hum notch on
+    -- hum_notch -> the notch mux.
+    signal s_notch_sample       : signed(23 downto 0);
+    signal s_notch_sample_valid : std_logic;
+    -- The notch mux -> noise_gate and the gate mux.
+    signal s_notched_sample       : signed(23 downto 0);
+    signal s_notched_sample_valid : std_logic;
     -- ctrl_regs -> the noise gate.
     signal s_fx_gate        : std_logic;             -- '1' = gate on
     signal s_gate_threshold : unsigned(15 downto 0); -- open level / 4, 2**23 = full scale
@@ -510,6 +532,18 @@ begin
             sample_out_valid => s_rx_sample_valid
         );
 
+    -- Hum notch: cuts 50, 100 and 150 Hz mains hum. First in the chain, so
+    -- the gate and the compressor react to the playing, not the hum.
+    hum_notch : entity work.hum_notch
+        port map (
+            clk              => s_clk,
+            reset            => s_reset,
+            sample_in        => s_rx_sample,
+            sample_in_valid  => s_rx_sample_valid,
+            sample_out       => s_notch_sample,
+            sample_out_valid => s_notch_sample_valid
+        );
+
     -- Noise gate: shuts the hiss off between notes, threshold and fade from
     -- ctrl_regs. Its timings (attack, release, hold, ramp up) are fixed:
     -- noise_gate's generics, at their defaults.
@@ -517,8 +551,8 @@ begin
         port map (
             clk              => s_clk,
             reset            => s_reset,
-            sample_in        => s_rx_sample,
-            sample_in_valid  => s_rx_sample_valid,
+            sample_in        => s_notched_sample,
+            sample_in_valid  => s_notched_sample_valid,
             threshold        => s_gate_threshold,
             fade_step        => s_gate_fade,
             sample_out       => s_gate_sample,
@@ -872,13 +906,20 @@ begin
     s_reset_raw       <= reset_btn or not s_locked;
     led_locked        <= s_locked;
 
+    -- Notch mux: on -> the hum notch's output; off -> i2s_rx's, straight
+    -- through. Sample and valid switch together.
+    s_notched_sample       <= s_notch_sample when s_fx_notch = '1' else
+                              s_rx_sample;
+    s_notched_sample_valid <= s_notch_sample_valid when s_fx_notch = '1' else
+                              s_rx_sample_valid;
+
     -- Gate mux, from ctrl_regs' bit (PC only): on -> the gate's output; off
-    -- -> i2s_rx's, straight through. Sample and valid switch together. Its
+    -- -> the notch mux's, straight through. Sample and valid switch together. Its
     -- output feeds the compressor and the comp mux.
     s_gated_sample       <= s_gate_sample when s_fx_gate = '1' else
-                            s_rx_sample;
+                            s_notched_sample;
     s_gated_sample_valid <= s_gate_sample_valid when s_fx_gate = '1' else
-                            s_rx_sample_valid;
+                            s_notched_sample_valid;
 
     -- Comp mux, from ctrl_regs' bit (PC only): on -> the compressor's output;
     -- off -> the gate mux's, straight through. Its output feeds all three

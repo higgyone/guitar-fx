@@ -8,7 +8,8 @@
 --                     bit 4 delay on (PC only), bit 5 mod delay on
 --                     (PC only), bit 6 reverb on (PC only), bit 7 PC
 --                     control, bit 8 noise gate on (PC only), bit 9
---                     compressor on (PC only)
+--                     compressor on (PC only), bit 10 hum notch on
+--                     (PC only)
 --   0x01 R/W output gain, Q3.13   -> out_gain   = value & "00"      (Q3.15)
 --   0x02 R/W drive gain,  Q3.13   -> drive_gain = value & "00"      (Q3.15)
 --   0x03 R/W clip threshold, Q0.16 -> threshold = value & 7 zeros   (Q0.23)
@@ -40,7 +41,8 @@
 --            switches SW0..SW2, bit 7 PC control, bit 8 the switch SW3,
 --            bit 9 the delay actually on, bit 10 the mod delay actually on,
 --            bit 11 the reverb actually on, bit 12 the noise gate actually
---            on, bit 13 the compressor actually on
+--            on, bit 13 the compressor actually on, bit 14 the hum notch
+--            actually on
 --   0x11 R/W reverb feedback (room size), Q1.15 unsigned
 --            -> reverb_feedback = "00" & value
 --   0x12 R/W reverb damping, Q1.15 unsigned
@@ -83,10 +85,10 @@
 -- away (no clock), so they are ready long before the command's third byte.
 --
 -- Switches or PC: while bit 7 of 0x00 is '0' (the default), fx_* follow the
--- board switches (sw_*); once the PC sets it, fx_* follow bits 0..6, 8, 9.
--- The delay, the mod delay, the reverb, the noise gate and the compressor
--- have no switch (all four switches are taken): each is off unless the PC
--- turns it on.
+-- board switches (sw_*); once the PC sets it, fx_* follow bits 0..6, 8..10.
+-- The delay, the mod delay, the reverb, the noise gate, the compressor and
+-- the hum notch have no switch (all four switches are taken): each is off
+-- unless the PC turns it on.
 --
 -- Reset (and power-up) sets every register to its default generic, given in
 -- the register formats above; the defaults match the pedal's fixed settings
@@ -124,7 +126,7 @@ entity ctrl_regs is
         g_default_comp_slope     : natural := 49152; -- Q0.16: 4:1
         g_default_comp_makeup    : natural := 1020;  -- log2 units x 1024: +6 dB
         g_default_comp_attack    : natural := 8;     -- attack shift, 4 .. 8: 5.3 ms
-        g_version                : natural := 8      -- read back at 0x7F (8: the compressor attack, 0x1A)
+        g_version                : natural := 9      -- read back at 0x7F (9: the hum notch, control bit 10)
     );
     port (
         clk   : in    std_logic; -- s_clk, 98.305 MHz
@@ -172,6 +174,7 @@ entity ctrl_regs is
         gate_threshold  : out   unsigned(15 downto 0); -- open = value << 2, to noise_gate
         gate_fade       : out   unsigned(15 downto 0); -- Q.15 per sample, to noise_gate
 
+        fx_notch            : out   std_logic;             -- effective: PC only, no switch
         fx_comp             : out   std_logic;             -- effective: PC only, no switch
         comp_threshold      : out   signed(15 downto 0);   -- log2 units x 1024, to compressor
         comp_slope          : out   unsigned(15 downto 0); -- Q0.16, to compressor
@@ -551,6 +554,8 @@ begin
                      '0';
     fx_comp       <= s_reg_ctrl(9) when s_pc_control = '1' else
                      '0';
+    fx_notch      <= s_reg_ctrl(10) when s_pc_control = '1' else
+                     '0';
 
     -- Settings to the effects: zeros at the bottom add fraction bits; zeros
     -- on top widen an unsigned value (the depth is unsigned until "00" makes
@@ -611,6 +616,7 @@ begin
         11     => fx_reverb,
         12     => fx_gate,
         13     => fx_comp,
+        14     => fx_notch,
         others => '0'
     );
 

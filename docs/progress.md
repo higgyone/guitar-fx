@@ -348,13 +348,14 @@ attack comes through sharp and is echoed (step 4). A net gain readout
 (make-up - reduction) was tried in the web app and dropped: it added
 little.
 
-**Where it stopped (2026-12-27, end of day): the hum notch, step 5 below.**
+**Where it stopped (2026-12-28): the hum notch, step 5 below.**
 Branch `hum-notch` (on top of `compressor-attack`): the model, the VHDL and
-its testbench are done and pushed. **Next: connect `hum_notch` in top**
-(suggested place: first in the chain, before the noise gate and compressor,
-so they react to the playing and not the hum, and before the distortion,
-which would turn hum into harmonics the notches can't remove). Still open
-from before: the attack ear test (step 4), needs the guitar.
+its testbench are done; `hum_notch` is first in top's chain with its mux;
+`ctrl_regs` has the control bit (10), the live bit (14) and version 9.
+**Next: connect `fx_notch` in top** (ctrl_regs' port map -> `s_fx_notch`,
+and remove its `:= '0'`), then `top_tb` for version 9. **Until then
+`top_tb` fails** (it expects version 8) and the notch can't be switched on.
+Still open from before: the attack ear test (step 4), needs the guitar.
 
 **Before that (2026-12-27, Vivado PC): the attack register, step 4
 below.** Two branches pushed, neither merged:
@@ -441,9 +442,16 @@ below.** Two branches pushed, neither merged:
      40 x 25 multiplier and a state machine; 26 clocks per sample.
      `sim/hum_notch_tb.vhd` (Claude): 26,992 outputs match the model bit for
      bit, hum cut by 32 dB; it caught five deliberate bugs.
-   - [ ] Connect it in top: its place in the chain, a control bit / PC
-     switch. Then fx.py, the web app, a build (timing and DSP use unknown;
-     re-run `create_project.tcl` first, there are new files) and by ear.
+   - [x] In top's chain (user, 2026-12-28): first, before the noise gate
+     and compressor (they react to the playing, not the hum) and before the
+     distortion (it would turn hum into harmonics the notches can't
+     remove). With the notch off all 12 `top_tb` modes passed (before the
+     version change); forced on, the audio goes through it.
+   - [x] `ctrl_regs` (user, 2026-12-28): control bit 10, live bit 14,
+     version 9; `ctrl_regs_tb` covers them.
+   - [ ] Connect `fx_notch` in top, update `top_tb`. Then fx.py, the web
+     app, docs/uart.md, a build (timing and DSP use unknown; re-run
+     `create_project.tcl` first, there are new files) and by ear.
 6. **Then a bigger one** (see "Priorities: Later" at the top): the
    variable tone cutoff (coefficient ROM, or CORDIC + divider: maths in
    hardware) or the **looper** (the user wants one: DDR3 through the MIG
@@ -1602,6 +1610,10 @@ Pmod I2S2 to be bought. Guitar peak level not measured yet (scope, ×10 probe).
 - When stuck after a couple of tries, give a fill-in-the-blanks skeleton.
 - Say which part of an example to copy: "the same conversion as this line"
   got the whole line copied, table lookup included (2026-12-24).
+- Wiring a chain (2026-12-28): two similar names (`s_notch_sample`,
+  `s_notched_sample`) got swapped between neighbouring port maps. Give new
+  signals clearly different names; check that each block's input is the
+  output of the block before it, and that each signal has one driver.
 - Range slips again in hum_notch (2026-12-27): top bit = bottom + bits - 1
   (check: top - bottom + 1 = bits). Decimal worked examples cleared up which
   shift lines up the binary points.
