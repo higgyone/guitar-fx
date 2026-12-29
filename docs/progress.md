@@ -41,8 +41,19 @@ every session (either PC); update it at the end.**
   Hz per bin, ~2 of the 5.5 free RAMB36, ~0.7 s a block at 16 bits, so a
   faster baud rate would help); (3) the FFT in the FPGA, sending only the
   levels: the most to learn (butterflies, twiddle ROM, windowing, block
-  scaling), and it needs Block RAM and DSPs. To decide: which option, and
-  whether to show the input too (before / after).
+  scaling), and it needs Block RAM and DSPs.
+  **Decided 2026-12-29: option 2** (the user's idea: samples over the
+  UART, the maths in Python). Exact samples, no adapter hiss or ground
+  loop. Tap just before the output gain; an input tap maybe later.
+  Branch `spectrum`:
+  - [x] `model/spectrum.py` (Claude, at the user's request): Hann window,
+    FFT, dBFS; checks itself and plots a test signal.
+  - [ ] Capture block (user): on "go", store 4096 samples in a row in
+    Block RAM (16 bits each), then "done". Testbench: Claude.
+  - [ ] A block-read command (user): one command sends back many samples,
+    in short chunks so the sliders still answer.
+  - [ ] The live graph on the web page (Claude).
+  - [ ] Maybe a faster UART: `g_uart_clks_per_bit` 107 (~921 600 baud).
 - **Pmod rotary encoder (added 2026-11-29; the user has one).** Turn a
   knob to change effect settings on the board, without the PC. New ideas:
   quadrature decoding (two signals 90° apart; the order of their edges
@@ -370,8 +381,16 @@ its testbench are done; `hum_notch` is first in top's chain with its mux;
 docs/uart.md have it too. Built (timing met) and in the pedal's flash:
 **the board runs version 9.** Both ear tests done 2026-12-29, and the
 1.33 ms attack is top's default, built and in the flash. All merged into
-main: every effect in the spec is done. **Next: pick a bigger one (step 6,
-or the real-time spectrum on the Later list).**
+main: every effect in the spec is done.
+
+**Where it stopped (2026-12-29, end of session, Vivado PC): the real-time
+spectrum, branch `spectrum`** (plan: the Later list at the top). The maths
+is done (`model/spectrum.py`) and tried on real sound; no VHDL yet.
+**Next: the capture block, `sample_capture` (user):** wait for `start`,
+store the next 4096 valid samples (16 bits) in Block RAM, raise `done`;
+the UART side reads the RAM. Claude explains it, gives a skeleton and
+writes the testbench. Also open: the notch's drops measured again through
+WDM-KS, when the USB adapter next feeds the pedal.
 
 **Before that (2026-12-27, Vivado PC): the attack register, step 4
 below.** Two branches pushed, neither merged:
@@ -491,9 +510,27 @@ below.** Two branches pushed, neither merged:
      slightly quieter (the model: 4 dB), so the notch is in the audio. Not
      the preamp (its low cuts are at 5 .. 7 Hz). Likely: the speaker plays
      little at 50 Hz, the hum was small to start with (4.5 mV at J3 against
-     a 551 mV strum) and pickup noise is mostly higher harmonics. Not
-     measured: the real-time spectrum (Later list) would show it. **Kept as
-     it is, off at power-up**; no VHDL change.
+     a 551 mV strum).
+     **Guitar noise measured 2026-12-29** (preamp on, strings held, WDM-KS,
+     out_gain 3, one 8 s recording each; an earlier pair was dropped, the
+     preamp may have been off). dBFS at the adapter, volume up / down:
+     50 Hz -72 / -64, 150 Hz -86 / -76, 250 Hz -85 / -77, 350 Hz -86 / -78
+     (adapter alone: -82 .. -78 at 50 Hz, about -88 for the others). Mostly
+     50 Hz, some 65 .. 70 dB under a strum. **Louder with the volume at 0,
+     so mostly not the pickups:** it gets in after the volume knob (lead,
+     grounds, preamp or its supply; not found which). The notch reaches
+     most of it, but 50 Hz that quiet is hard to hear.
+     ![guitar noise](img/guitar_noise.png)
+     **The notch itself, measured** (tones
+     through the USB adapter loop, `model/spectrum.py`, two runs): 50 Hz
+     -35 / -34 dB, 100 Hz -46 / -45 dB, 150 Hz -47 / -55 dB; 440 Hz and
+     1 kHz changed by 0.3 .. 2.1 dB, about the loop's own scatter (two
+     recordings with the notch off differ by up to 1.6 dB).
+     **Treat the drops as rough:** recorded through shared WASAPI, whose
+     mic processing hides quiet sounds, so the real ones may be smaller
+     (`hum_notch_tb`: 32 dB). To repeat through WDM-KS.
+     ![hum notch bench](img/hum_notch_bench.png)
+     **Kept as it is, off at power-up**; no VHDL change.
 6. **Then a bigger one** (see "Priorities: Later" at the top): the
    variable tone cutoff (coefficient ROM, or CORDIC + divider: maths in
    hardware) or the **looper** (the user wants one: DDR3 through the MIG
@@ -1644,6 +1681,9 @@ Pmod I2S2 to be bought. Guitar peak level not measured yet (scope, ×10 probe).
 
 ## How the user learns best
 
+- **The VHDL is what they want to write (2026-12-29).** They are less
+  interested in the Python: Claude writes it, the DSP parts too, and
+  explains what was done. The VHDL stays theirs, step by step.
 - Short steps, one question at a time; check understanding before moving on.
 - Recurring slips: off-by-one in bit ranges (N bits = `N-1 downto 0`) and
   in counts (N bits hold up to 2^N − 1; count 0..N−1 for N items), unit
