@@ -93,8 +93,8 @@
 --                the drive gain and the soft clip take the gate mux's
 --                output too, not i2s_rx's.
 --              11 compressor: all switches '0' (dry), threshold -40 dBFS,
---                ratio 8:1, make-up +3 dB, attack shift 6 (c_comp_*:
---                registers -6803, 57344, 510 and 6, through top's dB ->
+--                ratio 8:1, make-up +3 dB, attack shift 5 (c_comp_*:
+--                registers -6803, 57344, 510 and 5, through top's dB ->
 --                log2 units and ratio
 --                -> slope conversions; not top's defaults, so a missed
 --                conversion shows). The PC turns it on: control 0x0280
@@ -121,7 +121,7 @@
 --              top's generics x 2**15 (27525, 6554, 8192), the gate's
 --              top's dBFS and ms converted (20972, 68), and the
 --              compressor's top's dB and ratio converted (-6803, 57344,
---              510) and its attack shift (6).
+--              510) and its attack shift (5).
 --              SW2 and SW3 are '0' in the other modes, so those still check
 --              exact output.
 --   ADC model  CS5343 on ad_mclk / ad_lrck / ad_sclk / ad_sdout: drives sdout
@@ -259,7 +259,7 @@ architecture sim of top_tb is
     constant c_comp_th_q     : integer := -6803;                         -- -40 / 6.0206 x 1024 = -6803.3, rounded (threshold_reg)
     constant c_comp_slope_q  : integer := 57344;                         -- (1 - 1/8) x 65536 (slope_reg)
     constant c_comp_mk_q     : integer := 510;                           -- 3 / 6.0206 x 1024 = 510.2, rounded (makeup_reg)
-    constant c_comp_attack   : natural := 6;                             -- compressor attack shift, 1.3 ms (not the default 8)
+    constant c_comp_attack   : natural := 5;                             -- compressor attack shift, 0.67 ms (not top's default 6, nor ctrl_regs' 8)
 
     -- The reverb's comb and all-pass lengths (reverb_stage's constants).
 

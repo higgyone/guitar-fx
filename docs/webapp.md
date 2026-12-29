@@ -552,6 +552,23 @@ for a name), **Delete** (asks to be sure; greyed out for built-ins). The
 loaded preset's name is shown until a setting is changed by hand, then
 "(changed)". **Decided 2026-12-15: as proposed.**
 
+**Default (added 2026-12-29, user's request)**
+
+The drop-down's first entry, "Default (power-on)": **Load** puts
+every setting back to its power-on value and turns every effect off, with
+PC control left on. Unlike a preset it resets `out_gain` too.
+
+```
+POST   /api/defaults              every setting to its default, reply with the status
+```
+
+- Built in, not in `presets.json`: Delete is greyed out for it, and no
+  preset can have its name (Q10.9 allows no brackets).
+- The values are `fx.DEFAULTS`, a copy of top's generics:
+  `test_defaults_match_top` reads `rtl/top.vhd` and fails if they differ.
+  A bitstream built before a default changed still powers up with the old
+  one (the attack: 5.33 ms until the build after 2026-12-29).
+
 **Built 2026-12-15 (Claude, branch `webapp-presets`)**
 
 - `server.py`: the five endpoints above. `PRESET_BITS` / `PRESET_SETTINGS`

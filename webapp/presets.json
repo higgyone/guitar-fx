@@ -48,6 +48,7 @@
         "comp_threshold": "-24.5",
         "comp_ratio": "4.1",
         "comp_makeup": "6.9",
+        "comp_attack": "1.33",
         "drive_gain": "2.0000",
         "threshold": "0.1250",
         "tremolo_depth": "0.50",

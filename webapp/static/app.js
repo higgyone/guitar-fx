@@ -178,7 +178,7 @@ const EFFECTS = [
         liveBit: null,
         settings: ["out_gain"],
         help: {
-            about: "The level out to the PC or amp, after every effect. Not saved in presets.",
+            about: "The level out to the PC or amp, after every effect. Not saved in presets; Default resets it.",
             settings: {
                 out_gain: "0 .. 1. Kept low at start-up, so nothing is too loud.",
             },
@@ -891,6 +891,10 @@ async function loadRegisters() {
 // The preset loaded (or saved) last, as the server spells it; null = none.
 let currentPreset = null;
 let presetChanged = false; // moved anything by hand since?
+// The drop-down's first entry: every setting back to its power-on value
+// (POST /api/defaults). Built in, not a preset: no Delete. The brackets
+// can't be in a preset's name (Q10.9), so no preset can be called this.
+const DEFAULT_LABEL = "Default (power-on)";
 let presetNames = null; // null until the first GET /api/presets has worked
 
 // Show the loaded preset's name, and whether it has been changed since.
@@ -914,11 +918,12 @@ function markPresetChanged() {
 // Grey out the bar's buttons while one of them is waiting for the server,
 // so a second press can't land in the middle.
 function presetButtonsBusy(busy) {
-    const empty = presetNames === null || presetNames.length === 0;
-    document.getElementById("preset-select").disabled = busy || empty;
-    document.getElementById("preset-load").disabled = busy || empty;
-    document.getElementById("preset-delete").disabled = busy || empty;
-    document.getElementById("preset-save").disabled = busy || presetNames === null;
+    const off = busy || presetNames === null;
+    const select = document.getElementById("preset-select");
+    select.disabled = off;
+    document.getElementById("preset-load").disabled = off;
+    document.getElementById("preset-delete").disabled = off || select.value === DEFAULT_LABEL;
+    document.getElementById("preset-save").disabled = off;
 }
 
 // Fill the drop-down from GET /api/presets, keeping the choice (or picking
@@ -931,7 +936,7 @@ async function loadPresetNames(choose) {
     presetNames = result.body;
     const select = document.getElementById("preset-select");
     const keep = choose || select.value;
-    select.replaceChildren(...presetNames.map((name) => makeElement("option", name)));
+    select.replaceChildren(...[DEFAULT_LABEL, ...presetNames].map((name) => makeElement("option", name)));
     if (presetNames.includes(keep)) {
         select.value = keep;
     }
@@ -944,10 +949,35 @@ function presetUrl(name) {
     return `/api/presets/${encodeURIComponent(name)}`;
 }
 
+// Default: every setting back to its power-on value, every effect off.
+async function loadDefaults() {
+    const action = document.getElementById("page-action");
+    presetButtonsBusy(true);
+    const result = await askServer("/api/defaults", { method: "POST" });
+    presetButtonsBusy(false);
+    if (!result.ok) {
+        action.textContent = `Going back to the defaults FAILED: ${result.error}`;
+        return;
+    }
+    showStatus(result.body);
+    currentPreset = DEFAULT_LABEL;
+    presetChanged = false;
+    showPresetState();
+    let note = "";
+    if (result.body.not_on_board.length > 0) {
+        note = ` Not on this board (skipped): ${result.body.not_on_board.map(pretty).join(", ")}.`;
+    }
+    action.textContent = `Every setting is back to its default (output level too) and every effect is off.${note}`;
+}
+
 // Load: write the chosen preset to the board; the reply is a full status,
 // so the page redraws at once (Q10.7).
 async function loadPreset() {
     const name = document.getElementById("preset-select").value;
+    if (name === DEFAULT_LABEL) {
+        await loadDefaults();
+        return;
+    }
     const action = document.getElementById("page-action");
     presetButtonsBusy(true);
     const result = await askServer(`${presetUrl(name)}/load`, { method: "POST" });
@@ -977,7 +1007,8 @@ async function loadPreset() {
 // "hall" are the same name).
 async function savePreset() {
     const action = document.getElementById("page-action");
-    const typed = window.prompt("Save the sound on the board now as:", currentPreset || "");
+    const suggested = currentPreset === null || currentPreset === DEFAULT_LABEL ? "" : currentPreset;
+    const typed = window.prompt("Save the sound on the board now as:", suggested);
     if (typed === null) {
         return; // Cancel
     }
@@ -1072,6 +1103,8 @@ function setUpPcInfo() {
 }
 
 function setUpPresets() {
+    // Delete is greyed out while Default is chosen.
+    document.getElementById("preset-select").addEventListener("change", () => presetButtonsBusy(false));
     document.getElementById("preset-load").addEventListener("click", loadPreset);
     document.getElementById("preset-save").addEventListener("click", savePreset);
     document.getElementById("preset-delete").addEventListener("click", deletePreset);

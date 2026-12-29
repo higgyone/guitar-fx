@@ -34,6 +34,7 @@ Endpoints (docs/webapp.md section 4):
     PUT    /api/presets/{name}       save what the board holds now under this name
     POST   /api/presets/{name}/load  write a preset to the board; replies as /api/status
     DELETE /api/presets/{name}       delete one
+    POST   /api/defaults             every setting to its power-on value, every effect off
     WebSocket /ws                    the status, pushed as it changes (section 11)
 
 Values go out as a number + unit, rounded to fx.FORMATS' decimal places
@@ -996,15 +997,63 @@ def save_preset(name: str) -> dict:
     return preset
 
 
+def write_sound(raws: dict[str, int], effects: dict[str, bool]) -> list[str]:
+    """Write settings, then the effect switches, in one go (Q10.6).
+
+    In one "with board()", so the page's status poll can't read a
+    half-loaded sound: the settings first, the control register last (the
+    effects go on with their new settings already in place), with PC
+    control on.
+
+    Args:
+        raws: {setting: 16-bit value}, written in this order.
+        effects: {bit: on}; an effect bit that isn't here keeps its state.
+
+    Returns:
+        The settings this board doesn't have (an older bitstream): skipped.
+    """
+    skipped: list[str] = []
+    with board() as p:
+        for setting, raw in raws.items():
+            try:
+                write_register(p, fx.REGISTERS[setting].addr, raw)
+            except fx.NakError:
+                skipped.append(setting)
+        reg = fx.REGISTERS["control"].addr
+        control = fx.read_reg(p, reg)
+        for bit in PRESET_BITS:
+            if bit in effects:
+                mask = 1 << fx.CONTROL_BITS[bit]
+                control = control | mask if effects[bit] else control & ~mask
+        write_register(p, reg, control | 1 << fx.CONTROL_BITS["pc_control"])
+    return skipped
+
+
+@app.post("/api/defaults")
+def load_defaults() -> dict:
+    """Put every setting back to its power-on value, with every effect off.
+
+    The values are fx.DEFAULTS (top's generics). Unlike a preset this
+    includes out_gain. PC control stays on, so the page keeps working. The
+    page's "Default" in the preset list; not a preset, so it can't be
+    deleted or saved over (docs/webapp.md section 10).
+
+    Returns:
+        What GET /api/status returns, plus "not_on_board": [settings this
+        board doesn't have, skipped].
+    """
+    raws = {name: fx.to_raw(fx.REGISTERS[name].fmt, text) for name, text in fx.DEFAULTS.items()}
+    skipped = write_sound(raws, dict.fromkeys(PRESET_BITS, False))
+    return {"not_on_board": skipped, **get_status()}
+
+
 @app.post("/api/presets/{name}/load")
 def load_preset(name: str) -> dict:
     """Write a preset to the board, then read everything back (Q10.6, Q10.7).
 
     Every value is converted (fx.to_raw) before the board is touched, so a
-    bad value in the file stops the load with nothing changed. Then, in one
-    "with board()", so the page's status poll can't read a half-loaded
-    sound: the settings first, the control register last (the effects go
-    on with their new settings already in place), with PC control on.
+    bad value in the file stops the load with nothing changed. Then
+    write_sound: the settings first, the effect switches last.
 
     Q10.3: a setting the preset doesn't have (saved before it existed) is
     left as the board has it; one the board doesn't have (an older
@@ -1050,19 +1099,7 @@ def load_preset(name: str) -> dict:
     not_in_preset = [s for s in PRESET_SETTINGS if s not in settings]
     not_in_preset += [bit for bit in PRESET_BITS if bit not in effects]
 
-    with board() as p:
-        for setting, raw in raws.items():
-            try:
-                write_register(p, fx.REGISTERS[setting].addr, raw)
-            except fx.NakError:
-                not_on_board.append(setting)  # this bitstream doesn't have it
-        reg = fx.REGISTERS["control"].addr
-        control = fx.read_reg(p, reg)  # effects not in the preset keep their state
-        for bit in PRESET_BITS:
-            if bit in effects:
-                mask = 1 << fx.CONTROL_BITS[bit]
-                control = control | mask if effects[bit] else control & ~mask
-        write_register(p, reg, control | 1 << fx.CONTROL_BITS["pc_control"])
+    not_on_board += write_sound(raws, effects)
     return {
         "preset": preset["name"],
         "not_in_preset": not_in_preset,

@@ -194,6 +194,35 @@ SETTINGS = [
     "reverb_mix",
 ]
 
+# What every setting is at power-up, in its unit as to_raw takes it: top's
+# generics (rtl/top.vhd), so change both together (a web app test compares
+# them). out_gain first: writing them in this order goes quiet before
+# anything else changes. Used by the web app's "Default".
+DEFAULTS = {
+    "out_gain": "0.03125",  # 1/32: quiet
+    "gate_threshold": "-60.0",
+    "gate_fade": "48.8",
+    "comp_threshold": "-24.5",
+    "comp_ratio": "4.1",
+    "comp_makeup": "6.9",
+    "comp_attack": "1.33",
+    "drive_gain": "2.0",
+    "threshold": "0.125",
+    "tremolo_depth": "0.5",
+    "tremolo_rate": "5.0",
+    "mod_rate": "0.25",
+    "mod_base": "1.0",
+    "mod_depth": "5.0",
+    "mod_feedback": "0.5",
+    "mod_mix": "0.5",
+    "delay_time": "250.0",
+    "delay_feedback": "0.5",
+    "delay_mix": "0.5",
+    "reverb_feedback": "0.84",
+    "reverb_damp": "0.2",
+    "reverb_mix": "0.25",
+}
+
 # Read-only values that change all the time (not settings: no slider, not in
 # a preset): fx.py status prints them after the settings, the web app polls
 # them with the live bits and draws them as meters.

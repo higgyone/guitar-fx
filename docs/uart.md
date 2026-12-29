@@ -606,7 +606,8 @@ One more compressor setting; `g_version` = 8. By ear (2026-12-18) the fixed
   clamped value.
 - **0x1B and up are not used** (NAK).
 - **Default in top:** `g_comp_attack_shift` (natural, 4 .. 8), passed on as
-  it is.
+  it is; 6 (1.33 ms) since 2026-12-29, by ear. The 8 above is
+  `ctrl_regs`' own, used only if top passes nothing.
 - **fx.py:** `write comp_attack 1.3` (ms) sends the nearest of the five, 6,
   and reads back 1.33 ms; it refuses below 0.24 and above 7.5 ms. With a
   version 7 bitstream `status` stops at `comp_attack` (NAK); the web app

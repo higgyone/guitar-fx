@@ -217,7 +217,8 @@
 -- threshold_reg, slope_reg and makeup_reg in the model (and fx.py).
 -- g_comp_attack_shift (natural, 4 .. 8) is the power-up compressor attack,
 -- register 0x1A, passed on as it is: the envelope closes 1/2**n of the gap
--- per sample (4 = 0.33 ms, 6 = 1.3 ms, default 8 = 5.3 ms).
+-- per sample (4 = 0.33 ms, 8 = 5.3 ms). Default 6 = 1.33 ms, set by ear: softens the
+-- pick click, which the delay would repeat.
 --
 -- Test tone: g_test_tone = true sends tone_gen's 1 kHz, -20 dBFS sine
 -- straight to i2s_tx instead of the audio path, to check the DAC and line
@@ -282,7 +283,7 @@ entity top is
         g_comp_threshold_dbfs : real                                  := -24.5;   -- compress above this, dBFS (-192 .. 0)
         g_comp_ratio          : real                                  := 4.1;     -- 4:1; 1.0 = none, 1000.0 = limiter
         g_comp_makeup_db      : real                                  := 6.9;     -- turn back up after, dB (0 .. +24)
-        g_comp_attack_shift   : natural range 4 to 8                  := 8        -- compressor attack: 4 = 0.33 ms, 8 = 5.3 ms
+        g_comp_attack_shift   : natural range 4 to 8                  := 6        -- compressor attack: 4 = 0.33 ms, 8 = 5.3 ms
     );
     port (
         clk100mhz     : in    std_logic; -- 100 MHz board clock (E3)

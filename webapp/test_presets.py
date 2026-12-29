@@ -14,6 +14,7 @@ Written by Claude (test plumbing, as CLAUDE.md allows testbenches).
 """
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -351,6 +352,90 @@ def test_delete() -> None:
     assert reply.json() == {"deleted": "Two"}
     assert client.get("/api/presets").json() == ["One", "Three"]
     assert client.get("/api/presets/Two").status_code == 404
+
+
+# --- Default (every setting back to its power-on value) ----------------------
+
+
+def top_generic(text: str, name: str) -> float:
+    """Read one generic's default from rtl/top.vhd.
+
+    Args:
+        text: the file.
+        name: the generic, e.g. "g_delay_ms".
+
+    Returns:
+        Its value; VHDL's 2 ** n is the same in Python.
+    """
+    found = re.search(rf"^\s*{name}\s*:[^:]*:=\s*([-0-9.* ]+?)\s*(;|--|$)", text, re.MULTILINE)
+    assert found, name
+    base, _, power = found[1].partition("**")
+    return float(base) ** int(power) if power else float(base)
+
+
+def test_defaults_match_top() -> None:
+    """fx.DEFAULTS is what top.vhd powers up with: every setting, same register value."""
+    text = (Path(__file__).parents[1] / "rtl" / "top.vhd").read_text(encoding="utf-8")
+    fx = server.fx
+    in_units = {
+        "tremolo_rate": "g_tremolo_rate_hz",
+        "tremolo_depth": "g_tremolo_depth",
+        "delay_time": "g_delay_ms",
+        "delay_feedback": "g_delay_feedback",
+        "delay_mix": "g_delay_mix",
+        "mod_rate": "g_mod_rate_hz",
+        "mod_base": "g_mod_base_ms",
+        "mod_depth": "g_mod_depth_ms",
+        "mod_feedback": "g_mod_feedback",
+        "mod_mix": "g_mod_mix",
+        "reverb_feedback": "g_reverb_feedback",
+        "reverb_damp": "g_reverb_damp",
+        "reverb_mix": "g_reverb_mix",
+        "gate_threshold": "g_gate_threshold_dbfs",
+        "gate_fade": "g_gate_fade_ms",
+        "comp_threshold": "g_comp_threshold_dbfs",
+        "comp_ratio": "g_comp_ratio",
+        "comp_makeup": "g_comp_makeup_db",
+    }
+    expected = {
+        name: fx.to_raw(fx.REGISTERS[name].fmt, str(top_generic(text, generic)))
+        for name, generic in in_units.items()
+    }
+    expected["out_gain"] = round(top_generic(text, "g_gain")) >> 2  # Q3.15 -> Q3.13
+    expected["drive_gain"] = round(top_generic(text, "g_drive_gain")) >> 2
+    expected["threshold"] = round(top_generic(text, "g_threshold")) >> 7  # Q0.23 -> Q0.16
+    expected["comp_attack"] = round(top_generic(text, "g_comp_attack_shift"))
+    assert set(fx.DEFAULTS) == set(fx.SETTINGS)
+    raws = {name: fx.to_raw(fx.REGISTERS[name].fmt, text) for name, text in fx.DEFAULTS.items()}
+    assert raws == expected
+
+
+def test_defaults_put_everything_back() -> None:
+    """Every setting (out_gain too) back to its default, every effect off, PC control on."""
+    for bit in server.fx.CONTROL_BITS:
+        switch(bit, True)
+    changed = {"out_gain": "0.02", "delay_time": "300", "comp_attack": "0.33", "reverb_mix": "0.5"}
+    for name, value in changed.items():
+        put(name, value)
+
+    reply = client.post("/api/defaults")
+    assert reply.status_code == 200, reply.text
+    body = reply.json()
+    assert body["not_on_board"] == []
+    for name, text in server.fx.DEFAULTS.items():
+        raw = server.fx.to_raw(server.fx.REGISTERS[name].fmt, text)
+        assert body["settings"][name]["raw"] == raw, name
+    assert [bit for bit, on in body["control"].items() if on] == ["pc_control"]
+    assert client.get("/api/presets").json() == []  # not a preset: nothing saved
+
+
+def test_defaults_on_an_older_board(fake: FakeFpga) -> None:
+    """A setting the board doesn't have is skipped and listed; the rest go back."""
+    del fake.regs[server.fx.REGISTERS["comp_attack"].addr]
+    put("delay_time", "300")
+    body = client.post("/api/defaults").json()
+    assert body["not_on_board"] == ["comp_attack"]
+    assert body["settings"]["delay_time"]["value"] == 250.0
 
 
 # --- The committed starter presets -------------------------------------------

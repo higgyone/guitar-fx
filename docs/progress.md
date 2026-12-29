@@ -30,6 +30,19 @@ every session (either PC); update it at the end.**
   stream). Controls: record / play / overdub / clear on a button or the
   UART. Do it after the block-RAM delay (effect #5), which teaches the
   circular buffer first.
+- [ ] **Real-time spectrum of the output (added 2026-12-29, user's
+  request).** A live graph of level against frequency, e.g. to see the hum
+  at 50 / 100 / 150 Hz drop with the notch, or the harmonics the distortion
+  adds. The raw audio doesn't fit the UART: 48 kHz x 24 bits is 144 kB/s,
+  115 200 baud carries 11.5 kB/s. Options, simplest first: (1) no VHDL:
+  record the line out with the PC's sound card and do the FFT in the web
+  app or Python; (2) the FPGA stores a block of output samples in Block
+  RAM, the PC reads it over the UART and does the FFT (4096 samples: 11.7
+  Hz per bin, ~2 of the 5.5 free RAMB36, ~0.7 s a block at 16 bits, so a
+  faster baud rate would help); (3) the FFT in the FPGA, sending only the
+  levels: the most to learn (butterflies, twiddle ROM, windowing, block
+  scaling), and it needs Block RAM and DSPs. To decide: which option, and
+  whether to show the input too (before / after).
 - **Pmod rotary encoder (added 2026-11-29; the user has one).** Turn a
   knob to change effect settings on the board, without the PC. New ideas:
   quadrature decoding (two signals 90° apart; the order of their edges
@@ -355,8 +368,9 @@ its testbench are done; `hum_notch` is first in top's chain with its mux;
 `fx_notch` is connected in top, so the PC can switch the notch on; all 13
 `top_tb` modes pass (12 is the hum notch). `fx.py`, the web app and
 docs/uart.md have it too. Built (timing met) and in the pedal's flash:
-**the board runs version 9.** **Next, with the guitar: listen to the hum
-notch (step 5) and set the attack by ear (step 4).** Version 9 has both.
+**the board runs version 9.** Both ear tests done 2026-12-29, and the
+1.33 ms attack is top's default. **Next: build and program (step 4), then
+merge into main.**
 
 **Before that (2026-12-27, Vivado PC): the attack register, step 4
 below.** Two branches pushed, neither merged:
@@ -422,9 +436,16 @@ below.** Two branches pushed, neither merged:
      for the real board's speed), fixed, and that file passes on the board.
      After programming the flash, press PROG: until then the FPGA runs
      Vivado's flash helper and the UART doesn't answer.
-   - [ ] Set the attack by ear (start at 6, 1.33 ms; compressor and delay
-     on; check low notes for roughness). Then make it the default in top
-     and add it to the presets, then merge both branches into main.
+   - [x] Set by ear (user, 2026-12-29): **1.33 ms, shift 6**.
+   - [x] top's default (user, 2026-12-29; all 13 `top_tb` modes pass, now
+     with shift 5) and in the "Gate and compressor" preset, the only one
+     that turns the compressor on.
+   - [x] Web app: "Default (power-on)" first in the preset list (Claude, at
+     the user's request, 2026-12-29): every setting back to `fx.DEFAULTS`,
+     every effect off. Change `fx.DEFAULTS` with top's generics: a test
+     compares them. Not tried on the board yet.
+   - [ ] Build and program (until then the board powers up at 5.33 ms),
+     then merge the three branches into main (`hum-notch` holds them all).
 5. **Hum notch** (spec section 6, "opt": the last effect on the spec's
    list): IIR notches at 50 Hz and harmonics, cascaded biquads. Reuses the
    tone filter's biquad; the new ideas are a notch's pole / zero placement
@@ -461,9 +482,13 @@ below.** Two branches pushed, neither merged:
    - [x] On the board (2026-12-28, in the flash): version 9; the notch goes
      on only with PC control, apart from the gate and compressor bits. Web
      app tests with `--board COM4`: 166 passed, 48 skipped (fake only).
-   - [ ] By ear: does the hum drop, with and without the distortion? Do
-     low G and open D sound weak (4 dB and 2 dB down)? If so, a narrower
-     notch (`g_width_hz`).
+   - [x] By ear (user, 2026-12-29): no noticeable change in the hum; low G
+     slightly quieter (the model: 4 dB), so the notch is in the audio. Not
+     the preamp (its low cuts are at 5 .. 7 Hz). Likely: the speaker plays
+     little at 50 Hz, the hum was small to start with (4.5 mV at J3 against
+     a 551 mV strum) and pickup noise is mostly higher harmonics. Not
+     measured: the real-time spectrum (Later list) would show it. **Kept as
+     it is, off at power-up**; no VHDL change.
 6. **Then a bigger one** (see "Priorities: Later" at the top): the
    variable tone cutoff (coefficient ROM, or CORDIC + divider: maths in
    hardware) or the **looper** (the user wants one: DDR3 through the MIG
