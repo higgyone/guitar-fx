@@ -313,7 +313,7 @@ webapp -v`.
 **Keeping the fake honest (2026-12-06).** The tests only prove the server
 agrees with `fake_fpga.py`; a change to `ctrl_regs` not copied into the
 fake would pass every test. Two guards:
-- `fx.EXPECTED_VERSION` (6 since the noise gate): the ctrl_regs version fx.py is written for.
+- `fx.EXPECTED_VERSION` (9 since the hum notch): the ctrl_regs version fx.py is written for.
   The server checks the board's register 0x7F at start-up and prints a
   loud warning if they differ; `/api/status` returns `version_ok` and the
   page shows the warning. `test_version_matches_fx` fails on the fake if
@@ -551,6 +551,23 @@ control switch:** a drop-down of names, **Load**, **Save as...** (asks
 for a name), **Delete** (asks to be sure; greyed out for built-ins). The
 loaded preset's name is shown until a setting is changed by hand, then
 "(changed)". **Decided 2026-12-15: as proposed.**
+
+**Default (added 2026-12-29, user's request)**
+
+The drop-down's first entry, "Default (power-on)": **Load** puts
+every setting back to its power-on value and turns every effect off, with
+PC control left on. Unlike a preset it resets `out_gain` too.
+
+```
+POST   /api/defaults              every setting to its default, reply with the status
+```
+
+- Built in, not in `presets.json`: Delete is greyed out for it, and no
+  preset can have its name (Q10.9 allows no brackets).
+- The values are `fx.DEFAULTS`, a copy of top's generics:
+  `test_defaults_match_top` reads `rtl/top.vhd` and fails if they differ.
+  A bitstream built before a default changed still powers up with the old
+  one. On the board 2026-12-29: all 22 power-on settings equal them.
 
 **Built 2026-12-15 (Claude, branch `webapp-presets`)**
 

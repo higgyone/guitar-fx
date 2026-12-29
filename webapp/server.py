@@ -34,6 +34,7 @@ Endpoints (docs/webapp.md section 4):
     PUT    /api/presets/{name}       save what the board holds now under this name
     POST   /api/presets/{name}/load  write a preset to the board; replies as /api/status
     DELETE /api/presets/{name}       delete one
+    POST   /api/defaults             every setting to its power-on value, every effect off
     WebSocket /ws                    the status, pushed as it changes (section 11)
 
 Values go out as a number + unit, rounded to fx.FORMATS' decimal places
@@ -101,6 +102,7 @@ SLIDERS = {
     "comp_threshold": (-60.0, -6.0, 0.5),
     "comp_ratio": (1.0, 20.0, 0.1),  # 1 = none, 4 = gentle, 20 = almost a limiter
     "comp_makeup": (0.0, 24.0, 0.1),  # dB; fx.py takes up to 24.07 (12 bits)
+    "comp_attack": (0.33, 5.33, 0.01),  # ms; only five settings exist: see SLIDER_STOPS
     "out_gain": (0.0, 1.0, 0.001),  # small on purpose: the output is often turned well down
     "drive_gain": (0.0, 3.99, 0.01),  # Q3.13 tops out just under 4.0
     "threshold": (0.0, 0.99, 0.001),  # just under 1.0
@@ -117,6 +119,18 @@ SLIDERS = {
     "reverb_feedback": (0.0, 0.98, 0.01),  # fx.py refuses above 0.98 (the FPGA clamps there)
     "reverb_damp": (0.0, 0.4, 0.01),  # fx.py refuses above 0.4 (the FPGA clamps there)
     "reverb_mix": (0.0, 1.0, 0.01),
+}
+
+# Settings that can only take a few values: the page's slider moves from one
+# stop to the next, evenly spaced, instead of through min .. max in steps.
+# In the setting's unit, as shown, lowest first; the first and last are the
+# SLIDERS ends (a test checks it).
+SLIDER_STOPS = {
+    # 0.33, 0.67, 1.33, 2.67, 5.33 ms: the attack is 2**n samples, n = 4 .. 8
+    "comp_attack": [
+        round(fx.comp_attack_to_ms(shift), fx.FORMATS["comp_ms"].decimals)
+        for shift in range(fx.COMP_ATTACK_MIN, fx.COMP_ATTACK_MAX + 1)
+    ],
 }
 
 # Decimal places the page shows, where fewer than fx.FORMATS' are enough:
@@ -548,7 +562,8 @@ def list_registers() -> list[dict]:
         One entry per register: name, number, format, read_only, unit,
         decimals (fx.FORMATS' places, so the page's number box shows 3.00,
         not 3, as the label does), and slider ({"min", "max", "step"} in the
-        unit; null if the page has no slider for it).
+        unit, plus "stops": [values] if it only takes a few (SLIDER_STOPS);
+        null if the page has no slider for it).
     """
     registers = []
     for name, register in fx.REGISTERS.items():
@@ -556,6 +571,8 @@ def list_registers() -> list[dict]:
         if name in SLIDERS:
             low, high, step = SLIDERS[name]
             slider = {"min": low, "max": high, "step": step}
+            if name in SLIDER_STOPS:
+                slider["stops"] = SLIDER_STOPS[name]
         registers.append(
             {
                 "name": name,
@@ -980,15 +997,63 @@ def save_preset(name: str) -> dict:
     return preset
 
 
+def write_sound(raws: dict[str, int], effects: dict[str, bool]) -> list[str]:
+    """Write settings, then the effect switches, in one go (Q10.6).
+
+    In one "with board()", so the page's status poll can't read a
+    half-loaded sound: the settings first, the control register last (the
+    effects go on with their new settings already in place), with PC
+    control on.
+
+    Args:
+        raws: {setting: 16-bit value}, written in this order.
+        effects: {bit: on}; an effect bit that isn't here keeps its state.
+
+    Returns:
+        The settings this board doesn't have (an older bitstream): skipped.
+    """
+    skipped: list[str] = []
+    with board() as p:
+        for setting, raw in raws.items():
+            try:
+                write_register(p, fx.REGISTERS[setting].addr, raw)
+            except fx.NakError:
+                skipped.append(setting)
+        reg = fx.REGISTERS["control"].addr
+        control = fx.read_reg(p, reg)
+        for bit in PRESET_BITS:
+            if bit in effects:
+                mask = 1 << fx.CONTROL_BITS[bit]
+                control = control | mask if effects[bit] else control & ~mask
+        write_register(p, reg, control | 1 << fx.CONTROL_BITS["pc_control"])
+    return skipped
+
+
+@app.post("/api/defaults")
+def load_defaults() -> dict:
+    """Put every setting back to its power-on value, with every effect off.
+
+    The values are fx.DEFAULTS (top's generics). Unlike a preset this
+    includes out_gain. PC control stays on, so the page keeps working. The
+    page's "Default" in the preset list; not a preset, so it can't be
+    deleted or saved over (docs/webapp.md section 10).
+
+    Returns:
+        What GET /api/status returns, plus "not_on_board": [settings this
+        board doesn't have, skipped].
+    """
+    raws = {name: fx.to_raw(fx.REGISTERS[name].fmt, text) for name, text in fx.DEFAULTS.items()}
+    skipped = write_sound(raws, dict.fromkeys(PRESET_BITS, False))
+    return {"not_on_board": skipped, **get_status()}
+
+
 @app.post("/api/presets/{name}/load")
 def load_preset(name: str) -> dict:
     """Write a preset to the board, then read everything back (Q10.6, Q10.7).
 
     Every value is converted (fx.to_raw) before the board is touched, so a
-    bad value in the file stops the load with nothing changed. Then, in one
-    "with board()", so the page's status poll can't read a half-loaded
-    sound: the settings first, the control register last (the effects go
-    on with their new settings already in place), with PC control on.
+    bad value in the file stops the load with nothing changed. Then
+    write_sound: the settings first, the effect switches last.
 
     Q10.3: a setting the preset doesn't have (saved before it existed) is
     left as the board has it; one the board doesn't have (an older
@@ -1034,19 +1099,7 @@ def load_preset(name: str) -> dict:
     not_in_preset = [s for s in PRESET_SETTINGS if s not in settings]
     not_in_preset += [bit for bit in PRESET_BITS if bit not in effects]
 
-    with board() as p:
-        for setting, raw in raws.items():
-            try:
-                write_register(p, fx.REGISTERS[setting].addr, raw)
-            except fx.NakError:
-                not_on_board.append(setting)  # this bitstream doesn't have it
-        reg = fx.REGISTERS["control"].addr
-        control = fx.read_reg(p, reg)  # effects not in the preset keep their state
-        for bit in PRESET_BITS:
-            if bit in effects:
-                mask = 1 << fx.CONTROL_BITS[bit]
-                control = control | mask if effects[bit] else control & ~mask
-        write_register(p, reg, control | 1 << fx.CONTROL_BITS["pc_control"])
+    not_on_board += write_sound(raws, effects)
     return {
         "preset": preset["name"],
         "not_in_preset": not_in_preset,

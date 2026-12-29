@@ -30,6 +30,19 @@ every session (either PC); update it at the end.**
   stream). Controls: record / play / overdub / clear on a button or the
   UART. Do it after the block-RAM delay (effect #5), which teaches the
   circular buffer first.
+- [ ] **Real-time spectrum of the output (added 2026-12-29, user's
+  request).** A live graph of level against frequency, e.g. to see the hum
+  at 50 / 100 / 150 Hz drop with the notch, or the harmonics the distortion
+  adds. The raw audio doesn't fit the UART: 48 kHz x 24 bits is 144 kB/s,
+  115 200 baud carries 11.5 kB/s. Options, simplest first: (1) no VHDL:
+  record the line out with the PC's sound card and do the FFT in the web
+  app or Python; (2) the FPGA stores a block of output samples in Block
+  RAM, the PC reads it over the UART and does the FFT (4096 samples: 11.7
+  Hz per bin, ~2 of the 5.5 free RAMB36, ~0.7 s a block at 16 bits, so a
+  faster baud rate would help); (3) the FFT in the FPGA, sending only the
+  levels: the most to learn (butterflies, twiddle ROM, windowing, block
+  scaling), and it needs Block RAM and DSPs. To decide: which option, and
+  whether to show the input too (before / after).
 - **Pmod rotary encoder (added 2026-11-29; the user has one).** Turn a
   knob to change effect settings on the board, without the PC. New ideas:
   quadrature decoding (two signals 90° apart; the order of their edges
@@ -346,18 +359,44 @@ compressor" is now gate -60 dBFS / 48.8 ms, compressor -24.5 dBFS /
 4.1:1 / +6.9 dB (PR #64, merged). Found: with the delay on, the pick
 attack comes through sharp and is echoed (step 4). A net gain readout
 (make-up - reduction) was tried in the web app and dropped: it added
-little. **Next, in order:**
-1. **Finish the by-ear defaults:** put the preset's values in top's
-   generics (`g_comp_threshold_dbfs` -24.5, `g_comp_ratio` 4.1,
-   `g_comp_makeup_db` 6.9, and the gate fade 48.8 ms) at the next
-   rebuild (user). The **gate threshold** stayed at -60 dBFS: check the
+little.
+
+**Where it stopped (2026-12-28): the hum notch, step 5 below.**
+Branch `hum-notch` (on top of `compressor-attack`): the model, the VHDL and
+its testbench are done; `hum_notch` is first in top's chain with its mux;
+`ctrl_regs` has the control bit (10), the live bit (14) and version 9.
+`fx_notch` is connected in top, so the PC can switch the notch on; all 13
+`top_tb` modes pass (12 is the hum notch). `fx.py`, the web app and
+docs/uart.md have it too. Built (timing met) and in the pedal's flash:
+**the board runs version 9.** Both ear tests done 2026-12-29, and the
+1.33 ms attack is top's default, built and in the flash. All merged into
+main: every effect in the spec is done. **Next: pick a bigger one (step 6,
+or the real-time spectrum on the Later list).**
+
+**Before that (2026-12-27, Vivado PC): the attack register, step 4
+below.** Two branches pushed, neither merged:
+- `power-on-defaults`: the by-ear defaults in top, plus their comments
+  and docs/uart.md. On the board as part of `compressor-attack`.
+- `compressor-attack` (on top of it): `compressor` has an `attack_shift`
+  input, `unsigned(3 downto 0)`, instead of `g_attack_shift`; `ctrl_regs`
+  has register 0x1A (clamped to 4 .. 8, default 8), version 8; `top`
+  connects them, with the generic `g_comp_attack_shift`. `compressor_tb`,
+  `ctrl_regs_tb` and all 12 `top_tb` modes pass in xsim (real Clocking
+  Wizard model). The model, fx.py and the web app have it too. **Built,
+  timing met: WNS +0.402 ns** (details in step 4). **Version 8 is in the
+  pedal's flash (2026-12-27).** Next: set the attack by ear (needs the
+  guitar; not done yet).
+
+**Next, in order:**
+1. ~~By-ear defaults in top's generics~~ done 2026-12-24 (branch
+   `power-on-defaults`); on the board 2026-12-27. The **gate threshold** stayed at -60 dBFS: check the
    hiss between notes with the guitar's volume up before fixing it.
    `model/comp_curve.py --threshold ... --ratio ...` measures any setting.
 2. ~~Merge PR #62~~ done 2026-12-17: `git pull` main on the laptop
    (and `git fetch --prune` to drop the deleted branch).
 3. **Small fixes:** reset fan-out (`max_fanout` on `s_reset` in top, the
    old worst path), the mod delay's dry-mix path (near the limit). Now
-   WNS +0.465 ns, worst path the reverb's dry mix.
+   WNS +0.402 ns, worst path the noise gate's gain -> the soft start.
 4. **Compressor attack register** (found by ear 2026-12-18): with the
    compressor and the delay on, the pick attack comes through sharp and
    the delay echoes it. Cause: the attack is fixed at `>>8` (5.3 ms, 256
@@ -370,12 +409,91 @@ little. **Next, in order:**
    can distort low notes (the gain follows the waveform). Lookahead
    (delay the audio a few ms behind the detector) catches the click
    fully: a bigger change, for later. Until then: Tone on, less make-up,
-   lower delay mix.
+   lower delay mix. **Progress (2026-12-24):**
+   - [x] `compressor`: the `attack_shift` input (user), `compressor_tb`.
+   - [x] `ctrl_regs`: 0x1A, the clamp, version 8 (user), `ctrl_regs_tb`.
+   - [x] `top` (user, 2026-12-26): signal `s_comp_attack`, generic
+     `g_comp_attack_shift`; `top_tb` runs with shift 6, not the default.
+   - [x] `comp_fixed`: `attack_shift` parameter, default 8 (Claude, at the
+     user's request, 2026-12-26); matches `compressor_tb`'s golden values.
+     Model, a sudden -6 dBFS square wave at the by-ear settings (settles at
+     13.9 dB): reduction after 1 ms is 2.4 dB at shift 8, 6.4 at 7, 9.8 at
+     6, 12.4 at 5, 13.7 at 4. Try 6 first by ear.
+   - [x] fx.py (`comp_attack`, ms), the fake board, the web app (a slider
+     with five stops) and tests, docs/uart.md v8 (Claude, at the user's
+     request, 2026-12-26). The presets don't set the attack yet: add it to
+     them once it is set by ear. fx.py `status` needs a version 8 board.
+   - [x] Timing build (2026-12-26): **WNS +0.465 -> +0.402 ns**, WHS
+     +0.036, no failing endpoints. The attack isn't the limit: the
+     envelope's worst path (18 -> 19 logic levels) has +2.126 ns spare
+     (was +2.407). The worst path is now the noise gate's output gain ->
+     the soft start's gain. 3558 LUTs (+63), 2656 registers (+16), 49
+     DSPs and 44.5 Block RAMs (both unchanged). Built in the
+     usual project, `build/vivado/guitar-fx.xpr`, ready to program.
+   - [x] On the board (2026-12-27, in the flash): version 8, the by-ear
+     defaults read back, all five attack settings write and read back.
+     Web app tests with `--board`: 164 passed; the other three were faults
+     in `test_live.py` (not marked `writes_settings`, a hello sent too late
+     for the real board's speed), fixed, and that file passes on the board.
+     After programming the flash, press PROG: until then the FPGA runs
+     Vivado's flash helper and the UART doesn't answer.
+   - [x] Set by ear (user, 2026-12-29): **1.33 ms, shift 6**.
+   - [x] top's default (user, 2026-12-29; all 13 `top_tb` modes pass, now
+     with shift 5) and in the "Gate and compressor" preset, the only one
+     that turns the compressor on.
+   - [x] Web app: "Default (power-on)" first in the preset list (Claude, at
+     the user's request, 2026-12-29): every setting back to `fx.DEFAULTS`,
+     every effect off. Change `fx.DEFAULTS` with top's generics: a test
+     compares them.
+   - [x] Built and in the flash (2026-12-29): timing met, WNS +0.436 ns,
+     WHS +0.024, same size (4153 LUTs, 52 DSPs, 44.5 Block RAM). All 22
+     power-on settings on the board equal `fx.DEFAULTS` (attack 1.33 ms);
+     web app tests with `--board COM4`: 168 passed, 49 skipped (fake only).
+   - [x] `hum-notch` merged into main (2026-12-29), and with it
+     `power-on-defaults` and `compressor-attack`.
 5. **Hum notch** (spec section 6, "opt": the last effect on the spec's
    list): IIR notches at 50 Hz and harmonics, cascaded biquads. Reuses the
    tone filter's biquad; the new ideas are a notch's pole / zero placement
-   and cascading. A few DSPs (49 / 90 used), no Block RAM (44.5 / 50
+   and cascading. A few DSPs (49 / 90 used before it), no Block RAM (44.5 / 50
    used). Suggested next effect: small, and it finishes the spec.
+   **Started 2026-12-27, branch `hum-notch` (on top of
+   `compressor-attack`):**
+   - [x] The maths, step by step: zeros, poles, width, cascading.
+   - [x] `model/notch_model.py` (Claude, at the user's request): three
+     notches, 50 / 100 / 150 Hz, 5 Hz wide. Coefficients Q2.23 (in Q2.16
+     the 50 Hz notch lands at 59.7 Hz), state Q3.35 (38 bits: with Q1.23
+     state the noise is -77 dBFS). Low G (98 Hz) loses 4 dB, the D string
+     2 dB: judge the width by ear.
+   - [x] `rtl/hum_notch.vhd` (user, 2026-12-27): two multiplies per notch,
+     y = b0*(x + x2 - 2*y2) + a1*(x1 - y1) + y2, all six through one shared
+     40 x 25 multiplier and a state machine; 26 clocks per sample.
+     `sim/hum_notch_tb.vhd` (Claude): 26,992 outputs match the model bit for
+     bit, hum cut by 32 dB; it caught five deliberate bugs.
+   - [x] In top's chain (user, 2026-12-28): first, before the noise gate
+     and compressor (they react to the playing, not the hum) and before the
+     distortion (it would turn hum into harmonics the notches can't
+     remove). With the notch off all 12 `top_tb` modes passed (before the
+     version change); forced on, the audio goes through it.
+   - [x] `ctrl_regs` (user, 2026-12-28): control bit 10, live bit 14,
+     version 9; `ctrl_regs_tb` covers them.
+   - [x] `fx_notch` connected in top (user, 2026-12-28). `top_tb` expects
+     version 9 and has mode 12: hum notch on over the UART, bit-exact at
+     the DAC; five deliberate wiring bugs caught.
+   - [x] fx.py (`write control 0x480`, `status`), the web app's Hum notch
+     card and docs/uart.md v9 (Claude, 2026-12-28); tested on the fake.
+   - [x] Built 2026-12-28 in `build/vivado/`: timing met, WNS +0.535 ns
+     (version 8: +0.402), WHS +0.024. 4153 LUTs (+595), 3352 registers,
+     52 DSPs (+3, all in `hum_notch`), Block RAM the same (44.5 of 50).
+   - [x] On the board (2026-12-28, in the flash): version 9; the notch goes
+     on only with PC control, apart from the gate and compressor bits. Web
+     app tests with `--board COM4`: 166 passed, 48 skipped (fake only).
+   - [x] By ear (user, 2026-12-29): no noticeable change in the hum; low G
+     slightly quieter (the model: 4 dB), so the notch is in the audio. Not
+     the preamp (its low cuts are at 5 .. 7 Hz). Likely: the speaker plays
+     little at 50 Hz, the hum was small to start with (4.5 mV at J3 against
+     a 551 mV strum) and pickup noise is mostly higher harmonics. Not
+     measured: the real-time spectrum (Later list) would show it. **Kept as
+     it is, off at power-up**; no VHDL change.
 6. **Then a bigger one** (see "Priorities: Later" at the top): the
    variable tone cutoff (coefficient ROM, or CORDIC + divider: maths in
    hardware) or the **looper** (the user wants one: DDR3 through the MIG
@@ -1532,6 +1650,17 @@ Pmod I2S2 to be bought. Guitar peak level not measured yet (scope, ×10 probe).
   prefixes (k/µ/n — use "kΩ × µF = ms"), series vs parallel resistance.
   Worked small examples (Q1.3, 8-bit) help more than formulas.
 - When stuck after a couple of tries, give a fill-in-the-blanks skeleton.
+- Say which part of an example to copy: "the same conversion as this line"
+  got the whole line copied, table lookup included (2026-12-24).
+- Wiring a chain (2026-12-28): two similar names (`s_notch_sample`,
+  `s_notched_sample`) got swapped between neighbouring port maps. Give new
+  signals clearly different names; check that each block's input is the
+  output of the block before it, and that each signal has one driver.
+- Range slips again in hum_notch (2026-12-27): top bit = bottom + bits - 1
+  (check: top - bottom + 1 = bits). Decimal worked examples cleared up which
+  shift lines up the binary points.
+- Mix-ups in the attack register (2026-12-24): a setting's default vs its
+  lower limit, and the 16-bit register vs the narrower output port.
 
 ## Done
 

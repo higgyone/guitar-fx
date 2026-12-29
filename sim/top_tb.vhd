@@ -76,8 +76,8 @@
 --                fade 10 ms (c_gate_*: registers 20972 and 68, through
 --                top's dBFS and ms conversions). The PC turns it on:
 --                control 0x0180 (PC control + gate). gate_model watches
---                the gate's real input (s_rx_sample: it is first in the
---                chain), runs a bit-exact model (envelope, state machine,
+--                the gate's real input (s_notched_sample: the notch is
+--                off, so it is i2s_rx's), runs a bit-exact model (envelope, state machine,
 --                gain ramp, gain_stage rounding, as noise_gate_tb), checks
 --                every noise_gate output in place, and records each
 --                frame's value. At the DAC: dry, then the model's value,
@@ -93,8 +93,9 @@
 --                the drive gain and the soft clip take the gate mux's
 --                output too, not i2s_rx's.
 --              11 compressor: all switches '0' (dry), threshold -40 dBFS,
---                ratio 8:1, make-up +3 dB (c_comp_*: registers -6803,
---                57344 and 510, through top's dB -> log2 units and ratio
+--                ratio 8:1, make-up +3 dB, attack shift 5 (c_comp_*:
+--                registers -6803, 57344, 510 and 5, through top's dB ->
+--                log2 units and ratio
 --                -> slope conversions; not top's defaults, so a missed
 --                conversion shows). The PC turns it on: control 0x0280
 --                (PC control + compressor). comp_model watches the
@@ -107,11 +108,20 @@
 --                model's value, then dry after the button, as in mode 5.
 --                The compressor runs from reset, so its envelope is already
 --                up when it's switched on.
+--              12 hum notch: all switches '0' (dry). The PC turns it on:
+--                control 0x0480 (PC control + hum notch). notch_model
+--                watches the notch's real input (s_rx_sample: it is first
+--                in the chain), runs a bit-exact model (as hum_notch_tb),
+--                checks every hum_notch output in place, and that the noise
+--                gate's input is the notch mux's output; records each
+--                frame's value. At the DAC: dry, then the model's value,
+--                then dry after the button, as in mode 5. How far the hum
+--                drops is hum_notch_tb's job.
 --              In every mode: the reverb settings ctrl_regs sends out equal
 --              top's generics x 2**15 (27525, 6554, 8192), the gate's
 --              top's dBFS and ms converted (20972, 68), and the
 --              compressor's top's dB and ratio converted (-6803, 57344,
---              510).
+--              510) and its attack shift (5).
 --              SW2 and SW3 are '0' in the other modes, so those still check
 --              exact output.
 --   ADC model  CS5343 on ad_mclk / ad_lrck / ad_sclk / ad_sdout: drives sdout
@@ -148,21 +158,22 @@
 --      that differ from dry, every reverb output checked in place, dry
 --      after the button. Gate: the same, plus the model's gate opened.
 --      Compressor: the same, plus the model's gain reduction went above 0.
+--      Hum notch: as the reverb.
 --      So each path is exercised through the real chain.
 --   7. UART commands (g_uart_clks_per_bit 16), through uart, cmd_decoder
 --      and ctrl_regs: soon after lock the PC model sends, back-to-back:
---      read version (0xFF) -> ACK 0x00 0x07; read live state (0x90) -> ACK
+--      read version (0xFF) -> ACK 0x00 0x09; read live state (0x90) -> ACK
 --      + SW3 in bit 8, the effects and switches in bits 0..6 (effects =
 --      switches, since the PC has not taken control); read an unknown
 --      register (0xC0) -> NAK; read tremolo depth (0x84) -> ACK 0x40 0x00
 --      (top's 0.5 x 2**15); read tremolo rate (0x85) -> ACK 0xCC 0xCD
 --      (top's 150 Hz x 2**32 / 48 kHz / 256 = 52 428.8, rounded); write
 --      tremolo depth 0 (0x04) -> ACK. The depth only matters with the
---      tremolo on (mode 3). Modes 5 .. 8 only: then write control
+--      tremolo on (mode 3). Modes 5 and up only: then write control
 --      (0x00) -> ACK: 0x0090 turns the delay on (5), 0x00A0 the mod delay
 --      (6), 0x00C0 the reverb (7), 0x0180 the gate (8), 0x0181 the gate
 --      + hard clip (9), 0x0183 the gate + soft clip (10), 0x0280 the
---      compressor (11).
+--      compressor (11), 0x0480 the hum notch (12).
 --      In the other modes control is
 --      never written, so the switches still decide and checks 4..6 still
 --      hold. Checked before the final report.
@@ -175,8 +186,8 @@
 -- Run Behavioral Simulation (Vivado compiles the Clocking Wizard's model).
 -- For the other runs, set g_mode=1 (hard), 2 (soft), 3 (tremolo), 4
 -- (tone), 5 (delay), 6 (chorus), 7 (reverb), 8 (noise gate), 9 (gate +
--- hard clip), 10 (gate + soft clip) or 11 (compressor) in the
--- simulation settings (Generics/Parameters). xsim CLI: xelab top_tb
+-- hard clip), 10 (gate + soft clip), 11 (compressor) or 12 (hum notch) in
+-- the simulation settings (Generics/Parameters). xsim CLI: xelab top_tb
 -- -L unisim -generic_top g_mode=2 (the .bat launcher splits "x=y", so put
 -- the xelab arguments in a file and pass -f file).
 -- GHDL can't simulate the Clocking Wizard IP (its model is Verilog).
@@ -188,7 +199,7 @@ library ieee;
 
 entity top_tb is
     generic (
-        g_mode : natural range 0 to 11 := 0 -- 0 dry, 1 hard clip, 2 soft clip, 3 tremolo, 4 tone filter, 5 delay, 6 chorus, 7 reverb, 8 noise gate, 9 gate + hard, 10 gate + soft, 11 compressor
+        g_mode : natural range 0 to 12 := 0 -- 0 dry, 1 hard clip, 2 soft clip, 3 tremolo, 4 tone filter, 5 delay, 6 chorus, 7 reverb, 8 noise gate, 9 gate + hard, 10 gate + soft, 11 compressor, 12 hum notch
     );
 end entity top_tb;
 
@@ -235,19 +246,20 @@ architecture sim of top_tb is
     constant c_reverb_damp_q : integer := 6554;                          -- 0.2 in Q.15
     constant c_reverb_mix_q  : integer := 8192;                          -- 0.25 in Q.15
     constant c_gate_dbfs     : real    := -40.0;                         -- gate open level, dBFS (not the default -60: a missed conversion shows)
-    constant c_gate_fade_ms  : real    := 10.0;                          -- gate fade, ms (not the default 42.7)
+    constant c_gate_fade_ms  : real    := 10.0;                          -- gate fade, ms (not the default 48.8)
     constant c_gate_th_q     : integer := 20972;                         -- 10 ** (-40 / 20) x 2**23 / 4 = 20971.5, rounded
     constant c_gate_fade_q   : integer := 68;                            -- 32768 / (10 ms x 48) = 68.3, rounded
     constant c_gate_attack   : natural := 6;                             -- noise_gate's design values (model/noise_gate_model.py)
     constant c_gate_release  : natural := 10;
     constant c_gate_hold     : natural := 2400;
     constant c_gate_up       : natural := 512;
-    constant c_comp_th_dbfs  : real    := -40.0;                         -- compressor threshold, dBFS (not the default -24)
-    constant c_comp_ratio    : real    := 8.0;                           -- compressor ratio (not the default 4)
-    constant c_comp_mk_db    : real    := 3.0;                           -- compressor make-up, dB (not the default 6)
+    constant c_comp_th_dbfs  : real    := -40.0;                         -- compressor threshold, dBFS (not the default -24.5)
+    constant c_comp_ratio    : real    := 8.0;                           -- compressor ratio (not the default 4.1)
+    constant c_comp_mk_db    : real    := 3.0;                           -- compressor make-up, dB (not the default 6.9)
     constant c_comp_th_q     : integer := -6803;                         -- -40 / 6.0206 x 1024 = -6803.3, rounded (threshold_reg)
     constant c_comp_slope_q  : integer := 57344;                         -- (1 - 1/8) x 65536 (slope_reg)
     constant c_comp_mk_q     : integer := 510;                           -- 3 / 6.0206 x 1024 = 510.2, rounded (makeup_reg)
+    constant c_comp_attack   : natural := 5;                             -- compressor attack shift, 0.67 ms (not top's default 6, nor ctrl_regs' 8)
 
     -- The reverb's comb and all-pass lengths (reverb_stage's constants).
 
@@ -533,6 +545,11 @@ architecture sim of top_tb is
     signal n_comp_checked : natural := 0;     -- compressor outputs checked in place
     signal comp_reduced   : boolean := false; -- the model's gain reduction went above 0
 
+    -- Mode 12: the same for the hum notch.
+    signal notch_in        : t_sent  := (others => c_no_frame);
+    signal notch_out       : t_sent  := (others => c_no_frame);
+    signal n_notch_checked : natural := 0; -- hum_notch outputs checked in place
+
 begin
 
     clk100mhz <= not clk100mhz after c_clk100_period / 2;
@@ -576,7 +593,8 @@ begin
             g_gate_fade_ms        => c_gate_fade_ms,
             g_comp_threshold_dbfs => c_comp_th_dbfs,
             g_comp_ratio          => c_comp_ratio,
-            g_comp_makeup_db      => c_comp_mk_db
+            g_comp_makeup_db      => c_comp_mk_db,
+            g_comp_attack_shift   => c_comp_attack
         )
         port map (
             clk100mhz     => clk100mhz,
@@ -613,7 +631,7 @@ begin
 
         for n in c_uart_cmds'range loop
 
-            exit when n >= 18 and g_mode < 5;                  -- the control write: modes 5 .. 10 only
+            exit when n >= 18 and g_mode < 5;                  -- the control write: modes 5 and up only
             byte_v := c_uart_cmds(n);
 
             if (n = 20 and g_mode = 6) then
@@ -623,6 +641,10 @@ begin
             elsif (n = 19 and g_mode = 11) then
                 byte_v := x"02";                               -- control = PC + compressor (bit 9: the high byte)
             elsif (n = 20 and g_mode = 11) then
+                byte_v := x"80";
+            elsif (n = 19 and g_mode = 12) then
+                byte_v := x"04";                               -- control = PC + hum notch (bit 10: the high byte)
+            elsif (n = 20 and g_mode = 12) then
                 byte_v := x"80";
             elsif (n = 19 and g_mode >= 8) then
                 byte_v := x"01";                               -- control = PC + gate (bit 8: the high byte)
@@ -680,7 +702,7 @@ begin
         (
             x"06",
             x"00",
-            x"07",                                                                                -- version: ACK, 7
+            x"09",                                                                                -- version: ACK, 9
             x"06",
             "0000000" & tone_sw,
             live,                                                                                 -- live: ACK, value
@@ -1176,8 +1198,8 @@ begin
 
         alias s_clk     is << signal .top_tb.dut.s_clk : std_logic >>;
         alias s_reset   is << signal .top_tb.dut.s_reset : std_logic >>;
-        alias g_in      is << signal .top_tb.dut.s_rx_sample : signed(23 downto 0) >>;
-        alias g_in_vld  is << signal .top_tb.dut.s_rx_sample_valid : std_logic >>;
+        alias g_in      is << signal .top_tb.dut.s_notched_sample : signed(23 downto 0) >>;
+        alias g_in_vld  is << signal .top_tb.dut.s_notched_sample_valid : std_logic >>;
         alias g_out     is << signal .top_tb.dut.s_gate_sample : signed(23 downto 0) >>;
         alias g_out_vld is << signal .top_tb.dut.s_gate_sample_valid : std_logic >>;
         alias g_th      is << signal .top_tb.dut.s_gate_threshold : unsigned(15 downto 0) >>;
@@ -1309,7 +1331,8 @@ begin
     -- Mode 11: the compressor model, on top's own clock and reset, fed with
     -- the compressor's real input (the gate mux's output). Per sample, as
     -- comp_fixed in model/compressor_model.py and compressor_tb:
-    --   a = |x| << 8; env += (a - env) >> 8 if a > env, else >> 13 (floor)
+    --   a = |x| << 8; env += (a - env) >> c_comp_attack if a > env, else
+    --     >> 13 (floor)
     --   level = log2 of env >> 8: (p - 23) x 1024 + LOG2_TABLE(i), p the
     --     leading 1, i the 6 bits below it; -23 x 1024 if 0
     --   over = max(level - threshold, 0); red = (over x slope) >> 16
@@ -1332,6 +1355,7 @@ begin
         alias c_th      is << signal .top_tb.dut.s_comp_threshold : signed(15 downto 0) >>;
         alias c_slope   is << signal .top_tb.dut.s_comp_slope : unsigned(15 downto 0) >>;
         alias c_mk      is << signal .top_tb.dut.s_comp_makeup : unsigned(11 downto 0) >>;
+        alias c_att     is << signal .top_tb.dut.s_comp_attack : unsigned(3 downto 0) >>;
 
         type t_table is array (0 to 63) of integer;
 
@@ -1392,11 +1416,12 @@ begin
         wait until led_locked = '1';
         wait until rising_edge(s_clk) and s_reset = '0';
         assert to_integer(c_th) = c_comp_th_q and to_integer(c_slope) = c_comp_slope_q
-               and to_integer(c_mk) = c_comp_mk_q
+               and to_integer(c_mk) = c_comp_mk_q and to_integer(c_att) = c_comp_attack
             report "compressor settings from ctrl_regs: threshold " & integer'image(to_integer(c_th))
                    & ", slope " & integer'image(to_integer(c_slope)) & ", make-up "
-                   & integer'image(to_integer(c_mk)) & "; expected " & integer'image(c_comp_th_q)
-                   & ", " & integer'image(c_comp_slope_q) & ", " & integer'image(c_comp_mk_q)
+                   & integer'image(to_integer(c_mk)) & ", attack " & integer'image(to_integer(c_att))
+                   & "; expected " & integer'image(c_comp_th_q) & ", " & integer'image(c_comp_slope_q)
+                   & ", " & integer'image(c_comp_mk_q) & ", " & integer'image(c_comp_attack)
             severity failure;
 
         if (g_mode /= 11) then
@@ -1436,7 +1461,7 @@ begin
                 d := a - env;
 
                 if (a > env) then
-                    env := env + floor_shift(d, 8);
+                    env := env + floor_shift(d, c_comp_attack);
                 else
                     env := env + floor_shift(d, 13);
                 end if;
@@ -1504,6 +1529,128 @@ begin
         end loop;
 
     end process comp_model;
+
+    -- Mode 12: the hum notch model, on top's own clock and reset, fed with
+    -- the notch's real input (as hum_notch_tb, from the maths: five products
+    -- per notch, Q2.23 coefficients, Q3.35 history). Checks every hum_notch
+    -- output in place, that the noise gate takes the notch mux's output, and
+    -- records each frame's in / out for the DAC check.
+    notch_model : process is
+
+        alias s_clk     is << signal .top_tb.dut.s_clk : std_logic >>;
+        alias s_reset   is << signal .top_tb.dut.s_reset : std_logic >>;
+        alias h_in      is << signal .top_tb.dut.s_rx_sample : signed(23 downto 0) >>;
+        alias h_in_vld  is << signal .top_tb.dut.s_rx_sample_valid : std_logic >>;
+        alias h_out     is << signal .top_tb.dut.s_notch_sample : signed(23 downto 0) >>;
+        alias h_out_vld is << signal .top_tb.dut.s_notch_sample_valid : std_logic >>;
+        alias h_mux     is << signal .top_tb.dut.s_notched_sample : signed(23 downto 0) >>;
+        alias g_in      is << signal .top_tb.dut.noise_gate.sample_in : signed(23 downto 0) >>;
+
+        type t_history is array (0 to 2) of signed(37 downto 0);
+
+        type t_coeffs is array (0 to 2) of signed(24 downto 0);
+
+        variable b0        : t_coeffs;           -- = b2
+        variable a1        : t_coeffs;           -- = b1
+        variable a2        : t_coeffs;
+        variable w0        : real;
+        variable alpha     : real;
+        variable x1        : t_history := (others => (others => '0'));
+        variable x2        : t_history := (others => (others => '0'));
+        variable y1        : t_history := (others => (others => '0'));
+        variable y2        : t_history := (others => (others => '0'));
+        variable x         : signed(37 downto 0);
+        variable y         : signed(37 downto 0);
+        variable acc       : signed(66 downto 0);
+        variable pending   : boolean   := false; -- an output is due
+        variable pending_y : integer;
+        variable n         : natural   := 0;
+
+    begin
+
+        if (g_mode /= 12) then
+            wait;
+        end if;
+
+        -- Cookbook notch / a0: 50, 100, 150 Hz, 5 Hz wide.
+        for i in 0 to 2 loop
+
+            w0    := 2.0 * MATH_PI * 50.0 * real(i + 1) / 48000.0;
+            alpha := sin(w0) * 5.0 / (100.0 * real(i + 1));
+            b0(i) := to_signed(integer(round(2.0 ** 23 / (1.0 + alpha))), 25);
+            a1(i) := to_signed(integer(round(-2.0 * cos(w0) / (1.0 + alpha) * 2.0 ** 23)), 25);
+            a2(i) := to_signed(2 * to_integer(b0(i)) - 2 ** 23, 25);
+
+        end loop;
+
+        wait until led_locked = '1';
+
+        loop
+
+            wait until rising_edge(s_clk);
+
+            assert g_in = h_mux
+                report "noise_gate's input is not the notch mux's output"
+                severity failure;
+
+            -- The notch's output, against the model.
+            if (h_out_vld = '1') then
+                assert pending
+                    report "hum_notch: output with no input to match"
+                    severity failure;
+                assert to_integer(h_out) = pending_y
+                    report "hum_notch output " & integer'image(to_integer(h_out)) & ", model "
+                           & integer'image(pending_y)
+                    severity failure;
+                pending         := false;
+                n               := n + 1;
+                n_notch_checked <= n;
+            end if;
+
+            -- The model steps on this edge, like the DUT.
+            if (s_reset = '1') then
+                x1      := (others => (others => '0'));
+                x2      := (others => (others => '0'));
+                y1      := (others => (others => '0'));
+                y2      := (others => (others => '0'));
+                pending := false;
+            elsif (h_in_vld = '1') then
+                x := shift_left(resize(h_in, 38), 12);
+
+                for i in 0 to 2 loop
+
+                    acc   := resize(b0(i) * x, 67) + a1(i) * x1(i) + b0(i) * x2(i)
+                             - a1(i) * y1(i) - a2(i) * y2(i);
+                    y     := resize(shift_right(acc + 2 ** 22, 23), 38);
+                    x2(i) := x1(i);
+                    x1(i) := x;
+                    y2(i) := y1(i);
+                    y1(i) := y;
+                    -- Into the next notch.
+                    x := y;
+
+                end loop;
+
+                x := shift_right(x + 2 ** 11, 12);
+
+                if (x > 2 ** 23 - 1) then
+                    pending_y := 2 ** 23 - 1;
+                elsif (x < -(2 ** 23)) then
+                    pending_y := -(2 ** 23);
+                else
+                    pending_y := to_integer(x);
+                end if;
+
+                pending := true;
+                if (adc_frame >= 0 and adc_frame <= c_frames + 2) then
+                    notch_in(adc_frame)  <= to_integer(h_in);
+                    notch_out(adc_frame) <= pending_y;
+                end if;
+            end if;
+
+        end loop;
+
+    end process notch_model;
 
     -- 1. The MMCM must lock; the button is pressed at frame c_press_at.
     board : process is
@@ -1720,6 +1867,9 @@ begin
                 elsif (g_mode = 11) then
                     fx_in  := comp_in(src);
                     fx_out := comp_out(src);
+                elsif (g_mode = 12) then
+                    fx_in  := notch_in(src);
+                    fx_out := notch_out(src);
                 else
                     fx_in  := gate_in(src);
                     fx_out := gate_out(src);
@@ -1842,7 +1992,21 @@ begin
                 report "coverage: " & integer'image(runs) & " pass-through stretch(es), "
                        & integer'image(n_pass) & " frames checked"
                 severity failure;
-            if (g_mode = 11) then
+            if (g_mode = 12) then
+                -- 6. Hum notch: the filtered signal reached the DAC, every
+                -- hum_notch output matched the model in place, and dry
+                -- again after the button.
+                assert n_echo > 10 and n_notch_checked > c_frames - 10 and n_after > 5
+                    report "hum notch coverage: " & integer'image(n_echo) & " frames changed, "
+                           & integer'image(n_notch_checked) & " notch outputs checked, "
+                           & integer'image(n_after) & " dry after the button"
+                    severity failure;
+                report "HUM NOTCH run: " & integer'image(n_pass) & " frames exact at the DAC, in "
+                       & integer'image(runs) & " stretches; " & integer'image(n_echo)
+                       & " changed, " & integer'image(n_after) & " dry after the button; "
+                       & integer'image(n_notch_checked) & " notch outputs checked in place"
+                    severity note;
+            elsif (g_mode = 11) then
                 -- 6. Compressor: the compressed signal reached the DAC,
                 -- every compressor output (and the meter) matched the model
                 -- in place, the model really turned down, and dry again

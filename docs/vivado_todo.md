@@ -65,3 +65,19 @@ Tasks that need Vivado. Tick them off on the Vivado PC and push.
   `.venv\Scripts\python -m pytest webapp -v --board COMx`. Expect 27 passed,
   10 skipped (the fake-only tests). Any failure that passes on the fake means
   `fake_fpga.py` and the FPGA disagree. Repeat after every new bitstream.
+- [x] Compressor attack register (branch `compressor-attack`, 2026-12-26):
+  no new files. All 12 `top_tb` modes already pass in CLI xsim. Built
+  2026-12-26 in `build/vivado/`: timing met, WNS +0.402 ns (was
+  +0.465). In the flash 2026-12-27, `fx.py status` reads version 8 (the
+  ear test is in progress.md). This build also
+  brings the by-ear power-on defaults (`power-on-defaults`).
+- [x] Hum notch (branch `hum-notch`, 2026-12-28): new files `hum_notch.vhd`
+  and its testbench, so `scripts/create_project.tcl` re-run. All 13
+  `top_tb` modes pass in CLI xsim. Built in `build/vivado/`: timing met,
+  WNS +0.535 ns (was +0.402), 52 DSPs. In the flash the same day (this time
+  it answered without pressing PROG), `fx.py status` reads version 9; the
+  web app tests pass on the board (166 passed, 48 skipped). By ear
+  2026-12-29: no hum difference in this setup, kept (off at power-up).
+- [x] Compressor attack default 1.33 ms (2026-12-29): no new files. Timing
+  met, WNS +0.436 ns; in the flash, power-on settings checked, web app
+  tests on the board: 168 passed, 49 skipped.

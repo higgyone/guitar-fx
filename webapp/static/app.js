@@ -27,12 +27,25 @@
 // header, which says what each effect and setting does in the hardware.
 const EFFECTS = [
     {
+        title: "Hum notch",
+        controlBit: "hum_notch",
+        liveBit: "hum_notch_on",
+        settings: [],
+        help: {
+            about:
+                "Takes out mains hum: narrow cuts at 50, 100 and 150 Hz. First in the chain, so " +
+                "the hum never reaches the other effects. Notes close to a cut get a little quieter: " +
+                "low G (6th string, 3rd fret) by about 4 dB, open D by about 2. Fixed, so no settings.",
+            settings: {},
+        },
+    },
+    {
         title: "Noise gate",
         controlBit: "gate",
         liveBit: "gate_on",
         settings: ["gate_threshold", "gate_fade"],
         help: {
-            about: "Mutes the hiss between notes. First in the chain, so it listens to the guitar itself.",
+            about: "Mutes the hiss between notes. Before the other effects, so it listens to the guitar itself.",
             settings: {
                 gate_threshold:
                     "Below this the gate shuts. Set it just above the hiss with nothing played; " +
@@ -47,7 +60,7 @@ const EFFECTS = [
         title: "Compressor",
         controlBit: "compressor",
         liveBit: "compressor_on",
-        settings: ["comp_threshold", "comp_ratio", "comp_makeup"],
+        settings: ["comp_threshold", "comp_ratio", "comp_makeup", "comp_attack"],
         meter: { name: "comp_reduction", label: "gain reduction", max: 24 },
         help: {
             about:
@@ -62,6 +75,10 @@ const EFFECTS = [
                     "How hard it turns down above the threshold: 4 means 4 dB in gives 1 dB out. " +
                     "1: none; 20: almost a limiter.",
                 comp_makeup: "Gain added after, to win back the level it took off.",
+                comp_attack:
+                    "How quickly it turns down when a note starts. Long: the pick click comes " +
+                    "through; short: the click is caught too, but very short can distort low " +
+                    "notes. Five settings only; the box takes the nearest.",
             },
         },
     },
@@ -161,7 +178,7 @@ const EFFECTS = [
         liveBit: null,
         settings: ["out_gain"],
         help: {
-            about: "The level out to the PC or amp, after every effect. Not saved in presets.",
+            about: "The level out to the PC or amp, after every effect. Not saved in presets; Default resets it.",
             settings: {
                 out_gain: "0 .. 1. Kept low at start-up, so nothing is too loud.",
             },
@@ -207,7 +224,8 @@ const TOKEN_KEY = "guitar-fx-token";
 
 // Each setting's slider range, unit and decimal places, from GET
 // /api/registers (filled in by loadRegisters before the cards are built):
-// {name: {slider, unit, decimals}}.
+// {name: {slider, unit, decimals}}. slider is {min, max, step}, in the unit;
+// a setting that only takes a few values also has stops: [values].
 const REGISTERS = {};
 
 // Per setting: is a PUT on its way, and the newest value waiting to go
@@ -347,12 +365,12 @@ function showMeter(meter, shown) {
 // slider and the number box. Both start greyed out until the first status.
 function makeSetting(name) {
     const info = REGISTERS[name];
-    const unit = info.unit ? ` (${info.unit})` : "";
+    const unit = info.unit ? ` (${info.unit})` : ""; // for screen readers: on the page it is in the box
     SENDING[name] = { inFlight: false, waiting: null, dragging: false, lastWrites: 0 };
 
     const block = document.createElement("div");
     block.id = `block-${name}`; // hidden as a whole when it doesn't apply (soft clip)
-    const line = makeElement("label", `${pretty(name)}${unit}: `);
+    const line = makeElement("label", `${pretty(name)}: `);
     line.appendChild(makeElement("strong", "?", `setting-${name}`));
     block.appendChild(line);
 
@@ -362,9 +380,16 @@ function makeSetting(name) {
     const slider = document.createElement("input");
     slider.type = "range";
     slider.id = `slider-${name}`;
-    slider.min = info.slider.min;
-    slider.max = info.slider.max;
-    slider.step = info.slider.step;
+    if (info.slider.stops) {
+        // Only a few values: the slider's own value is the stop's number, 0, 1, ...
+        slider.min = 0;
+        slider.max = info.slider.stops.length - 1;
+        slider.step = 1;
+    } else {
+        slider.min = info.slider.min;
+        slider.max = info.slider.max;
+        slider.step = info.slider.step;
+    }
     slider.disabled = true;
     slider.setAttribute("aria-label", pretty(name));
 
@@ -374,7 +399,7 @@ function makeSetting(name) {
     box.step = "any"; // the number box takes anything fx.py accepts, not just slider steps
     box.inputMode = "decimal"; // the iPhone shows a number pad with a "." key
     box.disabled = true;
-    box.setAttribute("aria-label", `${pretty(name)} value`);
+    box.setAttribute("aria-label", `${pretty(name)} value${unit}`);
 
     // Slider: send on every move, and copy the value into the box as you go.
     // dragging: set on press; cleared on "change" (fires on release), on
@@ -384,8 +409,10 @@ function makeSetting(name) {
     slider.addEventListener("change", () => (SENDING[name].dragging = false));
     slider.addEventListener("lostpointercapture", () => (SENDING[name].dragging = false));
     slider.addEventListener("input", () => {
-        box.value = fixed(name, slider.value);
-        sendSetting(name, slider.value);
+        const value = sliderValue(name);
+        box.value = fixed(name, value);
+        describeSlider(name);
+        sendSetting(name, value);
     });
     // Number box: "change" fires on Enter or when the box loses focus.
     box.addEventListener("change", () => {
@@ -394,16 +421,78 @@ function makeSetting(name) {
         }
     });
 
-    row.appendChild(slider);
-    row.appendChild(box);
+    row.appendChild(info.slider.stops ? withDetents(name, slider) : slider);
+    row.appendChild(withUnit(box, info.unit));
     block.appendChild(row);
     return block;
+}
+
+// A number box with its unit shown inside, at the right (index.html's .value-box
+// styles). A number box can only hold a number, so the unit is laid over it,
+// and the box keeps that much room clear. No unit (a ratio, a mix): just the box.
+function withUnit(box, unit) {
+    const holder = document.createElement("div");
+    holder.className = "value-box";
+    holder.appendChild(box);
+    if (unit) {
+        const text = makeElement("span", unit);
+        text.setAttribute("aria-hidden", "true"); // the box's aria-label has it
+        holder.appendChild(text);
+        box.style.paddingRight = `calc(${unit.length}ch + 1.25rem)`;
+    }
+    return holder;
+}
+
+// A slider with stops, plus a mark and its value under each one (index.html's
+// .detents styles line them up with the thumb). The marks are only to look at:
+// screen readers get the value from the slider itself (describeSlider).
+function withDetents(name, slider) {
+    const holder = document.createElement("div");
+    holder.className = "detents";
+    const marks = document.createElement("div");
+    marks.className = "detent-marks";
+    marks.setAttribute("aria-hidden", "true");
+    for (const stop of REGISTERS[name].slider.stops) {
+        marks.appendChild(makeElement("span", fixed(name, stop)));
+    }
+    holder.appendChild(slider);
+    holder.appendChild(marks);
+    return holder;
 }
 
 // A setting's value as text with its format's decimal places (fx.FORMATS),
 // so the number box matches the label: 3.00, not 3, for a 2-place format.
 function fixed(name, value) {
     return Number(value).toFixed(REGISTERS[name].decimals);
+}
+
+// The value a setting's slider stands at, as text in the setting's unit.
+function sliderValue(name) {
+    const position = document.getElementById(`slider-${name}`).value;
+    const stops = REGISTERS[name].slider.stops;
+    return stops ? String(stops[position]) : position;
+}
+
+// Move a setting's slider to a value in the setting's unit. With stops, to the
+// nearest one (the server's values are the stops, so normally exactly).
+function moveSlider(name, value) {
+    const slider = document.getElementById(`slider-${name}`);
+    const stops = REGISTERS[name].slider.stops;
+    if (stops) {
+        const distances = stops.map((stop) => Math.abs(stop - value));
+        slider.value = distances.indexOf(Math.min(...distances));
+    } else {
+        slider.value = value; // a value past the slider's ends sits at the end
+    }
+    describeSlider(name);
+}
+
+// With stops, tell screen readers the value ("1.33 ms"), not the stop's number.
+function describeSlider(name) {
+    if (REGISTERS[name].slider.stops) {
+        const text = `${fixed(name, sliderValue(name))} ${REGISTERS[name].unit}`.trim();
+        document.getElementById(`slider-${name}`).setAttribute("aria-valuetext", text);
+    }
 }
 
 // Is this setting being used right now? Then a pushed status leaves its
@@ -476,7 +565,7 @@ function showSetting(name, setting, writes) {
         return;
     }
     document.getElementById(`setting-${name}`).textContent = setting.text;
-    slider.value = setting.value; // a value past the slider's ends sits at the end
+    moveSlider(name, setting.value);
     box.value = fixed(name, setting.value);
 }
 
@@ -802,6 +891,10 @@ async function loadRegisters() {
 // The preset loaded (or saved) last, as the server spells it; null = none.
 let currentPreset = null;
 let presetChanged = false; // moved anything by hand since?
+// The drop-down's first entry: every setting back to its power-on value
+// (POST /api/defaults). Built in, not a preset: no Delete. The brackets
+// can't be in a preset's name (Q10.9), so no preset can be called this.
+const DEFAULT_LABEL = "Default (power-on)";
 let presetNames = null; // null until the first GET /api/presets has worked
 
 // Show the loaded preset's name, and whether it has been changed since.
@@ -825,11 +918,12 @@ function markPresetChanged() {
 // Grey out the bar's buttons while one of them is waiting for the server,
 // so a second press can't land in the middle.
 function presetButtonsBusy(busy) {
-    const empty = presetNames === null || presetNames.length === 0;
-    document.getElementById("preset-select").disabled = busy || empty;
-    document.getElementById("preset-load").disabled = busy || empty;
-    document.getElementById("preset-delete").disabled = busy || empty;
-    document.getElementById("preset-save").disabled = busy || presetNames === null;
+    const off = busy || presetNames === null;
+    const select = document.getElementById("preset-select");
+    select.disabled = off;
+    document.getElementById("preset-load").disabled = off;
+    document.getElementById("preset-delete").disabled = off || select.value === DEFAULT_LABEL;
+    document.getElementById("preset-save").disabled = off;
 }
 
 // Fill the drop-down from GET /api/presets, keeping the choice (or picking
@@ -842,7 +936,7 @@ async function loadPresetNames(choose) {
     presetNames = result.body;
     const select = document.getElementById("preset-select");
     const keep = choose || select.value;
-    select.replaceChildren(...presetNames.map((name) => makeElement("option", name)));
+    select.replaceChildren(...[DEFAULT_LABEL, ...presetNames].map((name) => makeElement("option", name)));
     if (presetNames.includes(keep)) {
         select.value = keep;
     }
@@ -855,10 +949,35 @@ function presetUrl(name) {
     return `/api/presets/${encodeURIComponent(name)}`;
 }
 
+// Default: every setting back to its power-on value, every effect off.
+async function loadDefaults() {
+    const action = document.getElementById("page-action");
+    presetButtonsBusy(true);
+    const result = await askServer("/api/defaults", { method: "POST" });
+    presetButtonsBusy(false);
+    if (!result.ok) {
+        action.textContent = `Going back to the defaults FAILED: ${result.error}`;
+        return;
+    }
+    showStatus(result.body);
+    currentPreset = DEFAULT_LABEL;
+    presetChanged = false;
+    showPresetState();
+    let note = "";
+    if (result.body.not_on_board.length > 0) {
+        note = ` Not on this board (skipped): ${result.body.not_on_board.map(pretty).join(", ")}.`;
+    }
+    action.textContent = `Every setting is back to its default (output level too) and every effect is off.${note}`;
+}
+
 // Load: write the chosen preset to the board; the reply is a full status,
 // so the page redraws at once (Q10.7).
 async function loadPreset() {
     const name = document.getElementById("preset-select").value;
+    if (name === DEFAULT_LABEL) {
+        await loadDefaults();
+        return;
+    }
     const action = document.getElementById("page-action");
     presetButtonsBusy(true);
     const result = await askServer(`${presetUrl(name)}/load`, { method: "POST" });
@@ -888,7 +1007,8 @@ async function loadPreset() {
 // "hall" are the same name).
 async function savePreset() {
     const action = document.getElementById("page-action");
-    const typed = window.prompt("Save the sound on the board now as:", currentPreset || "");
+    const suggested = currentPreset === null || currentPreset === DEFAULT_LABEL ? "" : currentPreset;
+    const typed = window.prompt("Save the sound on the board now as:", suggested);
     if (typed === null) {
         return; // Cancel
     }
@@ -983,6 +1103,8 @@ function setUpPcInfo() {
 }
 
 function setUpPresets() {
+    // Delete is greyed out while Default is chosen.
+    document.getElementById("preset-select").addEventListener("change", () => presetButtonsBusy(false));
     document.getElementById("preset-load").addEventListener("click", loadPreset);
     document.getElementById("preset-save").addEventListener("click", savePreset);
     document.getElementById("preset-delete").addEventListener("click", deletePreset);

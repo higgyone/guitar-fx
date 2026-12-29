@@ -26,7 +26,7 @@ from fake_fpga import ACK, FakeFpga
 # (server.check_request), and TestClient's own default, "testserver", is one.
 client = TestClient(server.app, base_url="http://127.0.0.1:8000")
 
-# The control register's bits, from docs/uart.md (ctrl_regs v6). Written out
+# The control register's bits, from docs/uart.md (ctrl_regs v9). Written out
 # here on purpose, not taken from fx.CONTROL_BITS: a test that copied the
 # server's table would agree with any mistake in it.
 DOC_CONTROL_BITS = {
@@ -40,6 +40,7 @@ DOC_CONTROL_BITS = {
     "pc_control": 7,
     "gate": 8,
     "compressor": 9,
+    "hum_notch": 10,
 }
 
 
@@ -142,6 +143,18 @@ def test_slider_ends_are_accepted_by_fx(name: str) -> None:
     fmt = server.fx.REGISTERS[name].fmt
     server.fx.to_raw(fmt, str(low))  # raises ValueError if out of range
     server.fx.to_raw(fmt, str(high))
+
+
+def test_slider_stops_are_every_value_the_setting_can_take() -> None:
+    """The attack's slider has a stop for each shift 4 .. 8, and each converts back to it."""
+    registers = {r["name"]: r for r in client.get("/api/registers").json()}
+    stops = registers["comp_attack"]["slider"]["stops"]
+    assert stops == [0.33, 0.67, 1.33, 2.67, 5.33]
+    assert [server.fx.to_raw("comp_ms", str(stop)) for stop in stops] == [4, 5, 6, 7, 8]
+    with_stops = [n for n, r in registers.items() if r["slider"] and "stops" in r["slider"]]
+    assert with_stops == list(server.SLIDER_STOPS)
+    for name, values in server.SLIDER_STOPS.items():
+        assert (values[0], values[-1]) == server.SLIDERS[name][:2]
 
 
 # --- The page ------------------------------------------------------------------
@@ -330,13 +343,14 @@ def test_status_lists_every_setting_in_signal_order() -> None:
     """Every setting is there, in the server's signal order (the page relies on it)."""
     settings = client.get("/api/status").json()["settings"]
     assert list(settings) == server.fx.SETTINGS
-    assert len(settings) == 21
-    assert list(settings)[:2] == ["gate_threshold", "gate_fade"]  # the gate is first in the chain
-    assert list(settings)[2:5] == ["comp_threshold", "comp_ratio", "comp_makeup"]  # then this
+    assert len(settings) == 22
+    assert list(settings)[:2] == ["gate_threshold", "gate_fade"]  # the hum notch has none
+    compressor = ["comp_threshold", "comp_ratio", "comp_makeup", "comp_attack"]
+    assert list(settings)[2:6] == compressor  # then this
 
 
 def test_status_takes_the_lock_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """All 25 of status's reads (version, live, control, 21 settings, a meter): one lock."""
+    """All 26 of status's reads (version, live, control, 22 settings, a meter): one lock."""
     lock = CountingLock()
     monkeypatch.setattr(server, "port_lock", lock)
     assert client.get("/api/status").status_code == 200
@@ -415,6 +429,7 @@ def test_status_shows_the_control_and_live_bits() -> None:
         "pc_control": True,
         "gate": False,
         "compressor": False,
+        "hum_notch": False,
     }
     live = status["live"]
     assert live["pc_control"] is True
@@ -427,6 +442,7 @@ def test_status_shows_the_control_and_live_bits() -> None:
     assert live["reverb_on"] is False
     assert live["gate_on"] is False
     assert live["compressor_on"] is False
+    assert live["hum_notch_on"] is False
 
 
 def test_one_bit_changes_and_the_others_stay() -> None:
@@ -493,6 +509,20 @@ def test_compressor_only_runs_under_pc_control(fake: FakeFpga) -> None:
     assert fake.regs[0x00] == 0x280
 
 
+def test_hum_notch_only_runs_under_pc_control(fake: FakeFpga) -> None:
+    """The hum notch has no board switch: bit 10 counts only under PC control (live bit 14)."""
+    client.put("/api/control/hum_notch", json={"on": True})
+    assert client.get("/api/status").json()["live"]["hum_notch_on"] is False
+    client.put("/api/control/pc_control", json={"on": True})
+    status = client.get("/api/status").json()
+    assert status["live"]["hum_notch_on"] is True
+    assert status["live"]["compressor_on"] is False  # only its own bit
+    assert fake.regs[0x00] == 0x480
+    client.put("/api/control/hum_notch", json={"on": False})
+    assert client.get("/api/status").json()["live"]["hum_notch_on"] is False
+    assert fake.regs[0x00] == 0x080  # PC control stays
+
+
 def test_compressor_settings_in_their_units(fake: FakeFpga) -> None:
     """The compressor's settings go out in dBFS, a ratio and dB; writes convert as top does."""
     settings = client.get("/api/status").json()["settings"]
@@ -512,6 +542,29 @@ def test_compressor_settings_in_their_units(fake: FakeFpga) -> None:
         assert client.put(f"/api/registers/{name}", json={"value": bad}).status_code == 400
 
 
+def test_compressor_attack_takes_the_nearest_setting(fake: FakeFpga) -> None:
+    """The attack goes out in ms and is stored as a shift 4 .. 8, the nearest one."""
+    attack = client.get("/api/status").json()["settings"]["comp_attack"]
+    assert attack == {"value": 5.33, "unit": "ms", "text": "5.33 ms", "raw": 8}
+    reply = client.put("/api/registers/comp_attack", json={"value": "1.2"})
+    assert reply.status_code == 200
+    assert reply.json()["text"] == "1.33 ms"  # what the board holds, not what was typed
+    assert fake.regs[0x1A] == 6
+    for bad in ("0", "0.2", "8"):
+        assert client.put("/api/registers/comp_attack", json={"value": bad}).status_code == 400
+    assert fake.regs[0x1A] == 6
+
+
+def test_version_7_board_has_no_attack(fake: FakeFpga) -> None:
+    """A version 7 board (no 0x1A): the attack is null, the rest of the compressor works."""
+    fake.version = 7
+    del fake.regs[0x1A]
+    status = client.get("/api/status").json()
+    assert status["settings"]["comp_attack"] is None
+    assert status["settings"]["comp_makeup"]["raw"] == 1020
+    assert status["version_ok"] is False
+
+
 def test_gain_reduction_meter(fake: FakeFpga) -> None:
     """The status carries the gain reduction (0x19) as a meter in dB, not as a setting."""
     fake.comp_reduction = 1532  # log2 x 1024: 9.0 dB
@@ -523,10 +576,10 @@ def test_gain_reduction_meter(fake: FakeFpga) -> None:
 
 
 def test_meter_is_null_on_an_older_board(fake: FakeFpga) -> None:
-    """A version 6 board (no 0x16..0x19): status still works, the meter and settings are null."""
+    """A version 6 board (no 0x16..0x1A): status still works, the meter and settings are null."""
     fake.version = 6
     fake.comp_reduction = None
-    for addr in (0x16, 0x17, 0x18):
+    for addr in (0x16, 0x17, 0x18, 0x1A):
         del fake.regs[addr]
     reply = client.get("/api/status")
     assert reply.status_code == 200

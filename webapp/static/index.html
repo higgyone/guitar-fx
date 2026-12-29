@@ -26,8 +26,68 @@
         }
         /* Keep the number box narrow, so on a phone's narrow screen the
            slider gets most of the row (it's the part you drag). */
-        [role="group"] input[type="number"] {
-            max-width: 7em;
+        .value-box {
+            width: 100%;
+            max-width: 7rem;
+        }
+        [role="group"] .value-box input[type="number"] {
+            padding-left: 0.75rem;
+            border-radius: var(--pico-border-radius); /* Pico squares off joined edges */
+            appearance: textfield; /* no up / down arrows: they'd take the number's room */
+        }
+        .value-box input::-webkit-inner-spin-button {
+            appearance: none; /* the same, for Chrome and Safari */
+            margin: 0;
+        }
+        /* The unit, inside the box at its right (app.js withUnit). */
+        .value-box span {
+            position: absolute; /* Pico makes a group's children position: relative */
+            top: 50%;
+            right: 0.75rem;
+            transform: translateY(-50%);
+            color: var(--pico-muted-color);
+            pointer-events: none; /* a click on the unit goes to the box */
+        }
+        /* A small gap between a slider's line and its number box. */
+        [role="group"] input[type="range"] {
+            margin-right: 0.75rem;
+        }
+        /* A slider that only takes a few values (app.js withDetents): a mark
+           below the line at each stop, then its value. Pico's thumb is 1.25rem
+           wide and its centre stops half that from each end, so the marks start
+           and end there too. Each mark has no width of its own, so
+           space-between puts its centre exactly where the thumb's centre
+           stops. */
+        .detents {
+            margin: 0 0.75rem; /* room for the end values inside the row's focus outline */
+        }
+        [role="group"] .detents input[type="range"] {
+            display: block;
+            margin-right: 0; /* .detents has the gap */
+            z-index: 1; /* the thumb covers the mark it is on */
+        }
+        .detent-marks {
+            display: flex;
+            justify-content: space-between;
+            padding: 0 0.625rem;
+            margin-top: -0.4375rem; /* up to the bottom edge of the slider's line */
+            pointer-events: none; /* clicks go to the slider */
+        }
+        .detent-marks span {
+            width: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            font-size: 0.75em;
+            white-space: nowrap;
+        }
+        .detent-marks span::before {
+            content: "";
+            flex: none;
+            width: 2px;
+            height: 0.6rem;
+            margin-bottom: 0.2rem;
+            background-color: var(--pico-muted-color);
         }
         /* The PC control switch with its round "i" button beside it. */
         .switch-row {
@@ -77,8 +137,8 @@
                     aria-expanded="false" aria-controls="pc-help" title="What is PC control?">i</button>
             </div>
             <small id="pc-help" hidden>
-                On: this page picks the effects. Off: the board's switches do, and
-                the gate, compressor, chorus, delay and reverb can't run (no switch).
+                On: this page picks the effects. Off: the board's switches do, and the
+                hum notch, gate, compressor, chorus, delay and reverb can't run (no switch).
             </small>
             <!-- Presets (docs/webapp.md section 10): app.js fills the drop-down
                  and wires up the buttons. type="button": not a form's submit. -->

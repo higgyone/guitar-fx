@@ -505,7 +505,7 @@ distortion the hiss would be squashed up to the notes' level).
 |-----|--------|---------|----------|------|---------|
 | 0x00 | R/W | control | + bit 8 gate on (PC only) | `fx_gate` = bit 8 when PC control, else '0' | bit 7 = 0 |
 | 0x14 | R/W | gate threshold | open level / 4, 2**23 = full scale, unsigned | `unsigned(15 downto 0)`, opens at value << 2 | 2 097 (-60 dBFS) |
-| 0x15 | R/W | gate fade step | g's fall per sample once shut, Q.15 (1.0 = 32 768) | `unsigned(15 downto 0)` | 16 (42.7 ms) |
+| 0x15 | R/W | gate fade step | g's fall per sample once shut, Q.15 (1.0 = 32 768) | `unsigned(15 downto 0)` | 14 (48.8 ms) |
 | 0x10 | R | live state | — | + bit 12 gate on | — |
 
 - **0x16 and up were not used** (NAK) until v7 (the compressor, below).
@@ -518,7 +518,7 @@ distortion the hiss would be squashed up to the notes' level).
   (>> 6), release 21.3 ms (>> 10), hold 50 ms (2400 samples), ramp up
   1.33 ms (512 a sample).
 - **Defaults in top:** `g_gate_threshold_dbfs` (-60.0) and
-  `g_gate_fade_ms` (42.7), reals: `10 ** (dB / 20) x 2**23 / 4` and
+  `g_gate_fade_ms` (48.8), reals: `10 ** (dB / 20) x 2**23 / 4` and
   `32768 / (ms x 48)`, each rounded.
 - **fx.py:** `write gate_threshold -55` (dBFS), `write gate_fade 20` (ms),
   then `write control 0x180` to turn the gate on (PC control, the other
@@ -544,14 +544,14 @@ notes isn't lifted by the make-up gain).
 | Reg | Access | Setting | PC sends | FPGA | Default |
 |-----|--------|---------|----------|------|---------|
 | 0x00 | R/W | control | + bit 9 compressor on (PC only) | `fx_comp` = bit 9 when PC control, else '0' | bit 7 = 0 |
-| 0x16 | R/W | threshold | log2 units x 1024, signed: round(dBFS / 6.0206 x 1024) | `signed(15 downto 0)` | -4 082 (-24 dBFS) |
-| 0x17 | R/W | slope | 1 - 1/ratio, Q0.16: round((1 - 1/R) x 65 536), at most 65 535 | `unsigned(15 downto 0)` | 49 152 (4:1) |
-| 0x18 | R/W | make-up | log2 units x 1024: round(dB / 6.0206 x 1024) | `unsigned(11 downto 0)`; above 4 095 sends 4 095 | 1 020 (+6 dB) |
+| 0x16 | R/W | threshold | log2 units x 1024, signed: round(dBFS / 6.0206 x 1024) | `signed(15 downto 0)` | -4 167 (-24.5 dBFS) |
+| 0x17 | R/W | slope | 1 - 1/ratio, Q0.16: round((1 - 1/R) x 65 536), at most 65 535 | `unsigned(15 downto 0)` | 49 552 (4.1:1) |
+| 0x18 | R/W | make-up | log2 units x 1024: round(dB / 6.0206 x 1024) | `unsigned(11 downto 0)`; above 4 095 sends 4 095 | 1 174 (+6.9 dB) |
 | 0x19 | R | gain reduction | — | the compressor's latest reduction, log2 units x 1024 | — |
 | 0x10 | R | live state | — | + bit 13 compressor on | — |
 
-- **0x1A and up are not used** (NAK). A write to 0x19 is NAKed
-  (read only).
+- **0x1A and up were not used** (NAK) until v8 (the attack, below). A write
+  to 0x19 is NAKed (read only).
 - **Units:** the compressor works in log2 units (one octave = a doubling
   = 20 log10(2) = 6.0206 dB), x 1024, so a dB value is dB / 6.0206 x
   1024. No `10 ** (dB / 20)`: that is the gate's linear threshold.
@@ -561,10 +561,11 @@ notes isn't lifted by the make-up gain).
   slope covers 1:1 (0) to 65 536:1 (65 535, a limiter). The make-up
   covers 0 .. +24.07 dB. Every 16-bit value is safe.
 - **Fixed in `compressor`** (generics, not registers): hard knee; attack
-  5.3 ms (>> 8), release 171 ms (>> 13); 8 extra envelope fraction bits;
+  5.3 ms (>> 8; a register since v8), release 171 ms (>> 13); 8 extra
+  envelope fraction bits;
   log2 and exp2 from 64-entry tables. Latency 11 clocks.
-- **Defaults in top:** `g_comp_threshold_dbfs` (-24.0), `g_comp_ratio`
-  (4.0) and `g_comp_makeup_db` (6.0), reals, converted with the formulas
+- **Defaults in top:** `g_comp_threshold_dbfs` (-24.5), `g_comp_ratio`
+  (4.1) and `g_comp_makeup_db` (6.9), reals, converted with the formulas
   above, each rounded (the slope with `minimum(65535, ...)` after the
   round).
 - **fx.py:** `write comp_threshold -30` (dBFS), `write comp_ratio 6`,
@@ -581,6 +582,72 @@ notes isn't lifted by the make-up gain).
   compressor turned on over the UART alone, checked in place and at the
   DAC). On the board 2026-12-17: version 7, the defaults read back, a
   threshold write, and live bit 13 with control 0x280.
+
+### v8: the compressor's attack (2026-12-26)
+
+One more compressor setting; `g_version` = 8. By ear (2026-12-18) the fixed
+5.3 ms attack let the pick click through, and the delay echoed it.
+
+**Register map v8** (v7 plus):
+
+| Reg | Access | Setting | PC sends | FPGA | Default |
+|-----|--------|---------|----------|------|---------|
+| 0x1A | R/W | attack | shift n, 4 .. 8: round(log2(ms x 48)) | `unsigned(3 downto 0)`; below 4 sends 4, above 8 sends 8 | 8 (5.33 ms) |
+
+- **What it is:** each sample the envelope closes 1/2**n of the gap to a
+  louder input, so the time constant is 2**n samples:
+
+  | n | 4 | 5 | 6 | 7 | 8 |
+  |---|---|---|---|---|---|
+  | attack | 0.33 ms | 0.67 ms | 1.33 ms | 2.67 ms | 5.33 ms |
+
+- **The clamp** compares all 16 bits (20 gives 8, not its low 4 bits, 4).
+  The register keeps what was written; fx.py and the web app show the
+  clamped value.
+- **0x1B and up are not used** (NAK).
+- **Default in top:** `g_comp_attack_shift` (natural, 4 .. 8), passed on as
+  it is; 6 (1.33 ms) since 2026-12-29, by ear. The 8 above is
+  `ctrl_regs`' own, used only if top passes nothing.
+- **fx.py:** `write comp_attack 1.3` (ms) sends the nearest of the five, 6,
+  and reads back 1.33 ms; it refuses below 0.24 and above 7.5 ms. With a
+  version 7 bitstream `status` stops at `comp_attack` (NAK); the web app
+  shows "not on this board" instead.
+- **Web app:** a slider with five marked stops (`server.SLIDER_STOPS`).
+- **Checked by** `ctrl_regs_tb` (default, decode, the clamp at 0, 3, 9, 20,
+  0x8000 and 0xFFFF, version 8), `compressor_tb` (every shift, 77 718
+  checks) and `top_tb` (shift 6 from top's generic, all modes; mode 11
+  through the compressor), in xsim. On the board 2026-12-27: all five
+  settings write and read back.
+
+### v9: the hum notch (2026-12-28)
+
+An on/off bit for the hum notch (`hum_notch`: 50, 100 and 150 Hz, 5 Hz
+wide); `g_version` = 9. Like the gate, **it has no switch: it is on only
+under PC control** (bit 7 and bit 10 both set). In top it goes **first**, so
+the gate and the compressor react to the playing and not the hum, and the
+distortion can't turn hum into harmonics the notches would miss.
+
+**Register map v9** (v8 plus):
+
+| Reg | Access | Setting | PC sends | FPGA | Default |
+|-----|--------|---------|----------|------|---------|
+| 0x00 | R/W | control | + bit 10 hum notch on (PC only) | `fx_notch` = bit 10 when PC control, else '0' | bit 7 = 0 |
+| 0x10 | R | live state | — | + bit 14 hum notch on | — |
+
+- **No settings registers:** the frequencies and the width are fixed in
+  `hum_notch`. **0x1B and up are still not used** (NAK).
+- **An older bitstream** stores bit 10 (0x00 reads back as written) but does
+  nothing with it: live bit 14 stays 0. fx.py and the web app show the
+  notch as off there; the web app also warns that the versions differ.
+- **fx.py:** `write control 0x480` turns it on (PC control, the other
+  effects off); `status` shows the hum notch line.
+- **Web app:** a Hum notch card, first in the list, with only a switch.
+  Presets save it; one saved before v9 leaves it as it was.
+- **Checked by** `ctrl_regs_tb` (`fx_notch` off without the PC and on with
+  it, live bit 14, version 9) and `top_tb` mode 12 (the notch turned on over
+  the UART alone, a bit-exact model checked in place and at the DAC), in
+  xsim. On the board 2026-12-28: version 9, live bit 14 with control
+  0x480, off with 0x400 (no PC control).
 
 ### Reading registers (user request, 2026-11-17)
 

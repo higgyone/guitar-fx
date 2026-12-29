@@ -10,8 +10,8 @@
 --
 -- Per sample, in this order (the same as comp_fixed in the model):
 --   1. a     = abs(x) << g_env_frac_bits      (8 extra fraction bits)
---   2. env   = env + (a - env) >> 8     if a > env   (attack, 5.3 ms)
---      env   = env + (a - env) >> 13    otherwise    (release, 171 ms)
+--   2. env   = env + (a - env) >> attack_shift  if a > env  (attack, 8: 5.3 ms)
+--      env   = env + (a - env) >> 13            otherwise   (release, 171 ms)
 --   3. level = log2 of (env >> g_env_frac_bits), in log2 units x 1024,
 --              0 = full scale (1 unit = 6.02 dB, 1 LSB = 0.006 dB):
 --                env 0: -23 x 1024 (the lowest level)
@@ -33,6 +33,9 @@
 --                    round(dBFS / 6.0206 x 1024); -24 dBFS = -4082
 --   slope          : 1 - 1/ratio, Q0.16: 1:1 = 0, 4:1 = 49152, inf:1 = 65535
 --   makeup         : log2 units x 1024, 0 .. 4095 = 0 .. +24.07 dB; +6 dB = 1020
+--   attack_shift   : n, 4 .. 8 (ctrl_regs clamps it): the envelope closes
+--                    1/2**n of the gap per sample; 4 = 0.33 ms, 6 = 1.3 ms,
+--                    8 = 5.3 ms. Smaller = faster.
 --   gain_reduction : red, log2 units x 1024 (0 = none; 1024 = 6.02 dB)
 --   sample_out     : Q1.23, saturated
 --
@@ -78,7 +81,6 @@ library ieee;
 
 entity compressor is
     generic (
-        g_attack_shift  : natural := 8;  -- envelope rises 1/256 per sample: 5.3 ms
         g_release_shift : natural := 13; -- envelope falls 1/8192 per sample: 171 ms
         g_env_frac_bits : natural := 8   -- extra fraction bits in s_env
     );
@@ -90,6 +92,7 @@ entity compressor is
         threshold        : in    signed(15 downto 0);   -- log2 units x 1024, 0 or below
         slope            : in    unsigned(15 downto 0); -- 1 - 1/ratio, Q0.16
         makeup           : in    unsigned(11 downto 0); -- log2 units x 1024, 0 .. +24 dB
+        attack_shift     : in    unsigned(3 downto 0);  -- envelope rises 1/(2**attack_shift) per sample
         gain_reduction   : out   unsigned(15 downto 0); -- the meter: red, log2 units x 1024
         sample_out       : out   signed(23 downto 0);
         sample_out_valid : out   std_logic
@@ -328,7 +331,7 @@ begin
                 v_diff := s_abs - s_env;
                 -- Rising level: fast attack; falling: slow release.
                 if (v_diff > 0) then
-                    s_env <= s_env + shift_right(v_diff, g_attack_shift);
+                    s_env <= s_env + shift_right(v_diff, to_integer(attack_shift));
                 else
                     s_env <= s_env + shift_right(v_diff, g_release_shift);
                 end if;

@@ -65,7 +65,7 @@ from record_effects import level_match, riff
 FS = 48000
 
 # ---- Fixed design values (generics in the VHDL) ---------------------------
-ATTACK_SHIFT = 8  # envelope rises 1/256 of the way per sample: 5.3 ms
+ATTACK_SHIFT = 8  # default attack: envelope rises 1/256 per sample, 5.3 ms
 RELEASE_SHIFT = 13  # falls 1/8192 per sample: 171 ms
 ENV_FRAC_BITS = 8  # extra fraction bits in the fixed-point envelope: 32 bits, not 24
 
@@ -337,13 +337,13 @@ def gain_q15(x: int, g: int) -> int:
 
 
 def comp_fixed(
-    x: list[int], thresh: int, slope: int, makeup: int
+    x: list[int], thresh: int, slope: int, makeup: int, attack_shift: int = ATTACK_SHIFT
 ) -> tuple[list[int], list[int], list[int]]:
     """The compressor bit-exact to the hardware.
 
     Per sample s of x:
         1. a = abs(s) << ENV_FRAC_BITS
-        2. env: as noise_gate_model.gate_fixed, with ATTACK_SHIFT / RELEASE_SHIFT
+        2. env: as noise_gate_model.gate_fixed, with attack_shift / RELEASE_SHIFT
            (env is Q1.23 with ENV_FRAC_BITS more fraction bits: 32 bits)
         3. level = log2_fixed(env >> ENV_FRAC_BITS)
         4. over = max(level - thresh, 0)
@@ -357,6 +357,8 @@ def comp_fixed(
         thresh (int): threshold register (threshold_reg).
         slope (int): ratio register (slope_reg).
         makeup (int): make-up register (makeup_reg).
+        attack_shift (int): attack register, 4 .. 8 (4 = 0.33 ms, 8 = 5.3 ms);
+            ctrl_regs clamps it in the hardware, not here.
 
     Returns:
         tuple of three lists of int: (y the output Q1.23, env the envelope
@@ -373,7 +375,7 @@ def comp_fixed(
         # VHDL's shift_right on signed) doesn't drag a quiet envelope down.
         a = abs(s) << ENV_FRAC_BITS
         if a > env:
-            env += (a - env) >> ATTACK_SHIFT
+            env += (a - env) >> attack_shift
         else:
             env += (a - env) >> RELEASE_SHIFT
 
