@@ -369,8 +369,9 @@ its testbench are done; `hum_notch` is first in top's chain with its mux;
 `top_tb` modes pass (12 is the hum notch). `fx.py`, the web app and
 docs/uart.md have it too. Built (timing met) and in the pedal's flash:
 **the board runs version 9.** Both ear tests done 2026-12-29, and the
-1.33 ms attack is top's default. **Next: build and program (step 4), then
-merge into main.**
+1.33 ms attack is top's default, built and in the flash. All merged into
+main: every effect in the spec is done. **Next: pick a bigger one (step 6,
+or the real-time spectrum on the Later list).**
 
 **Before that (2026-12-27, Vivado PC): the attack register, step 4
 below.** Two branches pushed, neither merged:
@@ -443,9 +444,13 @@ below.** Two branches pushed, neither merged:
    - [x] Web app: "Default (power-on)" first in the preset list (Claude, at
      the user's request, 2026-12-29): every setting back to `fx.DEFAULTS`,
      every effect off. Change `fx.DEFAULTS` with top's generics: a test
-     compares them. Not tried on the board yet.
-   - [ ] Build and program (until then the board powers up at 5.33 ms),
-     then merge the three branches into main (`hum-notch` holds them all).
+     compares them.
+   - [x] Built and in the flash (2026-12-29): timing met, WNS +0.436 ns,
+     WHS +0.024, same size (4153 LUTs, 52 DSPs, 44.5 Block RAM). All 22
+     power-on settings on the board equal `fx.DEFAULTS` (attack 1.33 ms);
+     web app tests with `--board COM4`: 168 passed, 49 skipped (fake only).
+   - [x] `hum-notch` merged into main (2026-12-29), and with it
+     `power-on-defaults` and `compressor-attack`.
 5. **Hum notch** (spec section 6, "opt": the last effect on the spec's
    list): IIR notches at 50 Hz and harmonics, cascaded biquads. Reuses the
    tone filter's biquad; the new ideas are a notch's pole / zero placement

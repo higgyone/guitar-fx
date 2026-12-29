@@ -76,4 +76,8 @@ Tasks that need Vivado. Tick them off on the Vivado PC and push.
   `top_tb` modes pass in CLI xsim. Built in `build/vivado/`: timing met,
   WNS +0.535 ns (was +0.402), 52 DSPs. In the flash the same day (this time
   it answered without pressing PROG), `fx.py status` reads version 9; the
-  web app tests pass on the board (166 passed, 48 skipped). Left: by ear.
+  web app tests pass on the board (166 passed, 48 skipped). By ear
+  2026-12-29: no hum difference in this setup, kept (off at power-up).
+- [x] Compressor attack default 1.33 ms (2026-12-29): no new files. Timing
+  met, WNS +0.436 ns; in the flash, power-on settings checked, web app
+  tests on the board: 168 passed, 49 skipped.
