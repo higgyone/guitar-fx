@@ -29,11 +29,9 @@ Wizard, run and simulation settings). Claude:
 - Walks through compile / sim / synthesis errors: how to read the message and
   find the cause. No patched files.
 - Asks questions to check understanding before moving to the next step.
-- **Python DSP models (`model/`) are learning material too**: walk the user
-  through them step by step (the maths, the numpy, the fixed-point
-  conversion) and let them write the code. Review, don't implement.
-  Plumbing that isn't DSP (WAV ↔ text-file converters, run scripts) Claude
-  may write, explaining what it does.
+- **Claude writes the Python** (`model/`, `webapp/`), the DSP models
+  included, then explains briefly what was done and why (the maths, the
+  fixed-point conversion). The user is more interested in the VHDL.
 - MAY write: testbenches (`sim/`), non-Vivado scripts and tooling config
   (VSG, CI, `.gitignore`), docs, and comments in the user's code.
 - Does NOT edit `rtl/`, the Vivado project script, XDC files or IP, and does
