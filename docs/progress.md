@@ -54,10 +54,10 @@ every session (either PC); update it at the end.**
     in short chunks so the sliders still answer.
   - [ ] The live graph on the web page (Claude).
   - [ ] Maybe a faster UART: `g_uart_clks_per_bit` 107 (~921 600 baud).
-- [ ] **The PCB logo in the web app (added 2026-12-29, user's request).**
+- [x] **The PCB logo in the web app (added 2026-12-29, user's request).**
   The guitar / amp / lightning bolt from the preamp's silkscreen,
-  `hardware/preamp/art/guitar_amp_bolt.svg` (and `.png`): show it on the
-  page (Claude). Check it on a phone and in the dark theme.
+  `hardware/preamp/art/guitar_amp_bolt.svg`, beside the page's title
+  (Claude, 2026-12-29).
 - **Pmod rotary encoder (added 2026-11-29; the user has one).** Turn a
   knob to change effect settings on the board, without the PC. New ideas:
   quadrature decoding (two signals 90° apart; the order of their edges
