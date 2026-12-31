@@ -48,8 +48,9 @@ every session (either PC); update it at the end.**
   Branch `spectrum`:
   - [x] `model/spectrum.py` (Claude, at the user's request): Hann window,
     FFT, dBFS; checks itself and plots a test signal.
-  - [ ] Capture block (user): on "go", store 4096 samples in a row in
-    Block RAM (16 bits each), then "done". Testbench: Claude.
+  - [x] Capture block (user, 2026-12-31): `rtl/sample_capture.vhd`, right
+    first time; `sample_capture_tb` (Claude) passes with 16 and 4096
+    samples and catches six broken versions.
   - [ ] A block-read command (user): one command sends back many samples,
     in short chunks so the sliders still answer.
   - [x] The live graph on the web page (Claude, 2026-12-31): works on the
@@ -389,13 +390,13 @@ docs/uart.md have it too. Built (timing met) and in the pedal's flash:
 1.33 ms attack is top's default, built and in the flash. All merged into
 main: every effect in the spec is done.
 
-**Where it stopped (2026-12-29, end of session, Vivado PC): the real-time
+**Where it stopped (2026-12-31, Vivado PC): the real-time
 spectrum, branch `spectrum`** (plan: the Later list at the top). The maths
-is done (`model/spectrum.py`) and tried on real sound; no VHDL yet.
-**Next: the capture block, `sample_capture` (user):** wait for `start`,
-store the next 4096 valid samples (16 bits) in Block RAM, raise `done`;
-the UART side reads the RAM. Claude explains it, gives a skeleton and
-writes the testbench. The web page's graph is ready for it (webapp.md
+is done (`model/spectrum.py`) and tried on real sound.
+`sample_capture` is written and tested (2026-12-31). **Next: the UART side
+(user), uart.md section 5, v10:** 0x1B in `ctrl_regs` (start, ready), then
+in `cmd_decoder` the 512-byte reply to 0x1C and waiting for `tx_full`, then
+top. The web page's graph is ready for it (webapp.md
 section 12; the agreed UART commands: uart.md section 5, v10), and the page's accessibility
 is improved (section 13). Also open: the notch's drops measured again through
 WDM-KS, when the USB adapter next feeds the pedal.
