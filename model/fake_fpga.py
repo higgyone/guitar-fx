@@ -61,7 +61,7 @@ class FakeFpga:
             0x18: 1020,  # compressor make-up +6 dB
             0x1A: 8,  # compressor attack shift: 5.3 ms
         }
-        self.version = 9
+        self.version = 10
         # Register 0x19 (read only): no audio here, so tests set it; None
         # makes it NAK, as a board older than version 7 does.
         self.comp_reduction: int | None = 0

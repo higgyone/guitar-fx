@@ -131,7 +131,7 @@ entity ctrl_regs is
         g_default_comp_slope     : natural := 49152; -- Q0.16: 4:1
         g_default_comp_makeup    : natural := 1020;  -- log2 units x 1024: +6 dB
         g_default_comp_attack    : natural := 8;     -- attack shift, 4 .. 8: 5.3 ms
-        g_version                : natural := 9      -- read back at 0x7F (9: the hum notch, control bit 10)
+        g_version                : natural := 10     -- read back at 0x7F (10: sample capture, 0x1B and 0x1C)
     );
     port (
         clk   : in    std_logic; -- s_clk, 98.305 MHz

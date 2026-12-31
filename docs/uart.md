@@ -649,7 +649,7 @@ distortion can't turn hum into harmonics the notches would miss.
   xsim. On the board 2026-12-28: version 9, live bit 14 with control
   0x480, off with 0x400 (no PC control).
 
-### v10: sample capture, for the spectrum (agreed 2026-12-31, not built)
+### v10: sample capture, for the spectrum (2026-12-31, on the board)
 
 The PC reads a block of 4096 output samples and works out the spectrum
 (webapp.md section 12). `g_version` = 10.

@@ -51,16 +51,16 @@ every session (either PC); update it at the end.**
   - [x] Capture block (user, 2026-12-31): `rtl/sample_capture.vhd`, right
     first time; `sample_capture_tb` (Claude) passes with 16 and 4096
     samples and catches six broken versions.
-  - [ ] A block-read command (user): one command sends back many samples,
+  - [x] A block-read command (user): one command sends back many samples,
     in short chunks so the sliders still answer. 0x1B (start, ready) is in
     `ctrl_regs`, 0x1C (512 bytes, waiting for `tx_full`) in `cmd_decoder`;
-    both tested (2026-12-31). Left: connect them in top.
+    connected in top, version 10, on the board (2026-12-31).
   - [x] The live graph on the web page (Claude, 2026-12-31): works on the
     fake FPGA's made-up sound; the UART commands (0x1B, 0x1C) are agreed:
     uart.md section 5, v10.
   - [ ] Maybe a faster UART: `g_uart_clks_per_bit` 107 (~921 600 baud).
-- [ ] **Agent review of the code (added 2026-12-31, user's request; run it
-  later, when the user says).** An agent reads the code (VHDL, testbenches,
+- [x] **Agent review of the code (user's request; run 2026-12-31).**
+  Findings, none fixed yet: [code_review.md](code_review.md). An agent reads the code (VHDL, testbenches,
   Python, web app) and lists issues: bugs, wrong or stale comments, and code
   that is hard to follow. The user prefers clear, wordier code to short,
   clever code, so it should flag clever one-liners, and not suggest making
@@ -402,15 +402,21 @@ main: every effect in the spec is done.
 **Where it stopped (2026-12-31, Vivado PC): the real-time
 spectrum, branch `spectrum`** (plan: the Later list at the top). The maths
 is done (`model/spectrum.py`) and tried on real sound.
-`sample_capture` is written and tested (2026-12-31). So are 0x1B in
-`ctrl_regs` (start, ready) and 0x1C in `cmd_decoder` (the 512-byte reply).
-**Next (user): `top.vhd`**, which does not build until it is done: add
-`sample_capture` (tap: just before the output gain), connect start, ready,
-the sample address and data, and `tx_full`; `g_version` 10. Then a capture in
-`top_tb` (Claude), the build, and the real pedal. The web page's graph is ready for it (webapp.md
-section 12; the agreed UART commands: uart.md section 5, v10), and the page's accessibility
-is improved (section 13). Also open: the notch's drops measured again through
-WDM-KS, when the USB adapter next feeds the pedal.
+**The spectrum works on the
+real pedal: version 10 is in the flash** (WNS +0.340 ns). The user wrote
+`sample_capture`, 0x1B in `ctrl_regs`, 0x1C in `cmd_decoder` and the wiring in
+top. Tested: each block's testbench, `top_tb`, and `top_capture_tb` (a full
+4096-sample block through top over the UART, with a stand-in clock from
+`sim/stubs/`); on the board, captures and the live graph (webapp.md section
+12 has the times). **Checked with known tones** (USB
+adapter into the pedal): five tones of equal level, 50 to 1000 Hz, all read
+-38.1 dBFS, and a tone 15.6 dB louder read 15.6 dB higher. **The hum notch,
+measured again from the pedal's own samples:** 50 Hz -33 dB, 100 Hz -44, 150 Hz
+-47 (100 and 150 end up at the noise floor, so the real drops may be more);
+440 Hz and 1 kHz unchanged. Same twice.
+
+**Next:** the review's list, [code_review.md](code_review.md): the web app's
+Origin check first (Claude), `soft_start`'s counter range (user).
 
 **Before that (2026-12-27, Vivado PC): the attack register, step 4
 below.** Two branches pushed, neither merged:
@@ -548,7 +554,8 @@ below.** Two branches pushed, neither merged:
      recordings with the notch off differ by up to 1.6 dB).
      **Treat the drops as rough:** recorded through shared WASAPI, whose
      mic processing hides quiet sounds, so the real ones may be smaller
-     (`hum_notch_tb`: 32 dB). To repeat through WDM-KS.
+     (`hum_notch_tb`: 32 dB). Measured again
+     2026-12-31 from the pedal's own samples: -33 / -44 / -47 dB.
      ![hum notch bench](img/hum_notch_bench.png)
      **Kept as it is, off at power-up**; no VHDL change.
 6. **Then a bigger one** (see "Priorities: Later" at the top): the

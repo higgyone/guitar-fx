@@ -756,18 +756,20 @@ page. Then the browser, two tabs side by side, and the phone. **Decided 2026-12-
 A live graph of level against frequency, on its own card with a switch (off
 at first). The FPGA stores 4096 output samples in a row, the server reads
 them over the UART and does the maths (`model/spectrum.py`), and the page
-draws it. **The page, server and fake FPGA are done (Claude); the FPGA side
-is not: a real pedal answers NAK, and the page says it can't send its
-samples yet.** The fake's sound is made up, and the page says so.
+draws it. **Works on the real pedal since version 10 (2026-12-31);** an older
+pedal answers NAK, and the page says it can't send its samples yet. The
+fake's sound is made up, and the page says so.
 
 **The UART commands, agreed 2026-12-31** (0x1B starts a capture and says when
 it is ready, 0x1C reads one chunk of 256 samples): uart.md section 5, "v10".
-The user writes the VHDL.
+The user wrote the VHDL.
 
-- The server lets other commands in between chunks, so a slider waits
-  45 ms at most, not 0.7 s.
-- Expect about one graph a second at 115 200 baud (worked out, not
-  measured).
+- The server lets other commands in between chunks, so a command waits for
+  one chunk (48 ms measured), not for all 16.
+- Measured on the board: 0.10 s to fill, 0.77 s to read; about 1.5 s from
+  one graph to the next with the page open (its live state is read too).
+- Setting a value takes 0.43 s, or 0.47 s with the graph on: almost all of
+  it was there before (the server reads every register back after a write).
 
 `GET /api/spectrum`: one capture and its spectrum (`step_hz`, `levels` in
 dBFS, `loudest`, `hum`, `made_up`). 501: the board has no capture block; 503:

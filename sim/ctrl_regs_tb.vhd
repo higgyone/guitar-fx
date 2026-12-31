@@ -50,7 +50,7 @@
 --      whatever the switches do. The live-state register 0x10 matches every time (bits 0..3
 --      fx_*, 4..6 SW0..SW2, 7 PC control, 8 SW3, 9 fx_delay, 10 fx_mod, 11
 --      fx_reverb, 12 fx_gate, 13 fx_comp, 14 fx_notch).
---   6. Version at 0x7F = g_version (the default, 9).
+--   6. Version at 0x7F = g_version (the default, 10).
 --   7. Every writable register gets its own value, then all 23 are read
 --      back: a write that lands in the wrong register (a case number off
 --      by one in write_proc) shows up here. The make-up's own value
@@ -851,7 +851,7 @@ begin
         check_read(16#19#, 16#0A5A#);                                                                                  -- still the driven value
         check_read(16#1A#, 5);
         check_comp("after ignored writes", -3000, 32768, 2000, 5);
-        check_read(16#7F#, 9);
+        check_read(16#7F#, 10);
         report "4 read-only and unknown writes ignored: ok"
             severity note;
 
@@ -959,7 +959,7 @@ begin
             severity note;
 
         -- 6. Version.
-        check_read(16#7F#, 9);
+        check_read(16#7F#, 10);
         report "6 version: ok"
             severity note;
 

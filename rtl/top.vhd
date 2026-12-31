@@ -145,6 +145,10 @@
 -- is last in the chain, so effects see the guitar's real level whatever the
 -- output is plugged into.
 --
+-- Sample capture: sample_capture stores 4096 samples of what goes into the
+-- output gain when the PC asks, and the PC reads them over the UART and draws
+-- their spectrum (docs/webapp.md section 12).
+--
 -- Signal names: each sample / valid pair is named after the block that
 -- drives it (s_rx_sample is i2s_rx's output, s_gain_sample is
 -- output_gain_stage's, and so on).
@@ -227,14 +231,16 @@
 -- PC control over the UART: the Arty's USB-UART, uart_txd_in (A9, PC ->
 -- FPGA) and uart_rxd_out (D10, FPGA -> PC), 115 200 baud 8N1.
 --   uart (uart_rx + transmit FIFO + uart_tx) -> cmd_decoder (3-byte
---   commands, replies ACK / NAK / CAN, reads reply ACK + 2 bytes) ->
+--   commands, replies ACK / NAK / CAN, reads reply ACK + 2 bytes,
+--   or ACK + 512 bytes for the captured samples) ->
 --   ctrl_regs (registers: 0x00 control, 0x01 output gain, 0x02 drive,
 --   0x03 threshold, 0x04 tremolo depth, 0x05 tremolo rate, 0x06 delay
 --   time, 0x07 delay feedback, 0x08 delay mix, 0x09 .. 0x0D mod delay
 --   rate, base, depth, feedback and mix, 0x10 live state, 0x11 .. 0x13
 --   reverb feedback, damp and mix, 0x14 gate threshold, 0x15 gate fade,
 --   0x16 .. 0x18 compressor threshold, slope and make-up, 0x19 gain
---   reduction, 0x1A compressor attack shift, 0x7F version).
+--   reduction, 0x1A compressor attack shift, 0x1B sample capture start and
+--   ready, 0x1C the captured samples, 0x7F version).
 -- ctrl_regs gives the effects their on/off bits (the switches while
 -- register 0x00 bit 7 is '0', which is how it starts; the PC's bits once
 -- it sets bit 7; the mod delay, the delay, the reverb, the gate, the
@@ -246,7 +252,8 @@
 -- docs/uart.md section 5. g_uart_clks_per_bit = s_clk / baud rate: 853 for
 -- 115 200 at 98.305 MHz (+0.04 %); top_tb makes it small.
 --
--- Pins: constraints/Arty-A7-35-Master.xdc. Testbench: sim/top_tb.vhd.
+-- Pins: constraints/Arty-A7-35-Master.xdc. Testbenches: sim/top_tb.vhd, and
+-- sim/top_capture_tb.vhd for the sample capture.
 
 library ieee;
     use ieee.std_logic_1164.all;
@@ -489,6 +496,15 @@ architecture rtl of top is
     signal s_in_sample       : signed(23 downto 0);
     signal s_in_sample_valid : std_logic;
 
+    -- The sample capture, for the spectrum: ctrl_regs starts it and reads
+    -- "ready"; cmd_decoder reads the samples.
+    signal s_capture_start : std_logic;                     -- one-clock pulse: capture the next 4096 samples
+    signal s_capture_ready : std_logic;                     -- '1' once all 4096 are stored, until the next start
+    signal s_capture_addr  : unsigned(11 downto 0);         -- which sample to read (0 .. 4095)
+    signal s_capture_data  : std_logic_vector(15 downto 0); -- that sample, one clock later
+    -- uart -> cmd_decoder.
+    signal s_uart_tx_full : std_logic; -- '1' while the transmit queue has no room
+
 begin
 
     clock_audio : component clk_wiz_audio
@@ -728,6 +744,20 @@ begin
             sample_out_valid => s_gain_sample_valid
         );
 
+    -- Sample capture: records what goes into the output gain, so the volume
+    -- does not change the PC's spectrum. It only listens.
+    sample_capture : entity work.sample_capture
+        port map (
+            clk             => s_clk,
+            reset           => s_reset,
+            start           => s_capture_start,
+            sample_in       => s_soft_sample,
+            sample_in_valid => s_soft_sample_valid,
+            rd_addr         => s_capture_addr,
+            rd_data         => s_capture_data,
+            ready           => s_capture_ready
+        );
+
     -- Test tone: a 1 kHz sine, one sample per frame.
     test_tone : entity work.tone_gen
         port map (
@@ -755,7 +785,7 @@ begin
             rx_data        => s_uart_rx_data,
             rx_valid       => s_uart_rx_valid,
             rx_frame_error => s_uart_rx_frame_error,
-            tx_full        => open,
+            tx_full        => s_uart_tx_full,
             tx_overflow    => open
         );
 
@@ -779,12 +809,15 @@ begin
             rx_frame_error    => s_uart_rx_frame_error,
             tx_data           => s_cmd_tx_data,
             tx_valid          => s_cmd_tx_valid,
+            tx_full           => s_uart_tx_full,
             reg_addr          => s_cmd_reg_addr,
             reg_data          => s_cmd_reg_data,
             reg_write         => s_cmd_reg_write,
             reg_addr_valid    => s_ctrl_addr_valid,
             reg_addr_writable => s_ctrl_addr_writable,
-            reg_rdata         => s_ctrl_rdata
+            reg_rdata         => s_ctrl_rdata,
+            sample_data       => s_capture_data,
+            sample_addr       => s_capture_addr
         );
 
     -- Control registers: the power-up defaults are top's generics, converted
@@ -865,7 +898,9 @@ begin
             comp_slope          => s_comp_slope,
             comp_makeup         => s_comp_makeup,
             comp_attack         => s_comp_attack,
-            comp_gain_reduction => s_comp_gain_reduction
+            comp_gain_reduction => s_comp_gain_reduction,
+            capture_ready       => s_capture_ready,
+            capture_start       => s_capture_start
         );
 
     -- Reset synchroniser: two flip-flops on s_clk.

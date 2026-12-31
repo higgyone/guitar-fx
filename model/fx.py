@@ -68,14 +68,14 @@ COMP_MAKEUP_MAX = 0xFFF  # make-up is 12 bits (+24.07 dB); ctrl_regs clamps abov
 COMP_SLOPE_ONE = 2**16  # the compressor's slope is Q0.16: 1 - 1/ratio, x 65536
 COMP_ATTACK_MIN = 4  # fastest attack shift: 2**4 samples, 0.33 ms; ctrl_regs clamps below
 COMP_ATTACK_MAX = 8  # slowest attack shift: 2**8 samples, 5.3 ms; ctrl_regs clamps above
-# Sample capture, for the spectrum (docs/uart.md section 5, v10). No
-# bitstream has it yet, so the board answers NAK. Not in REGISTERS: these
-# aren't settings.
+# Sample capture, for the spectrum (docs/uart.md section 5, v10). A
+# board older than version 10 answers NAK. Not in REGISTERS: these aren't
+# settings.
 CAPTURE_REG = 0x1B  # write 1: capture a block now; read: bit 0 = the block is ready
 SAMPLES_REG = 0x1C  # read, with a chunk number as the value: that chunk's samples
 CAPTURE_SAMPLES = 4096  # samples in a block
 CHUNK_SAMPLES = 256  # samples in one reply: 513 bytes, 45 ms at 115200 baud
-EXPECTED_VERSION = 9  # ctrl_regs version (register 0x7F) this map is for: bump together
+EXPECTED_VERSION = 10  # ctrl_regs version (register 0x7F) this map is for: bump together
 
 # --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
 # name: Register(register number, format, read_only).
@@ -1310,7 +1310,7 @@ def self_test() -> None:
     write_reg(fake, 0x03, 0x1234)
     assert read_reg(fake, 0x03) == 0x1234
     assert read_reg(fake, 0x01) == 0x1000  # out_gain written above
-    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # version (9: the hum notch)
+    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # version (10: sample capture)
     print("write_reg / read_reg ok")
 
     # Step 4: helpers.
@@ -1567,7 +1567,7 @@ def self_test() -> None:
 
     # Stage 9: the hum notch: two bits, no registers of its own.
     fake = FakeFpga()
-    assert read_reg(fake, 0x7F) == 9  # ctrl_regs version 9
+    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # ctrl_regs version
     write_reg(fake, 0x00, 0x400)  # hum notch bit without PC control: still off
     assert read_reg(fake, 0x10) == 0
     write_reg(fake, 0x00, 0x480)  # PC control + hum notch
