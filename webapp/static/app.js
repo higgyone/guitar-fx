@@ -250,6 +250,70 @@ function pretty(name) {
     return name.replaceAll("_", " ");
 }
 
+// Read something out to screen readers: they speak whatever is put in
+// "page-announce". For news that doesn't come from the control being used:
+// errors, presets, the connection. Not for every slider move or meter
+// change, which would never stop talking. Things said close together go in one go,
+// so the second doesn't replace the first; emptying the line first makes the
+// same words twice count as news.
+let toAnnounce = [];
+
+function announce(text) {
+    const line = document.getElementById("page-announce");
+    toAnnounce.push(text);
+    if (toAnnounce.length > 1) {
+        return; // the timer below is already set
+    }
+    line.textContent = "";
+    setTimeout(() => {
+        line.textContent = toAnnounce.join(" ");
+        toAnnounce = [];
+    }, 100);
+}
+
+// Show why a control was refused, in the line beside it, and mark the control
+// as wrong for screen readers. "" clears both. name: a setting or a switch's bit.
+function showError(name, text) {
+    const line = document.getElementById(`error-${name}`);
+    const control = document.getElementById(`box-${name}`) || document.getElementById(`switch-${name}`);
+    line.textContent = text;
+    if (text) {
+        control.setAttribute("aria-describedby", line.id);
+    } else {
+        control.removeAttribute("aria-describedby");
+        control.removeAttribute("aria-invalid");
+    }
+}
+
+// Every old error gone: a preset has just set everything.
+function clearErrors() {
+    for (const name of [...Object.keys(SENDING), ...SWITCH_BITS]) {
+        showError(name, "");
+    }
+}
+
+// Grey a control out, or bring it back. The browser takes the focus off a
+// control that is greyed out: remember which one it was, so giveFocusBack can
+// return it when the board answers again.
+let lostFocus = null;
+
+function setDisabled(control, off) {
+    if (off && !control.disabled && document.activeElement === control) {
+        lostFocus = control;
+    }
+    control.disabled = off;
+}
+
+// Only if nothing else has been picked since (the focus is on the page itself).
+function giveFocusBack() {
+    const control = lostFocus;
+    lostFocus = null;
+    const nowhere = document.activeElement === document.body || document.activeElement === control;
+    if (control !== null && !control.disabled && nowhere) {
+        control.focus({ preventScroll: true });
+    }
+}
+
 // Make one element with some text in it. textContent (not innerHTML) puts
 // the text in as plain text, so nothing in it can be taken as HTML.
 function makeElement(tag, text, id) {
@@ -270,6 +334,12 @@ function makeSwitch(bit, text) {
     input.setAttribute("role", "switch");
     input.id = `switch-${bit}`;
     input.disabled = true; // until the first status says what it should show
+    // Waiting for the last press's reply: ignore this one.
+    input.addEventListener("click", (event) => {
+        if (input.dataset.busy === "yes") {
+            event.preventDefault();
+        }
+    });
     input.addEventListener("change", () => setControlBit(bit, input));
     label.appendChild(input);
     label.appendChild(document.createTextNode(` ${text}`));
@@ -288,22 +358,31 @@ function buildCards() {
         const header = document.createElement("header");
         const row = document.createElement("div");
         row.className = "switch-row";
-        if (effect.controlBit !== null) {
-            row.appendChild(makeSwitch(effect.controlBit, effect.title));
-        } else {
-            row.appendChild(makeElement("strong", effect.title));
-        }
         const help = makeHelp(effect);
+        // The title is a heading, so screen readers can jump between effects.
+        const title = makeElement("h2", "", help.id.replace("help-", "title-"));
+        title.className = "card-title";
+        if (effect.controlBit !== null) {
+            title.appendChild(makeSwitch(effect.controlBit, effect.title));
+        } else {
+            title.appendChild(makeElement("strong", effect.title));
+        }
+        row.appendChild(title);
+        article.setAttribute("aria-labelledby", title.id);
         row.appendChild(makeInfoButton(help, `What does ${effect.title} do?`));
         header.appendChild(row);
         if (effect.liveBit !== null) {
             header.appendChild(makeElement("small", "running: ?", `live-${effect.liveBit}`));
+        }
+        if (effect.controlBit !== null) {
+            header.appendChild(makeErrorLine(effect.controlBit));
         }
         header.appendChild(help); // under "running", so that stays by its switch
         article.appendChild(header);
 
         if (effect.controlBit === "distortion") {
             article.appendChild(makeSwitch("soft_clip", "Soft clip (off = hard clip)"));
+            article.appendChild(makeErrorLine("soft_clip"));
             // What really clips: under Switches control the board's switch
             // decides, whatever the (greyed-out) soft clip switch shows.
             article.appendChild(makeElement("p", "clipping: ?", "live-soft_clip"));
@@ -328,6 +407,13 @@ function buildCards() {
     };
     window.addEventListener("pointerup", endDrags);
     window.addEventListener("pointercancel", endDrags);
+}
+
+// The line beside a switch or a setting for its error; not there while empty.
+function makeErrorLine(name) {
+    const line = makeElement("small", "", `error-${name}`);
+    line.className = "control-error";
+    return line;
 }
 
 // Make one meter: its label and value on one line, then a bar (a
@@ -414,9 +500,11 @@ function makeSetting(name) {
         describeSlider(name);
         sendSetting(name, value);
     });
-    // Number box: "change" fires on Enter or when the box loses focus.
+    // Number box: "change" fires on Enter or when the box loses focus. Also
+    // when it is greyed out with a number half typed (the connection went):
+    // that number wasn't finished, so it isn't sent.
     box.addEventListener("change", () => {
-        if (box.value !== "") {
+        if (box.value !== "" && !box.disabled) {
             sendSetting(name, box.value);
         }
     });
@@ -424,6 +512,7 @@ function makeSetting(name) {
     row.appendChild(info.slider.stops ? withDetents(name, slider) : slider);
     row.appendChild(withUnit(box, info.unit));
     block.appendChild(row);
+    block.appendChild(makeErrorLine(name));
     return block;
 }
 
@@ -487,12 +576,11 @@ function moveSlider(name, value) {
     describeSlider(name);
 }
 
-// With stops, tell screen readers the value ("1.33 ms"), not the stop's number.
+// Tell screen readers the slider's value with its unit ("1.33 ms"): on its own
+// a slider says only its number (with stops, the stop's number).
 function describeSlider(name) {
-    if (REGISTERS[name].slider.stops) {
-        const text = `${fixed(name, sliderValue(name))} ${REGISTERS[name].unit}`.trim();
-        document.getElementById(`slider-${name}`).setAttribute("aria-valuetext", text);
-    }
+    const text = `${fixed(name, sliderValue(name))} ${REGISTERS[name].unit}`.trim();
+    document.getElementById(`slider-${name}`).setAttribute("aria-valuetext", text);
 }
 
 // Is this setting being used right now? Then a pushed status leaves its
@@ -527,8 +615,18 @@ async function sendSetting(name, text) {
         // The read-back goes in the label only (Q6.5), never the slider.
         document.getElementById(`setting-${name}`).textContent = result.body.text;
         action.textContent = `Last change: ${pretty(name)} ${result.body.text}`;
+        showError(name, "");
     } else {
         action.textContent = `Last change FAILED: ${pretty(name)} = ${text}: ${result.error}`;
+        showError(name, `${text} was not set: ${result.error}`);
+        // The box is only wrong while it still shows the refused number.
+        const box = document.getElementById(`box-${name}`);
+        if (box.value === text) {
+            box.setAttribute("aria-invalid", "true");
+        }
+        if (!state.dragging && state.waiting === null) {
+            announce(`${pretty(name)}: ${text} was not set: ${result.error}`); // once, not all through a drag
+        }
     }
 
     if (state.waiting !== null) {
@@ -555,18 +653,23 @@ function showSetting(name, setting, writes) {
         // The board doesn't have this register (an older bitstream: the
         // version warning at the top says so). Nothing to show or set.
         document.getElementById(`setting-${name}`).textContent = "not on this board";
-        slider.disabled = true;
-        box.disabled = true;
+        setDisabled(slider, true);
+        setDisabled(box, true);
         return;
     }
-    slider.disabled = false;
-    box.disabled = false;
+    // Just back from being greyed out: anything still in the box is old.
+    if (box.disabled && document.activeElement === box) {
+        box.blur(); // giveFocusBack returns the focus, after the value is in
+    }
+    setDisabled(slider, false);
+    setDisabled(box, false);
     if (settingBusy(name) || writes < SENDING[name].lastWrites) {
         return;
     }
     document.getElementById(`setting-${name}`).textContent = setting.text;
     moveSlider(name, setting.value);
     box.value = fixed(name, setting.value);
+    box.removeAttribute("aria-invalid"); // the board's own value: right again
 }
 
 // Set every switch from the control register (what the PC asks for).
@@ -579,7 +682,7 @@ function showSwitches(control) {
             continue;
         }
         input.checked = control[bit];
-        input.disabled = bit !== "pc_control" && !control.pc_control;
+        setDisabled(input, bit !== "pc_control" && !control.pc_control);
     }
 }
 
@@ -589,12 +692,15 @@ function showStatus(status) {
     document.getElementById("page-version").textContent = status.version;
     // The board and fx.py must agree on the register map (version 0x7F).
     const warning = document.getElementById("page-version-warning");
-    if (status.version_ok) {
-        warning.textContent = "";
-    } else {
-        warning.textContent =
-            `WARNING: the board is version ${status.version}, fx.py expects ${status.version_expected}. ` +
-            "Settings may go to the wrong registers: re-flash the board, or update fx.py.";
+    const wrongVersion = status.version_ok
+        ? ""
+        : `WARNING: the board is version ${status.version}, fx.py expects ${status.version_expected}. ` +
+          "Settings may go to the wrong registers: re-flash the board, or update fx.py.";
+    if (warning.textContent !== wrongVersion) {
+        warning.textContent = wrongVersion;
+        if (wrongVersion) {
+            announce(wrongVersion);
+        }
     }
     document.getElementById("page-control").textContent = status.live.pc_control ? "PC" : "Switches";
     showSwitches(status.control);
@@ -621,6 +727,7 @@ function showStatus(status) {
     for (const name of HARD_CLIP_SETTINGS) {
         document.getElementById(`block-${name}`).hidden = soft;
     }
+    giveFocusBack();
 }
 
 // After an error, put "?" back in every value, so old numbers don't look
@@ -628,7 +735,7 @@ function showStatus(status) {
 function clearValues() {
     lastStatus = null; // old: not to be shown again
     for (const bit of SWITCH_BITS) {
-        document.getElementById(`switch-${bit}`).disabled = true;
+        setDisabled(document.getElementById(`switch-${bit}`), true);
     }
     document.getElementById("page-version").textContent = "?";
     document.getElementById("page-control").textContent = "?";
@@ -642,8 +749,8 @@ function clearValues() {
         }
         for (const name of effect.settings) {
             document.getElementById(`setting-${name}`).textContent = "?";
-            document.getElementById(`slider-${name}`).disabled = true;
-            document.getElementById(`box-${name}`).disabled = true;
+            setDisabled(document.getElementById(`slider-${name}`), true);
+            setDisabled(document.getElementById(`box-${name}`), true);
         }
     }
     document.getElementById("live-soft_clip").textContent = "clipping: ?";
@@ -749,7 +856,8 @@ async function askServer(url, options = {}) {
 }
 
 // Send one switch to the server: PUT /api/control/{bit} with {"on": true / false}.
-// The switch is greyed out ("busy") until the reply; then every switch is set
+// The switch looks greyed out and ignores presses ("busy") until the reply, but
+// isn't disabled, which would take the keyboard's focus off it; then every switch is set
 // from the control value the board really holds (read back by the server).
 // The result goes on its own line ("page-action"), which a pushed status
 // doesn't touch, so an error stays up until the next click.
@@ -758,7 +866,7 @@ async function setControlBit(bit, input) {
     const action = document.getElementById("page-action");
     const wanted = input.checked ? "on" : "off";
     input.dataset.busy = "yes";
-    input.disabled = true;
+    input.setAttribute("aria-disabled", "true");
 
     const result = await askServer(`/api/control/${bit}`, {
         method: "PUT",
@@ -767,11 +875,18 @@ async function setControlBit(bit, input) {
     });
 
     input.dataset.busy = "no";
+    input.removeAttribute("aria-disabled");
+    if (liveSocket === null) {
+        setDisabled(input, true); // the connection went while this waited
+    }
     if (result.ok) {
         showSwitches(result.body.control);
         action.textContent = `Last change: ${pretty(bit)} ${wanted}`;
+        showError(bit, "");
     } else {
         action.textContent = `Last change FAILED: ${pretty(bit)} ${wanted}: ${result.error}`;
+        showError(bit, `Not switched ${wanted}: ${result.error}`);
+        announce(`${pretty(bit)} was not switched ${wanted}: ${result.error}`);
     }
     // If it failed, the next pushed status puts the switch back to the board's value.
 }
@@ -784,6 +899,16 @@ async function setControlBit(bit, input) {
 let liveSocket = null; // the open (or opening) WebSocket, or null
 let retryMs = 1000; // the wait before the next try
 let retryTimer = null; // the timer for that try, or null
+
+// Read the connection out when it changes, not at every retry or push.
+let connectionSaid = "connected"; // nothing to say when the page first connects
+
+function sayConnection(now, text) {
+    if (now !== connectionSaid) {
+        connectionSaid = now;
+        announce(text);
+    }
+}
 
 function connectLive() {
     retryTimer = null;
@@ -826,10 +951,12 @@ function connectLive() {
             // The board failed (Q11.9): the server's own words, as a failed GET did.
             clearValues();
             message.textContent = `error: ${status.error} (${status.hint})`;
+            sayConnection("error", message.textContent);
             return;
         }
         showStatus(status);
         message.textContent = "connected";
+        sayConnection("connected", "connected again");
         if (presetNames === null) {
             await loadPresetNames();
         }
@@ -838,7 +965,7 @@ function connectLive() {
         clearTimeout(watchdog);
         if (event.code === CLOSE_WRONG_TOKEN) {
             askForToken();
-            lostLive("the server wants its token (scan the QR code, or type it in)");
+            lostLive("the server wants its token (scan the QR code, or type it in)", "token");
         } else {
             lostLive("lost the server (is server.py still running?)");
         }
@@ -846,9 +973,11 @@ function connectLive() {
 }
 
 // The connection has gone: say why, "?" everywhere, try again later.
-function lostLive(why) {
+// kind: only a new kind of loss is read out (sayConnection).
+function lostLive(why, kind = "lost") {
     liveSocket = null;
     clearValues();
+    sayConnection(kind, why);
     document.getElementById("page-message").textContent = `${why}; trying again in ${retryMs / 1000} s`;
     retryTimer = setTimeout(connectLive, retryMs);
     retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
@@ -870,6 +999,7 @@ async function loadRegisters() {
     const result = await askServer("/api/registers");
     if (!result.ok) {
         document.getElementById("page-message").textContent = result.error;
+        sayConnection("lost", result.error);
         return false;
     }
     for (const register of result.body) {
@@ -915,15 +1045,31 @@ function markPresetChanged() {
     }
 }
 
-// Grey out the bar's buttons while one of them is waiting for the server,
-// so a second press can't land in the middle.
+// Is one of the bar's buttons waiting for the server? Then the buttons look
+// greyed out and ignore presses (setUpPresets), so a second press can't land in
+// the middle. Not disabled: that would take the keyboard's focus off them.
+let presetBusy = false;
+
 function presetButtonsBusy(busy) {
-    const off = busy || presetNames === null;
+    presetBusy = busy;
+    const off = presetNames === null;
     const select = document.getElementById("preset-select");
     select.disabled = off;
-    document.getElementById("preset-load").disabled = off;
-    document.getElementById("preset-delete").disabled = off || select.value === DEFAULT_LABEL;
-    document.getElementById("preset-save").disabled = off;
+    for (const id of ["preset-load", "preset-save", "preset-delete"]) {
+        const button = document.getElementById(id);
+        button.disabled = off || (id === "preset-delete" && select.value === DEFAULT_LABEL);
+        if (busy) {
+            button.setAttribute("aria-disabled", "true");
+        } else {
+            button.removeAttribute("aria-disabled");
+        }
+    }
+}
+
+// How a preset button's work went: on the page, and read out.
+function showPresetResult(text) {
+    document.getElementById("page-action").textContent = text;
+    announce(text);
 }
 
 // Fill the drop-down from GET /api/presets, keeping the choice (or picking
@@ -951,14 +1097,14 @@ function presetUrl(name) {
 
 // Default: every setting back to its power-on value, every effect off.
 async function loadDefaults() {
-    const action = document.getElementById("page-action");
     presetButtonsBusy(true);
     const result = await askServer("/api/defaults", { method: "POST" });
     presetButtonsBusy(false);
     if (!result.ok) {
-        action.textContent = `Going back to the defaults FAILED: ${result.error}`;
+        showPresetResult(`Going back to the defaults FAILED: ${result.error}`);
         return;
     }
+    clearErrors();
     showStatus(result.body);
     currentPreset = DEFAULT_LABEL;
     presetChanged = false;
@@ -967,7 +1113,7 @@ async function loadDefaults() {
     if (result.body.not_on_board.length > 0) {
         note = ` Not on this board (skipped): ${result.body.not_on_board.map(pretty).join(", ")}.`;
     }
-    action.textContent = `Every setting is back to its default (output level too) and every effect is off.${note}`;
+    showPresetResult(`Every setting is back to its default (output level too) and every effect is off.${note}`);
 }
 
 // Load: write the chosen preset to the board; the reply is a full status,
@@ -978,15 +1124,15 @@ async function loadPreset() {
         await loadDefaults();
         return;
     }
-    const action = document.getElementById("page-action");
     presetButtonsBusy(true);
     const result = await askServer(`${presetUrl(name)}/load`, { method: "POST" });
     presetButtonsBusy(false);
     if (!result.ok) {
-        action.textContent = `Loading preset ${name} FAILED: ${result.error}`;
+        showPresetResult(`Loading preset ${name} FAILED: ${result.error}`);
         return;
     }
     const body = result.body;
+    clearErrors();
     showStatus(body);
     currentPreset = body.preset;
     presetChanged = false;
@@ -999,14 +1145,13 @@ async function loadPreset() {
     if (body.not_on_board.length > 0) {
         note += ` Not on this board (skipped): ${body.not_on_board.map(pretty).join(", ")}.`;
     }
-    action.textContent = `Loaded preset ${body.preset}.${note}`;
+    showPresetResult(`Loaded preset ${body.preset}.${note}`);
 }
 
 // Save as...: ask for a name, then the server saves what the board holds
 // now (Q10.8). Ask first before replacing a preset (Q10.9: "Hall" and
 // "hall" are the same name).
 async function savePreset() {
-    const action = document.getElementById("page-action");
     const suggested = currentPreset === null || currentPreset === DEFAULT_LABEL ? "" : currentPreset;
     const typed = window.prompt("Save the sound on the board now as:", suggested);
     if (typed === null) {
@@ -1021,20 +1166,19 @@ async function savePreset() {
     const result = await askServer(presetUrl(name), { method: "PUT" });
     presetButtonsBusy(false);
     if (!result.ok) {
-        action.textContent = `Saving preset ${name} FAILED: ${result.error}`;
+        showPresetResult(`Saving preset ${name} FAILED: ${result.error}`);
         return;
     }
     currentPreset = result.body.name;
     presetChanged = false;
     showPresetState();
     await loadPresetNames(result.body.name);
-    action.textContent = `Saved preset ${result.body.name} (commit webapp/presets.json to keep it in git).`;
+    showPresetResult(`Saved preset ${result.body.name} (commit webapp/presets.json to keep it in git).`);
 }
 
 // Delete: ask to be sure, then delete the chosen preset.
 async function deletePreset() {
     const name = document.getElementById("preset-select").value;
-    const action = document.getElementById("page-action");
     if (!window.confirm(`Delete the preset "${name}"?`)) {
         return;
     }
@@ -1042,7 +1186,7 @@ async function deletePreset() {
     const result = await askServer(presetUrl(name), { method: "DELETE" });
     presetButtonsBusy(false);
     if (!result.ok) {
-        action.textContent = `Deleting preset ${name} FAILED: ${result.error}`;
+        showPresetResult(`Deleting preset ${name} FAILED: ${result.error}`);
         return;
     }
     if (currentPreset !== null && currentPreset.toLowerCase() === name.toLowerCase()) {
@@ -1050,7 +1194,8 @@ async function deletePreset() {
         showPresetState();
     }
     await loadPresetNames();
-    action.textContent = `Deleted preset ${result.body.deleted}.`;
+    document.getElementById("preset-select").focus(); // back on Default, which has no Delete
+    showPresetResult(`Deleted preset ${result.body.deleted}.`);
 }
 
 // Wire up the bar's buttons; the names come with the first good status.
@@ -1104,12 +1249,191 @@ function setUpPcInfo() {
 
 function setUpPresets() {
     // Delete is greyed out while Default is chosen.
-    document.getElementById("preset-select").addEventListener("change", () => presetButtonsBusy(false));
-    document.getElementById("preset-load").addEventListener("click", loadPreset);
-    document.getElementById("preset-save").addEventListener("click", savePreset);
-    document.getElementById("preset-delete").addEventListener("click", deletePreset);
+    document.getElementById("preset-select").addEventListener("change", () => presetButtonsBusy(presetBusy));
+    const actions = { "preset-load": loadPreset, "preset-save": savePreset, "preset-delete": deletePreset };
+    for (const [id, action] of Object.entries(actions)) {
+        document.getElementById(id).addEventListener("click", () => {
+            if (!presetBusy) {
+                action();
+            }
+        });
+    }
     presetButtonsBusy(false);
     showPresetState();
+}
+
+// --- Spectrum (docs/webapp.md section 12) ------------------------------------
+// A live graph of the sound: how loud each frequency is. While the switch is
+// on, the page asks for one spectrum after another (GET /api/spectrum: the FPGA
+// captures 4096 samples, the server does the maths).
+
+const SPECTRUM_GAP_MS = 150; // between one graph and the next
+const SPECTRUM_LOW_HZ = 20; // the graph's left and right edges (what can be heard)
+const SPECTRUM_HIGH_HZ = 20000;
+const SPECTRUM_FLOOR = -120; // dBFS at the bottom; 0 at the top
+const SPECTRUM_HELP = {
+    title: "Spectrum",
+    help: {
+        about:
+            "How loud each frequency in the sound is, low notes on the left. Measured after " +
+            "the effects, just before the output level. 0 dBFS is the loudest the pedal can " +
+            "go. Point at the graph to read a level.",
+        settings: {
+            hum: "mains hum is at 50, 100 and 150 Hz: watch these drop with the hum notch on.",
+        },
+    },
+};
+
+let spectrumShown = null; // the last reply drawn
+let spectrumRunning = false; // is runSpectrum's loop going?
+let spectrumPointer = null; // where the pointer is on the graph (px from its left), or null
+
+function buildSpectrumCard() {
+    const article = document.createElement("article");
+    const header = document.createElement("header");
+    const row = document.createElement("div");
+    row.className = "switch-row";
+
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.setAttribute("role", "switch");
+    input.id = "spectrum-on";
+    input.addEventListener("change", runSpectrum);
+    label.append(input, " Spectrum");
+    const title = makeElement("h2", "", "title-Spectrum");
+    title.className = "card-title";
+    title.appendChild(label);
+    const help = makeHelp(SPECTRUM_HELP);
+    row.append(title, makeInfoButton(help, "What does Spectrum show?"));
+
+    const error = makeElement("small", "", "spectrum-error");
+    error.className = "control-error";
+    header.append(row, error, help);
+
+    const body = document.createElement("div");
+    body.id = "spectrum-body";
+    body.hidden = true; // until there is something to show
+    const graph = svgElement("svg", { id: "spectrum-graph", role: "img" });
+    graph.setAttribute("aria-label", "Level against frequency, 20 Hz to 20 kHz. The main levels are below.");
+    const point = (event) => {
+        spectrumPointer = event.clientX - graph.getBoundingClientRect().left;
+        drawSpectrum();
+    };
+    graph.addEventListener("pointermove", point);
+    graph.addEventListener("pointerdown", point);
+    graph.addEventListener("pointerleave", () => {
+        spectrumPointer = null;
+        drawSpectrum();
+    });
+    window.addEventListener("resize", drawSpectrum);
+    body.append(graph, makeElement("p", "", "spectrum-levels"), makeElement("small", "", "spectrum-made-up"));
+
+    article.setAttribute("aria-labelledby", title.id);
+    article.append(header, body);
+    document.getElementById("cards").prepend(article);
+}
+
+// Make one SVG element. (createElement only makes HTML ones.)
+function svgElement(tag, attributes, text) {
+    const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(attributes)) {
+        element.setAttribute(name, value);
+    }
+    if (text !== undefined) {
+        element.textContent = text;
+    }
+    return element;
+}
+
+// Ask, draw, and again, while the switch is on. Not while the page can't be
+// seen (another tab, the phone locked): the UART has better things to do.
+async function runSpectrum() {
+    const input = document.getElementById("spectrum-on");
+    const error = document.getElementById("spectrum-error");
+    if (spectrumRunning) {
+        return; // the loop below sees the switch for itself
+    }
+    spectrumRunning = true;
+    while (input.checked) {
+        if (!document.hidden) {
+            const result = await askServer("/api/spectrum");
+            if (!result.ok) {
+                input.checked = false;
+                error.textContent = `Spectrum stopped: ${result.error}`;
+                announce(error.textContent);
+                break;
+            }
+            error.textContent = "";
+            spectrumShown = result.body;
+            document.getElementById("spectrum-body").hidden = false;
+            drawSpectrum();
+        }
+        await new Promise((resolve) => setTimeout(resolve, SPECTRUM_GAP_MS));
+    }
+    spectrumRunning = false;
+}
+
+// Draw the last spectrum. Across: frequency on a log scale, as we hear it (each
+// octave the same width). Up: dBFS. High up many levels share one pixel: the
+// loudest of them is drawn, so no peak goes missing.
+function drawSpectrum() {
+    if (spectrumShown === null) {
+        return;
+    }
+    const { step_hz: step, levels, loudest, hum, made_up: madeUp } = spectrumShown;
+    const graph = document.getElementById("spectrum-graph");
+    const [width, height] = [graph.clientWidth, graph.clientHeight];
+    const [left, right, top, bottom] = [36, width - 8, 10, height - 22]; // room for the numbers
+    const octaves = Math.log2(SPECTRUM_HIGH_HZ / SPECTRUM_LOW_HZ);
+    const across = (hz) => left + ((right - left) * Math.log2(hz / SPECTRUM_LOW_HZ)) / octaves;
+    const up = (level) => top + ((bottom - top) * level) / SPECTRUM_FLOOR;
+
+    const parts = [];
+    for (let level = 0; level >= SPECTRUM_FLOOR; level -= 20) {
+        parts.push(svgElement("line", { class: "grid", x1: left, x2: right, y1: up(level), y2: up(level) }));
+        parts.push(svgElement("text", { x: left - 6, y: up(level) + 4, "text-anchor": "end" }, level));
+    }
+    for (const hz of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
+        const x = across(hz);
+        parts.push(svgElement("line", { class: "grid", x1: x, x2: x, y1: top, y2: bottom }));
+        const text = hz < 1000 ? hz : `${hz / 1000}k`;
+        parts.push(svgElement("text", { x: x, y: height - 5, "text-anchor": "middle" }, text));
+    }
+
+    const columns = new Map(); // pixel -> { x, k }, k the loudest level's number there
+    for (let k = Math.ceil(SPECTRUM_LOW_HZ / step); k * step <= SPECTRUM_HIGH_HZ; k += 1) {
+        const x = across(k * step);
+        const best = columns.get(Math.round(x));
+        if (best === undefined || levels[k] > levels[best.k]) {
+            columns.set(Math.round(x), { x, k });
+        }
+    }
+    const points = [...columns.values()];
+    const path = points.map(({ x, k }) => `${x.toFixed(1)},${up(levels[k]).toFixed(1)}`).join(" ");
+    parts.push(svgElement("polyline", { class: "line", points: path }));
+
+    if (spectrumPointer !== null) {
+        const gap = (point) => Math.abs(point.x - spectrumPointer);
+        const { x, k } = points.reduce((best, point) => (gap(point) < gap(best) ? point : best));
+        parts.push(svgElement("line", { class: "cursor", x1: x, x2: x, y1: top, y2: bottom }));
+        const onLeft = x < width / 2; // the words go on the side with room
+        parts.push(
+            svgElement(
+                "text",
+                { x: onLeft ? x + 8 : x - 8, y: top + 14, "text-anchor": onLeft ? "start" : "end" },
+                `${Math.round(k * step)} Hz: ${levels[k].toFixed(1)} dBFS`,
+            ),
+        );
+    }
+    graph.replaceChildren(...parts);
+
+    const say = ({ hz, level }) => `${hz} Hz ${level.toFixed(1)}`;
+    document.getElementById("spectrum-levels").textContent =
+        `Loudest: ${say(loudest)} dBFS · Hum: ${hum.map(say).join(", ")} dBFS`;
+    document.getElementById("spectrum-made-up").textContent = madeUp
+        ? "Made-up sound from the pretend pedal, not your guitar."
+        : "";
 }
 
 async function start() {
@@ -1119,6 +1443,7 @@ async function start() {
         await new Promise((resolve) => setTimeout(resolve, 3 * REFRESH_MS));
     }
     buildCards();
+    buildSpectrumCard();
     setUpPcInfo();
     setUpPresets();
     connectLive();

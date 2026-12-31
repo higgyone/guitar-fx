@@ -17,8 +17,14 @@ Differences from the hardware, on purpose:
   inject_late_reply() leaves reply bytes waiting, as a reply that came in
   after fx.py stopped waiting would.
 
+The sample capture (registers 0x1B, 0x1C) isn't in any bitstream yet: it is the
+proposal in docs/webapp.md section 12. There is no audio here, so the samples
+are made up (_made_up_samples).
+
 Not a DSP model: test plumbing, written by Claude.
 """
+
+import numpy as np
 
 ACK = 0x06
 NAK = 0x15
@@ -59,6 +65,9 @@ class FakeFpga:
         # Register 0x19 (read only): no audio here, so tests set it; None
         # makes it NAK, as a board older than version 7 does.
         self.comp_reduction: int | None = 0
+        self.has_capture = True  # False: NAK 0x1B and 0x1C, as version 9 does
+        self.captures = 0  # blocks captured so far (it moves the made-up sound on)
+        self._block = bytes(2 * 4096)  # the captured samples, high byte first
         self.switches = 0b0000  # SW3 SW2 SW1 SW0, as on the board
         self._rx: list[int] = []  # bytes of the command being received
         self._tx = bytearray()  # reply bytes waiting to be read
@@ -146,6 +155,45 @@ class FakeFpga:
             return
         self._tx += data
 
+    def _made_up_samples(self) -> bytes:
+        """A block of made-up sound: an E string (330 Hz) picked over and over, with mains hum.
+
+        Each block is a quarter of a second after the last: the note dies away
+        and is picked again every 8 blocks. The hum notch takes the hum down
+        by 32 dB, as the real one does; no other effect changes anything.
+
+        Returns:
+            4096 samples, 16 bits each, high byte first.
+        """
+        t = np.arange(4096) / 48000
+        picked = 0.3 * np.exp(-0.4 * (self.captures % 8))
+        note = sum(picked / h**2 * np.sin(2 * np.pi * 329.63 * h * t) for h in range(1, 9))
+        cut = 10 ** (-32 / 20) if self._live() >> 14 & 1 else 1.0
+        parts = ((50, 0.01), (100, 0.004), (150, 0.006))  # Hz, amplitude
+        hum = sum(cut * a * np.sin(2 * np.pi * f * t) for f, a in parts)
+        hiss = np.random.default_rng(self.captures).normal(0, 0.0003, len(t))
+        return np.round((note + hum + hiss) * 32767).astype(">i2").tobytes()
+
+    def _capture_command(self, reg: int, read: bool, value: int) -> None:
+        """Act on a command to the sample capture (0x1B start / ready, 0x1C samples).
+
+        Args:
+            reg: 0x1B or 0x1C.
+            read: a read, not a write.
+            value: for a read of 0x1C, the chunk number.
+        """
+        if not self.has_capture or (reg == 0x1C and not read):
+            self._reply(bytes([NAK]))
+        elif reg == 0x1C:
+            start = (value & 0xF) * 512  # 256 samples, 2 bytes each
+            self._reply(bytes([ACK]) + self._block[start : start + 512])
+        elif read:
+            self._reply(bytes([ACK, 0, 1 if self.captures else 0]))  # ready at once
+        else:
+            self._block = self._made_up_samples()
+            self.captures += 1
+            self._reply(bytes([ACK]))
+
     def _command(self, byte1: int, value: int) -> None:
         """Act on one complete command, as cmd_decoder + ctrl_regs do.
 
@@ -156,6 +204,9 @@ class FakeFpga:
         self.commands += 1
         reg = byte1 & 0x7F
         read = bool(byte1 & 0x80)
+        if reg in (0x1B, 0x1C):
+            self._capture_command(reg, read, value)
+            return
         readable = {**self.regs, 0x10: self._live(), 0x7F: self.version}
         if self.comp_reduction is not None:  # None: an older board, without 0x19
             readable[0x19] = self.comp_reduction

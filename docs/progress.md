@@ -52,7 +52,9 @@ every session (either PC); update it at the end.**
     Block RAM (16 bits each), then "done". Testbench: Claude.
   - [ ] A block-read command (user): one command sends back many samples,
     in short chunks so the sliders still answer.
-  - [ ] The live graph on the web page (Claude).
+  - [x] The live graph on the web page (Claude, 2026-12-31): works on the
+    fake FPGA's made-up sound; the proposed UART commands (0x1B, 0x1C) are
+    in webapp.md section 12, to agree before the VHDL.
   - [ ] Maybe a faster UART: `g_uart_clks_per_bit` 107 (~921 600 baud).
 - [x] **The PCB logo in the web app (added 2026-12-29, user's request).**
   The guitar / amp / lightning bolt from the preamp's silkscreen,
@@ -393,7 +395,9 @@ is done (`model/spectrum.py`) and tried on real sound; no VHDL yet.
 **Next: the capture block, `sample_capture` (user):** wait for `start`,
 store the next 4096 valid samples (16 bits) in Block RAM, raise `done`;
 the UART side reads the RAM. Claude explains it, gives a skeleton and
-writes the testbench. Also open: the notch's drops measured again through
+writes the testbench. The web page's graph is ready for it (webapp.md
+section 12, with the UART commands to agree), and the page's accessibility
+is improved (section 13). Also open: the notch's drops measured again through
 WDM-KS, when the USB adapter next feeds the pedal.
 
 **Before that (2026-12-27, Vivado PC): the attack register, step 4

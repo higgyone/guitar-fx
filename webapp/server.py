@@ -63,6 +63,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import numpy as np
 import qrcode
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
@@ -77,6 +78,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "model"))
 
 import fx  # noqa: E402 (must come after the sys.path line above)
+import spectrum  # noqa: E402
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -1126,6 +1128,98 @@ def delete_preset(name: str) -> dict:
         deleted = presets.pop(index)
         write_presets(presets)
     return {"deleted": deleted["name"]}
+
+
+# --- Spectrum (docs/webapp.md section 12) ------------------------------------
+# The FPGA stores 4096 samples in a row, the server reads them over the UART
+# and works out the level of each frequency (model/spectrum.py). The page asks
+# for one spectrum after another while its switch is on.
+
+CAPTURE_WAIT_S = 0.09  # 4096 samples take 85 ms
+CAPTURE_TRIES = 10  # then ask this often, 10 ms apart, before giving up
+CHUNK_GAP_S = 0.002  # let go of the port between chunks, so a slider's write gets in
+HUM_HZ = (50, 100, 150)  # what the hum notch cuts
+
+# One capture at a time: a second page's start would overwrite the block the
+# first is still reading.
+spectrum_lock = threading.Lock()
+
+
+def capture_samples() -> list[int]:
+    """Have the FPGA capture a block, and read it.
+
+    The port is locked for one command at a time, not the whole 0.8 s, so the
+    sliders and switches still work in between.
+
+    Returns:
+        fx.CAPTURE_SAMPLES samples, -32768 .. 32767.
+
+    Raises:
+        HTTPException: 501 if the board has no capture block (NAK), 503 if it
+            never says the block is ready, or doesn't answer.
+    """
+    with board() as p:
+        try:
+            fx.start_capture(p)
+        except fx.NakError as err:
+            raise HTTPException(
+                status_code=501,
+                detail={
+                    "error": "this pedal can't send its samples yet",
+                    "hint": "the capture block isn't in its bitstream",
+                },
+            ) from err
+    time.sleep(CAPTURE_WAIT_S)
+    for _try in range(CAPTURE_TRIES):
+        with board() as p:
+            ready = fx.capture_ready(p)
+        if ready:
+            break
+        time.sleep(0.01)
+    else:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "the pedal didn't finish capturing its samples",
+                "hint": "is audio running (the codec's clocks)?",
+            },
+        )
+    samples: list[int] = []
+    for chunk in range(fx.CAPTURE_SAMPLES // fx.CHUNK_SAMPLES):
+        with board() as p:
+            samples += fx.read_samples(p, chunk)
+        time.sleep(CHUNK_GAP_S)
+    return samples
+
+
+@app.get("/api/spectrum")
+def get_spectrum() -> dict:
+    """Capture a block and return its spectrum.
+
+    Returns:
+        {"step_hz": Hz from one level to the next, "levels": dBFS from 0 Hz
+        up, "loudest": {"hz", "level"} above 20 Hz, "hum": [{"hz", "level"}]
+        at HUM_HZ, "made_up": True from the fake FPGA (not real sound)}.
+    """
+    with spectrum_lock:
+        samples = capture_samples()
+    levels = spectrum.to_dbfs(spectrum.amplitudes(np.array(samples) / 32768))
+    step = spectrum.FS / len(samples)
+
+    def near(hz: float) -> float:
+        """The level at a frequency: the higher of the two bins it lies between."""
+        low = int(hz / step)
+        return round(float(levels[low : low + 2].max()), 1)
+
+    first = int(20 / step) + 1  # below 20 Hz can't be heard
+    loudest = first + int(levels[first:].argmax())
+    return {
+        "step_hz": step,
+        "levels": levels.round(1).tolist(),
+        "loudest": {"hz": round(loudest * step), "level": round(float(levels[loudest]), 1)},
+        "hum": [{"hz": hz, "level": near(hz)} for hz in HUM_HZ],
+        "made_up": type(port).__name__ == "FakeFpga",
+    }
 
 
 # --- Live state over a WebSocket (docs/webapp.md section 11) ----------------

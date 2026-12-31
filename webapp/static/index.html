@@ -18,6 +18,55 @@
     <link rel="icon" href="data:,">
     <link rel="stylesheet" href="/static/pico.min.css">
     <style>
+        /* Pico's dark theme draws these too faintly: WCAG asks for 3:1 against
+           the card (#181c25). The thumb is now 6.3:1, the lines 3.7:1. */
+        [data-theme="dark"] {
+            --pico-range-thumb-color: #969eaf;
+            --pico-range-border-color: #6b7589;
+            --pico-range-active-border-color: #6b7589;
+            --pico-form-element-border-color: #6b7589;
+        }
+        /* The keyboard's place on the page: one clear outline on the control
+           itself, not Pico's faint glow (round the whole row in a group). */
+        :is(button, input, select):focus-visible {
+            outline: 3px solid #79c0ff;
+            outline-offset: 2px;
+            z-index: 3; /* above its neighbours in a group */
+        }
+        [role="group"] {
+            --pico-group-box-shadow-focus-with-button: none !important;
+            --pico-group-box-shadow-focus-with-input: none !important;
+        }
+        /* For screen readers only (app.js announce). */
+        .visually-hidden {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+            white-space: nowrap;
+        }
+        /* Why a switch or a setting was refused, right beside it (app.js showError). */
+        .control-error {
+            display: block;
+            margin-bottom: 1rem;
+            color: #ff9b94;
+        }
+        .control-error:empty {
+            display: none;
+        }
+        /* Waiting for the server's reply: looks greyed out, but keeps the focus. */
+        button[aria-disabled="true"], input[aria-disabled="true"] {
+            opacity: 0.5;
+        }
+        /* A card's title: a heading (screen readers jump from one to the next)
+           at the size of the text round it. */
+        .card-title {
+            margin: 0;
+            font-size: 1rem;
+            font-weight: inherit;
+            color: inherit;
+        }
         /* A setting's slider and number box share a row (Pico's role="group",
            a flex row). The slider is shorter than the box, so centre it
            vertically rather than leaving it at the top. */
@@ -33,6 +82,7 @@
         [role="group"] .value-box input[type="number"] {
             padding-left: 0.75rem;
             border-radius: var(--pico-border-radius); /* Pico squares off joined edges */
+            background-image: none; /* no Pico "refused" icon: the unit is there */
             appearance: textfield; /* no up / down arrows: they'd take the number's room */
         }
         .value-box input::-webkit-inner-spin-button {
@@ -45,7 +95,7 @@
             top: 50%;
             right: 0.75rem;
             transform: translateY(-50%);
-            color: var(--pico-muted-color);
+            color: #969eaf; /* Pico's muted grey is just under 4.5:1 */
             pointer-events: none; /* a click on the unit goes to the box */
         }
         /* A small gap between a slider's line and its number box. */
@@ -98,6 +148,9 @@
         .switch-row label {
             margin-bottom: 0;
         }
+        header > .switch-row:has(#page-pc-switch) {
+            margin-bottom: 0.75rem; /* room for the "i" button's touch area */
+        }
         /* A card's help (its "i" button): a little gap below the title. */
         .card-help:not([hidden]) {
             display: block;
@@ -107,8 +160,10 @@
             margin-bottom: 0;
         }
         .info-button {
-            width: 1.7em;
-            height: 1.7em;
+            position: relative;
+            flex: none;
+            width: 1.75rem;
+            height: 1.75rem;
             padding: 0;
             margin: 0;
             border-radius: 50%;
@@ -116,6 +171,29 @@
             font-weight: bold;
             line-height: 1;
         }
+        /* A finger needs about 44 px: the button takes presses 0.5rem past its edge. */
+        .info-button::after {
+            content: "";
+            position: absolute;
+            inset: -0.5rem;
+        }
+        /* The spectrum graph (app.js drawSpectrum). */
+        #spectrum-graph {
+            display: block;
+            width: 100%;
+            height: 16rem;
+            font-size: 0.75rem;
+            touch-action: pan-y; /* a finger sideways reads the graph, up and down scrolls */
+        }
+        #spectrum-graph text { fill: #969eaf; }
+        #spectrum-graph .grid { stroke: #2f3747; stroke-width: 1; }
+        #spectrum-graph .line {
+            fill: none;
+            stroke: #58a6ff;
+            stroke-width: 2;
+            stroke-linejoin: round;
+        }
+        #spectrum-graph .cursor { stroke: #969eaf; stroke-width: 1; }
         /* The title with the logo beside it. */
         .title-row { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }
         .title-row h1 { margin-bottom: 0; }
@@ -123,6 +201,8 @@
     </style>
 </head>
 <body>
+    <!-- What changed, for screen readers: they read out whatever is put here (app.js announce). -->
+    <div id="page-announce" class="visually-hidden" role="status"></div>
     <main class="container">
         <header>
             <!-- The logo: hardware/preamp/art/guitar_amp_bolt.svg, written into the
@@ -191,6 +271,7 @@
                 <button id="pc-info" type="button" class="info-button secondary outline"
                     aria-expanded="false" aria-controls="pc-help" title="What is PC control?">i</button>
             </div>
+            <small id="error-pc_control" class="control-error"></small>
             <small id="pc-help" hidden>
                 On: this page picks the effects. Off: the board's switches do, and the
                 hum notch, gate, compressor, chorus, delay and reverb can't run (no switch).

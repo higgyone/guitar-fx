@@ -750,3 +750,56 @@ page. Then the browser, two tabs side by side, and the phone. **Decided 2026-12-
   server stopped: "lost the server ... trying again in 4 s" and "?";
   restarted: both tabs reconnected by themselves. Not yet on the phone
   or the board.
+
+## 12. Spectrum (started 2026-12-31, branch `spectrum`)
+
+A live graph of level against frequency, on its own card with a switch (off
+at first). The FPGA stores 4096 output samples in a row, the server reads
+them over the UART and does the maths (`model/spectrum.py`), and the page
+draws it. **The page, server and fake FPGA are done (Claude); the FPGA side
+is not: a real pedal answers NAK, and the page says it can't send its
+samples yet.** The fake's sound is made up, and the page says so.
+
+**Proposed UART commands (to agree before the VHDL; the user writes it):**
+
+| Register | R/W | Meaning |
+|----------|-----|---------|
+| 0x1B `capture` | W | write 1: store the next 4096 valid samples |
+| 0x1B `capture` | R | bit 0 = 1: the block is ready (0 while filling) |
+| 0x1C `samples` | R | the 16-bit value sent with the read is the **chunk number**, 0 .. 15. Reply: ACK, then 256 samples, high byte first (513 bytes) |
+
+- Samples are the top 16 bits (23 downto 8), tapped just before the output
+  gain. RAM address = chunk (4 bits) & sample (8 bits), so no multiply.
+- Why chunks: 256 samples take 45 ms at 115 200 baud, and the server lets
+  other commands in between, so a slider waits 45 ms at most, not 0.7 s.
+- New for `cmd_decoder`: a reply longer than 3 bytes. Everything else is a
+  normal register. It would be version 10 (`fx.EXPECTED_VERSION` too).
+- Expect about one graph a second at 115 200 baud (worked out, not
+  measured).
+
+`GET /api/spectrum`: one capture and its spectrum (`step_hz`, `levels` in
+dBFS, `loudest`, `hum`, `made_up`). 501: the board has no capture block; 503:
+it didn't answer or finish. The page asks again 150 ms after each reply, not
+while it is hidden, and stops at an error.
+
+Tests: `test_spectrum.py` (7, always on the fake): a tone's frequency and
+level, sample order, the notch, NAK, never ready, a lost reply, a write
+getting in between chunks.
+
+## 13. Accessibility (2026-12-31)
+
+Audited by an agent against WCAG 2.2 AA; the main findings are fixed:
+
+- An error shows beside its own switch or setting, not only at the top.
+- Errors, preset results and connection changes are read out (`announce`, a
+  `role="status"` line). Not slider moves, meters or the graph: too chatty.
+- A control waiting for a reply is `aria-disabled`, not `disabled`, so it
+  keeps the keyboard's focus; after a lost connection the focus is put back.
+- A half-typed number isn't sent when the connection drops.
+- Every card's title is a heading; every slider says its value and unit.
+- Clearer sliders, box borders and focus outline; the "i" buttons are 28 px
+  and take a finger 8 px past the edge.
+
+Not done: very large text on a phone overflows; the page shifts when the first
+message appears; Windows high contrast. Not tried with a real screen reader or
+on the iPhone.

@@ -68,6 +68,13 @@ COMP_MAKEUP_MAX = 0xFFF  # make-up is 12 bits (+24.07 dB); ctrl_regs clamps abov
 COMP_SLOPE_ONE = 2**16  # the compressor's slope is Q0.16: 1 - 1/ratio, x 65536
 COMP_ATTACK_MIN = 4  # fastest attack shift: 2**4 samples, 0.33 ms; ctrl_regs clamps below
 COMP_ATTACK_MAX = 8  # slowest attack shift: 2**8 samples, 5.3 ms; ctrl_regs clamps above
+# Sample capture, for the spectrum (docs/webapp.md section 12). Proposed: no
+# bitstream has it yet, so the board answers NAK. Not in REGISTERS: these
+# aren't settings.
+CAPTURE_REG = 0x1B  # write 1: capture a block now; read: bit 0 = the block is ready
+SAMPLES_REG = 0x1C  # read, with a chunk number as the value: that chunk's samples
+CAPTURE_SAMPLES = 4096  # samples in a block
+CHUNK_SAMPLES = 256  # samples in one reply: 513 bytes, 45 ms at 115200 baud
 EXPECTED_VERSION = 9  # ctrl_regs version (register 0x7F) this map is for: bump together
 
 # --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
@@ -559,20 +566,21 @@ def reg_to_mod_ms(value: int) -> float:
 # --- Step 2: one command, with retries ---------------------------------------
 
 
-def send_command(port: Port, byte1: int, value: int) -> bytes:
+def send_command(port: Port, byte1: int, value: int, data_bytes: int = 2) -> bytes:
     r"""Send one 3-byte command and return the reply, resending if needed.
 
     Sends byte1, value high byte, value low byte. Reads one reply byte:
-    ACK -> done (for a read, read 2 more bytes: the value); NAK -> give up;
+    ACK -> done (for a read, read data_bytes more: the value); NAK -> give up;
     CAN or nothing within the timeout -> send again, up to TRIES times.
 
     Args:
         port: where to send (a pyserial Serial, or the fake FPGA).
         byte1: register number, with READ_FLAG added for a read.
-        value: 16-bit value to write (0 for a read).
+        value: 16-bit value to write (0 for a read; read_samples sends the chunk number).
+        data_bytes: how many bytes follow the ACK of a read.
 
     Returns:
-        The reply: b"\x06" for a write, b"\x06" + 2 value bytes for a read.
+        The reply: b"\x06" for a write, b"\x06" + data_bytes bytes for a read.
 
     Raises:
         RuntimeError: NAK, or no good reply after TRIES attempts.
@@ -599,9 +607,9 @@ def send_command(port: Port, byte1: int, value: int) -> bytes:
             continue  # the FPGA says "broken, resend"
         if code == ACK:
             if byte1 & READ_FLAG:  # a read: the value follows
-                data = port.read(2)
-                if len(data) == 2:
-                    return reply + data  # ACK + high + low
+                data = port.read(data_bytes)
+                if len(data) == data_bytes:
+                    return reply + data  # ACK + high + low (+ high + low ...)
                 continue  # value cut short: try again
             return reply  # a write: ACK is everything
         # anything else is a byte we don't understand: try again.
@@ -643,6 +651,46 @@ def read_reg(port: Port, reg: int) -> int:
     """
     reply = send_command(port, reg | READ_FLAG, 0)  # ACK, value high, value low
     return (reply[1] << 8) | reply[2]  # rebuild the 16-bit value (ACK not part of it)
+
+
+# --- Sample capture, for the spectrum (proposed, docs/webapp.md section 12) ---
+
+
+def start_capture(port: Port) -> None:
+    """Tell the FPGA to store the next CAPTURE_SAMPLES output samples.
+
+    Args:
+        port: where to send.
+    """
+    write_reg(port, CAPTURE_REG, 1)
+
+
+def capture_ready(port: Port) -> bool:
+    """Ask whether the block is complete (it takes 4096 / 48000 = 85 ms).
+
+    Args:
+        port: where to send.
+
+    Returns:
+        True once every sample is stored.
+    """
+    return bool(read_reg(port, CAPTURE_REG) & 1)
+
+
+def read_samples(port: Port, chunk: int) -> list[int]:
+    """Read one chunk of the captured block.
+
+    Args:
+        port: where to send.
+        chunk: 0 .. CAPTURE_SAMPLES / CHUNK_SAMPLES - 1; chunk 1 starts at sample 256.
+
+    Returns:
+        CHUNK_SAMPLES samples, -32768 .. 32767 (the output's top 16 bits).
+    """
+    reply = send_command(port, SAMPLES_REG | READ_FLAG, chunk, 2 * CHUNK_SAMPLES)
+    data = reply[1:]  # without the ACK
+    pairs = range(0, len(data), 2)  # high byte first, two's complement
+    return [int.from_bytes(data[i : i + 2], "big", signed=True) for i in pairs]
 
 
 # --- Stage 5 conversions: the reverb (Claude) --------------------------------
@@ -1442,8 +1490,8 @@ def self_test() -> None:
     fake = FakeFpga()
     assert [read_reg(fake, r) for r in (0x16, 0x17, 0x18, 0x19)] == [0xF00E, 49152, 1020, 0]
     try:
-        read_reg(fake, 0x1B)  # the first unused register after the compressor's
-        raise AssertionError("register 0x1B did not NAK")
+        read_reg(fake, 0x1D)  # the first unused register after the compressor's
+        raise AssertionError("register 0x1D did not NAK")
     except RuntimeError:
         pass
     try:

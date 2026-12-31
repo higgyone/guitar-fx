@@ -1,9 +1,9 @@
 r"""Spectrum of a block of audio samples: level (dBFS) against frequency.
 
-For the real-time spectrum in the web app: the FPGA will capture 4096
-samples in a row and send them over the UART, and this does the maths. Here
-it runs on a made-up test signal: a 440 Hz note plus mains hum at 50, 100
-and 150 Hz.
+For the real-time spectrum in the web app (webapp/server.py uses these
+functions): the FPGA will capture 4096 samples in a row and send them over
+the UART, and this does the maths. Run by itself, it uses a made-up
+test signal: a 440 Hz note plus mains hum at 50, 100 and 150 Hz.
 
     samples -> window -> FFT -> amplitude per frequency -> dBFS
 
@@ -20,12 +20,8 @@ All by Claude, at the user's request (the VHDL side is the user's).
 
 from pathlib import Path
 
-import matplotlib
 import numpy as np
 from numpy.typing import NDArray
-
-matplotlib.use("Agg")  # draw to a file, no window
-import matplotlib.pyplot as plt  # noqa: E402
 
 FS = 48000  # samples per second
 N = 4096  # samples in a block (2 Block RAMs at 16 bits)
@@ -126,6 +122,12 @@ def main() -> None:
     for f in (50, 100, 150, 440):
         k = round(f * N / FS)  # the nearest bin
         print(f"  {f:3d} Hz: bin {k} ({freq[k]:.1f} Hz), {level[k]:.1f} dBFS")
+
+    # Only needed here: the web app uses the maths above without the plotting.
+    import matplotlib
+
+    matplotlib.use("Agg")  # draw to a file, no window
+    import matplotlib.pyplot as plt
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
     fig, ax = plt.subplots(figsize=(9, 4))
