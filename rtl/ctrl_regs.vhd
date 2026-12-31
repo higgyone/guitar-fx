@@ -78,10 +78,12 @@
 --   0x1B R/W sample capture for the spectrum: writing bit 0 = 1 starts one
 --            (capture_start, one clock; nothing is stored here); reading
 --            gives capture_ready in bit 0
+--   0x1C R   the captured samples: cmd_decoder sends them itself; here it is
+--            only marked as a register that can be read
 --   0x7F R   version (g_version)
 -- Padding with zeros at the bottom adds fraction bits: same value, the sign
 -- bit stays on top. Any other register: not valid (cmd_decoder replies NAK);
--- writing 0x10, 0x19 or 0x7F: not writable (NAK too).
+-- writing 0x10, 0x19, 0x1C or 0x7F: not writable (NAK too).
 --
 -- reg_addr bit 7 is cmd_decoder's read flag; the register number is bits
 -- 6..0. reg_addr_valid, reg_addr_writable and reg_rdata answer straight
@@ -540,6 +542,10 @@ begin
                 reg_rdata(0)      <= capture_ready;                             -- '1': the whole block is stored
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
+
+            when 16#1C# =>                                                      -- the samples: read only, sent by cmd_decoder
+
+                reg_addr_valid <= '1';
 
             when 16#7F# =>                                                      -- version: read only
 

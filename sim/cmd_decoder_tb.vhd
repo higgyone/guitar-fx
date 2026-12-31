@@ -11,7 +11,16 @@
 --                 and low bytes of one value are always equal. A read reply
 --                 whose two bytes come from different clocks would show
 --                 different bytes: this checks the decoder sends a snapshot.
+--   0x1C          valid, read only: the samples (the decoder ignores the
+--                 value)
 --   others        not valid
+--
+-- Fake transmit queue: 16 bytes, like uart_fifo (tx_full changes one clock
+-- after tx_valid). One byte leaves every c_drain clocks, or none while
+-- queue_stuck is true. A byte sent while it is full fails the test.
+--
+-- Fake sample RAM: sample_data is a different value for every sample_addr,
+-- one clock late, like sample_capture.
 --
 -- A monitor logs every reply byte (tx_valid) in order, and every register
 -- write; it checks both pulses are one clock wide. Each test checks the
@@ -34,6 +43,15 @@
 --   10. Write to read-only 0x10: NAK, no write.
 --   11. Read of an unknown register (0xC0 = read of 0x40): NAK.
 --   12. A read straight after a write, back-to-back: ACK, then ACK + value.
+--   13. Read 0x1C, piece 2: ACK + 512 bytes, the 256 samples in order, high
+--       byte first; no byte lost although the queue is full most of the time.
+--   14. The same piece again gives the same bytes; the first and last pieces;
+--       only the low 4 bits of the piece number count (0xFFF5 = piece 5).
+--   15. The queue stuck full for a long time part-way: the reply waits, then
+--       carries on with nothing lost.
+--   16. Reset part-way through the samples: sending stops; the next piece
+--       starts at its first sample.
+--   17. A write to 0x1C: NAK. An ordinary read still gives 3 bytes.
 --   After each error case, a good command works again (resync).
 --
 -- Run (repo root, PowerShell):
@@ -53,6 +71,11 @@ architecture sim of cmd_decoder_tb is
     constant c_timeout  : natural := 200; -- g_timeout_clks for the test
     constant c_byte_gap : natural := 30;  -- clocks between bytes of one command
     constant c_quiet    : natural := 300; -- clocks of silence: longer than the timeout
+
+    constant c_drain         : natural := 20;    -- clocks for one byte to leave the fake queue
+    constant c_queue_size    : natural := 16;    -- as uart_fifo in top
+    constant c_reply_bytes   : natural := 513;   -- ACK + 256 samples of 2 bytes
+    constant c_reply_timeout : natural := 20000; -- clocks: a whole reply takes about 10 300
 
     constant c_ack : std_logic_vector(7 downto 0) := x"06";
     constant c_nak : std_logic_vector(7 downto 0) := x"15";
@@ -74,12 +97,32 @@ architecture sim of cmd_decoder_tb is
     signal reg_data          : std_logic_vector(15 downto 0);
     signal reg_write         : std_logic;
 
+    signal tx_full     : std_logic;
+    signal sample_addr : unsigned(11 downto 0);
+    signal sample_data : std_logic_vector(15 downto 0) := (others => '0');
+
+    -- Fake transmit queue.
+    signal queue_count : natural range 0 to c_queue_size := 0;
+    signal queue_stuck : boolean                         := false; -- true: no byte leaves
+
+    -- The fake RAM's contents: a different value for every address, and the
+    -- two bytes differ too.
+
+    function fake_sample (
+        address : natural
+    ) return std_logic_vector is
+    begin
+
+        return std_logic_vector(to_unsigned((address * 40503 + 16#1234#) mod 65536, 16));
+
+    end function fake_sample;
+
     -- Fake ctrl_regs.
     signal fake_num : natural range 0 to 127;
     signal s_live   : unsigned(7 downto 0) := (others => '0');
 
     -- Kept by the monitor.
-    signal tx_log    : t_bytes(0 to 255)             := (others => (others => '0'));
+    signal tx_log    : t_bytes(0 to 8191)            := (others => (others => '0'));
     signal tx_count  : natural                       := 0;
     signal n_write   : natural                       := 0;
     signal last_addr : std_logic_vector(7 downto 0)  := (others => '0');
@@ -91,7 +134,7 @@ begin
 
     -- Fake ctrl_regs: see the header.
     fake_num          <= to_integer(unsigned(reg_addr(6 downto 0)));
-    reg_addr_valid    <= '1' when fake_num <= 5 or fake_num = 16 else
+    reg_addr_valid    <= '1' when fake_num <= 5 or fake_num = 16 or fake_num = 16#1C# else
                          '0';
     reg_addr_writable <= '1' when fake_num <= 5 else
                          '0';
@@ -107,6 +150,48 @@ begin
 
     end process live;
 
+    -- Fake sample RAM: registered read, one clock late.
+    sample_ram : process (clk) is
+    begin
+
+        if rising_edge(clk) then
+            sample_data <= fake_sample(to_integer(sample_addr));
+        end if;
+
+    end process sample_ram;
+
+    tx_full <= '1' when queue_count = c_queue_size else
+               '0';
+
+    queue : process (clk) is
+
+        variable v_count : natural;
+        variable v_timer : natural := 0;
+
+    begin
+
+        if rising_edge(clk) then
+            v_count := queue_count;
+
+            if (tx_valid = '1') then
+                assert v_count < c_queue_size
+                    report "reply byte sent while the queue is full: it would be lost"
+                    severity failure;
+                v_count := v_count + 1;
+            end if;
+
+            if (v_timer < c_drain - 1) then
+                v_timer := v_timer + 1;
+            elsif (queue_count > 0 and not queue_stuck) then
+                v_count := v_count - 1;
+                v_timer := 0;
+            end if;
+
+            queue_count <= v_count;
+        end if;
+
+    end process queue;
+
     dut : entity work.cmd_decoder
         generic map (
             g_timeout_clks => c_timeout
@@ -120,6 +205,9 @@ begin
             reg_addr_valid    => reg_addr_valid,
             reg_addr_writable => reg_addr_writable,
             reg_rdata         => reg_rdata,
+            tx_full           => tx_full,
+            sample_data       => sample_data,
+            sample_addr       => sample_addr,
             tx_data           => tx_data,
             tx_valid          => tx_valid,
             reg_addr          => reg_addr,
@@ -249,6 +337,71 @@ begin
                 severity note;
 
         end procedure expect;
+
+        -- Asks for a piece of the samples (the 3 command bytes only).
+
+        procedure ask_piece (
+            constant value : in std_logic_vector(15 downto 0)
+        ) is
+        begin
+
+            start_test;
+            rx_byte(x"9C");
+            rx_byte(value(15 downto 8));
+            rx_byte(value(7 downto 0));
+
+        end procedure ask_piece;
+
+        -- Waits for a whole reply, then checks every byte of it.
+
+        procedure expect_piece (
+            constant name  : in string;
+            constant piece : in natural
+        ) is
+
+            variable clocks : natural;
+            variable sample : std_logic_vector(15 downto 0);
+
+        begin
+
+            clocks := 0;
+
+            while (tx_count - t0 < c_reply_bytes and clocks < c_reply_timeout) loop
+
+                wait until rising_edge(clk);
+                clocks := clocks + 1;
+
+            end loop;
+
+            quiet;
+            assert tx_count - t0 = c_reply_bytes
+                report name & ": " & integer'image(tx_count - t0) & " reply bytes, expected "
+                       & integer'image(c_reply_bytes)
+                severity failure;
+            assert tx_log(t0) = c_ack
+                report name & ": no ACK"
+                severity failure;
+
+            for n in 0 to 255 loop
+
+                sample := fake_sample(piece * 256 + n);
+                assert tx_log(t0 + 1 + 2 * n) = sample(15 downto 8)
+                       and tx_log(t0 + 2 + 2 * n) = sample(7 downto 0)
+                    report name & ": sample " & integer'image(n) & " is 0x"
+                           & to_hstring(tx_log(t0 + 1 + 2 * n))
+                           & to_hstring(tx_log(t0 + 2 + 2 * n)) & ", expected 0x"
+                           & to_hstring(sample)
+                    severity failure;
+
+            end loop;
+
+            assert n_write = w0
+                report name & ": wrote a register"
+                severity failure;
+            report name & ": ok"
+                severity note;
+
+        end procedure expect_piece;
 
         -- A good write, checked: one write of (addr, value), reply ACK.
 
@@ -403,6 +556,70 @@ begin
         rx_byte(x"00");
         quiet;
         expect("12 write then read", (c_ack, c_ack, x"A0", x"03"), 1);
+
+        -- 13. One piece of the samples.
+        ask_piece(x"0002");
+        expect_piece("13 samples, piece 2", 2);
+
+        -- 14. The same again, the first and last pieces, spare bits set.
+        ask_piece(x"0002");
+        expect_piece("14 piece 2 again", 2);
+        ask_piece(x"0000");
+        expect_piece("14 piece 0", 0);
+        ask_piece(x"000F");
+        expect_piece("14 piece 15", 15);
+        ask_piece(x"FFF5");
+        expect_piece("14 spare bits set, piece 5", 5);
+
+        -- 15. The queue stuck full part-way.
+        ask_piece(x"0003");
+        queue_stuck <= true;
+
+        for i in 1 to 2000 loop
+
+            wait until rising_edge(clk);
+
+        end loop;
+
+        assert tx_full = '1' and tx_count - t0 < c_reply_bytes
+            report "15 stuck queue: it should be full, with the reply waiting"
+            severity failure;
+        queue_stuck <= false;
+        expect_piece("15 queue stuck, then free", 3);
+
+        -- 16. Reset part-way through the samples.
+        ask_piece(x"0004");
+
+        for i in 1 to 1000 loop
+
+            wait until rising_edge(clk);
+
+        end loop;
+
+        reset <= '1';
+        wait until rising_edge(clk);
+        reset <= '0';
+        wait until rising_edge(clk);
+        wait until rising_edge(clk);
+        start_test;
+        quiet;
+        expect("16 reset part-way: silent", (1 to 0 => x"00"), 0);
+        ask_piece(x"0001");
+        expect_piece("16 then piece 1", 1);
+
+        -- 17. A write to 0x1C, then an ordinary read.
+        start_test;
+        rx_byte(x"1C");
+        rx_byte(x"00");
+        rx_byte(x"01");
+        quiet;
+        expect("17 write to 0x1C", (0 => c_nak), 0);
+        start_test;
+        rx_byte(x"82");
+        rx_byte(x"00");
+        rx_byte(x"00");
+        quiet;
+        expect("17 then read 0x02", (c_ack, x"A0", x"02"), 0);
 
         report "ALL TESTS PASSED"
             severity note;

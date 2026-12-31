@@ -53,11 +53,19 @@ every session (either PC); update it at the end.**
     samples and catches six broken versions.
   - [ ] A block-read command (user): one command sends back many samples,
     in short chunks so the sliders still answer. 0x1B (start, ready) is in
-    `ctrl_regs` (2026-12-31); 0x1C in `cmd_decoder` is next.
+    `ctrl_regs`, 0x1C (512 bytes, waiting for `tx_full`) in `cmd_decoder`;
+    both tested (2026-12-31). Left: connect them in top.
   - [x] The live graph on the web page (Claude, 2026-12-31): works on the
     fake FPGA's made-up sound; the UART commands (0x1B, 0x1C) are agreed:
     uart.md section 5, v10.
   - [ ] Maybe a faster UART: `g_uart_clks_per_bit` 107 (~921 600 baud).
+- [ ] **Agent review of the code (added 2026-12-31, user's request; run it
+  later, when the user says).** An agent reads the code (VHDL, testbenches,
+  Python, web app) and lists issues: bugs, wrong or stale comments, and code
+  that is hard to follow. The user prefers clear, wordier code to short,
+  clever code, so it should flag clever one-liners, and not suggest making
+  code shorter for its own sake. Findings first, no edits; `rtl/` fixes are
+  the user's.
 - [x] **The PCB logo in the web app (added 2026-12-29, user's request).**
   The guitar / amp / lightning bolt from the preamp's silkscreen,
   `hardware/preamp/art/guitar_amp_bolt.svg`, beside the page's title
@@ -394,11 +402,12 @@ main: every effect in the spec is done.
 **Where it stopped (2026-12-31, Vivado PC): the real-time
 spectrum, branch `spectrum`** (plan: the Later list at the top). The maths
 is done (`model/spectrum.py`) and tried on real sound.
-`sample_capture` is written and tested (2026-12-31). So is 0x1B in
-`ctrl_regs` (start, ready); **top does not build until `capture_ready` and
-`capture_start` are connected.** **Next (user), uart.md section 5, v10:** in
-`cmd_decoder` the 512-byte reply to 0x1C and waiting for `tx_full`, then top
-and version 10. The web page's graph is ready for it (webapp.md
+`sample_capture` is written and tested (2026-12-31). So are 0x1B in
+`ctrl_regs` (start, ready) and 0x1C in `cmd_decoder` (the 512-byte reply).
+**Next (user): `top.vhd`**, which does not build until it is done: add
+`sample_capture` (tap: just before the output gain), connect start, ready,
+the sample address and data, and `tx_full`; `g_version` 10. Then a capture in
+`top_tb` (Claude), the build, and the real pedal. The web page's graph is ready for it (webapp.md
 section 12; the agreed UART commands: uart.md section 5, v10), and the page's accessibility
 is improved (section 13). Also open: the notch's drops measured again through
 WDM-KS, when the USB adapter next feeds the pedal.
@@ -1692,6 +1701,9 @@ Pmod I2S2 to be bought. Guitar peak level not measured yet (scope, ×10 probe).
 
 ## How the user learns best
 
+- **Clear before clever (2026-12-31).** Code may be longer and wordier if
+  that makes it easier to understand: one step per line, named signals and
+  constants, plain `if`s. Don't suggest shorter forms just to save lines.
 - **The VHDL is what they want to write (2026-12-29).** They are less
   interested in the Python: Claude writes it, the DSP parts too, and
   explains what was done. The VHDL stays theirs, step by step.

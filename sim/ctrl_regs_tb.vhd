@@ -17,7 +17,7 @@
 --      slope 49152 (4:1), make-up 1020 (+6 dB), attack shift 8 (5.3 ms).
 --      PC control off: fx_* follow the switches.
 --   2. Address decode: 0x00..0x0D, 0x11..0x18, 0x1A and 0x1B valid + writable; 0x10,
---      0x19 and 0x7F valid, read only; every other number not valid (0x0E
+--      0x19, 0x1C and 0x7F valid, read only; every other number not valid (0x0E
 --      and 0x0F included). The read flag (bit 7) is ignored: 0x81 answers like
 --      0x01.
 --   3. Writes: each register stores reg_data, reads it back, and its output
@@ -602,6 +602,8 @@ begin
         check_addr(16#9A#, '1', '1');
         check_addr(16#1B#, '1', '1');
         check_addr(16#9B#, '1', '1');
+        check_addr(16#1C#, '1', '0');
+        check_addr(16#9C#, '1', '0');
         check_addr(16#10#, '1', '0');
         check_addr(16#19#, '1', '0');
         check_addr(16#99#, '1', '0');                                                                                  -- read of 0x19
@@ -610,7 +612,7 @@ begin
 
         for a in 0 to 127 loop
 
-            if (a > 13 and (a < 16#10# or a > 16#1B#) and a /= 16#7F#) then
+            if (a > 13 and (a < 16#10# or a > 16#1C#) and a /= 16#7F#) then
                 check_addr(a, '0', '0');
             end if;
 
