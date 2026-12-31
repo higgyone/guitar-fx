@@ -52,7 +52,8 @@ every session (either PC); update it at the end.**
     first time; `sample_capture_tb` (Claude) passes with 16 and 4096
     samples and catches six broken versions.
   - [ ] A block-read command (user): one command sends back many samples,
-    in short chunks so the sliders still answer.
+    in short chunks so the sliders still answer. 0x1B (start, ready) is in
+    `ctrl_regs` (2026-12-31); 0x1C in `cmd_decoder` is next.
   - [x] The live graph on the web page (Claude, 2026-12-31): works on the
     fake FPGA's made-up sound; the UART commands (0x1B, 0x1C) are agreed:
     uart.md section 5, v10.
@@ -393,10 +394,11 @@ main: every effect in the spec is done.
 **Where it stopped (2026-12-31, Vivado PC): the real-time
 spectrum, branch `spectrum`** (plan: the Later list at the top). The maths
 is done (`model/spectrum.py`) and tried on real sound.
-`sample_capture` is written and tested (2026-12-31). **Next: the UART side
-(user), uart.md section 5, v10:** 0x1B in `ctrl_regs` (start, ready), then
-in `cmd_decoder` the 512-byte reply to 0x1C and waiting for `tx_full`, then
-top. The web page's graph is ready for it (webapp.md
+`sample_capture` is written and tested (2026-12-31). So is 0x1B in
+`ctrl_regs` (start, ready); **top does not build until `capture_ready` and
+`capture_start` are connected.** **Next (user), uart.md section 5, v10:** in
+`cmd_decoder` the 512-byte reply to 0x1C and waiting for `tx_full`, then top
+and version 10. The web page's graph is ready for it (webapp.md
 section 12; the agreed UART commands: uart.md section 5, v10), and the page's accessibility
 is improved (section 13). Also open: the notch's drops measured again through
 WDM-KS, when the USB adapter next feeds the pedal.

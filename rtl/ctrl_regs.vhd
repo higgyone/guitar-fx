@@ -75,6 +75,9 @@
 --            6 = 1.3 ms, 8 = 5.3 ms)
 --            -> comp_attack = value, clamped to 4 .. 8 (the register keeps
 --               what was written)
+--   0x1B R/W sample capture for the spectrum: writing bit 0 = 1 starts one
+--            (capture_start, one clock; nothing is stored here); reading
+--            gives capture_ready in bit 0
 --   0x7F R   version (g_version)
 -- Padding with zeros at the bottom adds fraction bits: same value, the sign
 -- bit stays on top. Any other register: not valid (cmd_decoder replies NAK);
@@ -180,7 +183,10 @@ entity ctrl_regs is
         comp_slope          : out   unsigned(15 downto 0); -- Q0.16, to compressor
         comp_makeup         : out   unsigned(11 downto 0); -- log2 units x 1024, to compressor
         comp_attack         : out   unsigned(3 downto 0);  -- attack shift, 4 .. 8, to compressor
-        comp_gain_reduction : in    unsigned(15 downto 0)  -- from compressor: read at 0x19
+        comp_gain_reduction : in    unsigned(15 downto 0); -- from compressor: read at 0x19
+
+        capture_ready : in    std_logic; -- from sample_capture: '1' when the whole block is stored
+        capture_start : out   std_logic  -- to sample_capture: one-clock pulse, capture a block now
     );
 end entity ctrl_regs;
 
@@ -218,6 +224,8 @@ architecture rtl of ctrl_regs is
     signal s_pc_control : std_logic;                     -- register 0x00 bit 7
     signal s_live       : std_logic_vector(15 downto 0); -- register 0x10: the live state
 
+    signal s_capture_start : std_logic := '0'; -- one-clock pulse: capture a block now
+
 begin
 
     s_addr <= to_integer(unsigned(reg_addr(6 downto 0)));
@@ -229,6 +237,9 @@ begin
     begin
 
         if rising_edge(clk) then
+            -- Default: no start, so a start lasts one clock.
+            s_capture_start <= '0';
+
             if (reset = '1') then
                 s_reg_ctrl            <= std_logic_vector(to_unsigned(g_default_ctrl, 16));
                 s_reg_out_gain        <= std_logic_vector(to_unsigned(g_default_out_gain, 16));
@@ -348,6 +359,10 @@ begin
                     when 16#1A# =>
 
                         s_reg_comp_attack <= reg_data;
+
+                    when 16#1B# =>
+
+                        s_capture_start <= reg_data(0);
 
                     when others =>
 
@@ -520,6 +535,12 @@ begin
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
+            when 16#1B# =>
+
+                reg_rdata(0)      <= capture_ready;                             -- '1': the whole block is stored
+                reg_addr_valid    <= '1';
+                reg_addr_writable <= '1';
+
             when 16#7F# =>                                                      -- version: read only
 
                 reg_rdata      <= std_logic_vector(to_unsigned(g_version, 16));
@@ -598,6 +619,8 @@ begin
     -- than drop the bit and wrap to a short delay.
     delay_samples <= (others => '1') when s_reg_delay(15) = '1' else
                      unsigned(s_reg_delay(14 downto 0));
+
+    capture_start <= s_capture_start;
 
     -- Register 0x10: what the effects are really doing, and the switches.
     s_live <=

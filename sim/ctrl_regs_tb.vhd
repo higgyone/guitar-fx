@@ -16,7 +16,7 @@
 --      ms); compressor threshold -4082 (-24 dBFS, reads back 0xF00E),
 --      slope 49152 (4:1), make-up 1020 (+6 dB), attack shift 8 (5.3 ms).
 --      PC control off: fx_* follow the switches.
---   2. Address decode: 0x00..0x0D, 0x11..0x18 and 0x1A valid + writable; 0x10,
+--   2. Address decode: 0x00..0x0D, 0x11..0x18, 0x1A and 0x1B valid + writable; 0x10,
 --      0x19 and 0x7F valid, read only; every other number not valid (0x0E
 --      and 0x0F included). The read flag (bit 7) is ignored: 0x81 answers like
 --      0x01.
@@ -57,6 +57,10 @@
 --      (0x2998) is over 0xFFF, so it also clamps there; the attack's
 --      (0x2BBA) is over 8, so it does too.
 --   8. Reset after writes brings the defaults back.
+--   9. Capture, 0x1B: a write with bit 0 set gives capture_start for exactly
+--      one clock, the clock after reg_write; other bits do nothing, nor does
+--      a write during reset. Writes to other registers never start one (all
+--      of tests 1 to 8). A read gives capture_ready in bit 0, the rest zero.
 --
 -- v7 (compressor) checked against nine mutations of ctrl_regs, each fails
 -- (2026-12-17): the threshold default's sign flipped, no make-up clamp, a
@@ -123,6 +127,9 @@ architecture sim of ctrl_regs_tb is
     signal comp_makeup       : unsigned(11 downto 0);
     signal comp_attack       : unsigned(3 downto 0);
     signal comp_gain_reduct  : unsigned(15 downto 0)         := (others => '0'); -- driven here: the meter
+    signal capture_ready     : std_logic                     := '0';
+    signal capture_start     : std_logic;
+    signal start_clocks      : natural                       := 0;               -- clocks with capture_start '1', so far
 
 begin
 
@@ -174,8 +181,21 @@ begin
             comp_slope          => comp_slope,
             comp_makeup         => comp_makeup,
             comp_attack         => comp_attack,
-            comp_gain_reduction => comp_gain_reduct
+            comp_gain_reduction => comp_gain_reduct,
+            capture_ready       => capture_ready,
+            capture_start       => capture_start
         );
+
+    count_start : process (clk) is
+    begin
+
+        if rising_edge(clk) then
+            if (capture_start /= '0') then
+                start_clocks <= start_clocks + 1;
+            end if;
+        end if;
+
+    end process count_start;
 
     stimulus : process is
 
@@ -219,6 +239,28 @@ begin
                 severity failure;
 
         end procedure check_read;
+
+        -- capture_start has been '1' for this many clocks in all.
+
+        procedure check_starts (
+            constant name  : in string;
+            constant count : in natural
+        ) is
+        begin
+
+            for i in 1 to 5 loop
+
+                wait until rising_edge(clk);
+
+            end loop;
+
+            wait for 1 ns;
+            assert start_clocks = count and capture_start = '0'
+                report name & ": capture_start high for " & integer'image(start_clocks)
+                       & " clocks in all, expected " & integer'image(count)
+                severity failure;
+
+        end procedure check_starts;
 
         -- One write pulse, as the decoder gives it.
 
@@ -558,6 +600,8 @@ begin
 
         check_addr(16#1A#, '1', '1');
         check_addr(16#9A#, '1', '1');
+        check_addr(16#1B#, '1', '1');
+        check_addr(16#9B#, '1', '1');
         check_addr(16#10#, '1', '0');
         check_addr(16#19#, '1', '0');
         check_addr(16#99#, '1', '0');                                                                                  -- read of 0x19
@@ -566,7 +610,7 @@ begin
 
         for a in 0 to 127 loop
 
-            if (a > 13 and (a < 16#10# or a > 16#1A#) and a /= 16#7F#) then
+            if (a > 13 and (a < 16#10# or a > 16#1B#) and a /= 16#7F#) then
                 check_addr(a, '0', '0');
             end if;
 
@@ -775,7 +819,7 @@ begin
         write_reg(16#0E#, 16#ABCD#);
         write_reg(16#0F#, 16#ABCD#);
         write_reg(16#19#, 16#ABCD#);
-        write_reg(16#1B#, 16#ABCD#);
+        write_reg(16#1C#, 16#ABCD#);
         write_reg(16#55#, 16#ABCD#);
         check_read(0, 0);
         check_read(1, 16#FFFF#);
@@ -979,6 +1023,49 @@ begin
         check_gate("after reset", 2097, 16);
         check_comp("after reset", -4082, 49152, 1020);
         report "8 reset: ok"
+            severity note;
+
+        -- 9. Capture start and ready.
+        check_starts("tests 1 to 8", 0);
+        write_reg(16#1B#, 1);
+        check_starts("write 1", 1);
+        write_reg(16#1B#, 0);
+        write_reg(16#1B#, 16#FFFE#);
+        check_starts("bit 0 clear", 1);
+        write_reg(16#1B#, 16#FFFF#);
+        check_starts("all bits set", 2);
+
+        -- The pulse is the clock right after reg_write.
+        wait until rising_edge(clk);
+        reg_data  <= x"0001";
+        reg_write <= '1';
+        wait for 1 ns;
+        assert capture_start = '0'
+            report "capture_start too early"
+            severity failure;
+        wait until rising_edge(clk);
+        reg_write <= '0';
+        wait for 1 ns;
+        assert capture_start = '1'
+            report "capture_start late or missing"
+            severity failure;
+        check_starts("pulse timing", 3);
+
+        -- Reset wins over a write.
+        wait until rising_edge(clk);
+        reset     <= '1';
+        reg_write <= '1';
+        wait until rising_edge(clk);
+        reset     <= '0';
+        reg_write <= '0';
+        check_starts("write during reset", 3);
+
+        capture_ready <= '1';
+        check_read(16#1B#, 1);
+        capture_ready <= '0';
+        check_read(16#1B#, 0);
+        check_starts("reads", 3);
+        report "9 capture start and ready: ok"
             severity note;
 
         report "ALL TESTS PASSED"
