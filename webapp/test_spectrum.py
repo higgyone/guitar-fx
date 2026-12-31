@@ -80,6 +80,25 @@ def test_the_hum_notch_lowers_the_hum(fake: FakeFpga, page: TestClient) -> None:
         assert now["level"] < was["level"] - 20
 
 
+def test_only_bit_0_starts_a_capture(fake: FakeFpga) -> None:
+    """Agreed for v10: the other bits are ACKed and do nothing; ready only after a start."""
+    fx = server.fx
+    assert not fx.capture_ready(fake)
+    fx.write_reg(fake, fx.CAPTURE_REG, 0xFFFE)
+    assert (fake.captures, fx.capture_ready(fake)) == (0, False)
+    fx.start_capture(fake)
+    assert (fake.captures, fx.capture_ready(fake)) == (1, True)
+
+
+def test_a_chunk_can_be_read_again(fake: FakeFpga) -> None:
+    """A retry gets the same samples: the PC says which chunk, nothing moves on by itself."""
+    fx = server.fx
+    fx.start_capture(fake)
+    last, first, again = (fx.read_samples(fake, chunk) for chunk in (15, 0, 15))
+    assert last == again
+    assert first != last
+
+
 def test_a_pedal_without_the_capture_says_so(fake: FakeFpga, page: TestClient) -> None:
     """Version 9 NAKs the command: a 501 in plain words, not a board failure."""
     fake.has_capture = False

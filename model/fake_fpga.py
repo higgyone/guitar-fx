@@ -18,7 +18,7 @@ Differences from the hardware, on purpose:
   after fx.py stopped waiting would.
 
 The sample capture (registers 0x1B, 0x1C) isn't in any bitstream yet: it is the
-proposal in docs/webapp.md section 12. There is no audio here, so the samples
+design agreed in docs/uart.md section 5 (v10). There is no audio here, so the samples
 are made up (_made_up_samples).
 
 Not a DSP model: test plumbing, written by Claude.
@@ -190,8 +190,9 @@ class FakeFpga:
         elif read:
             self._reply(bytes([ACK, 0, 1 if self.captures else 0]))  # ready at once
         else:
-            self._block = self._made_up_samples()
-            self.captures += 1
+            if value & 1:  # bit 0 = start; the other bits do nothing yet
+                self._block = self._made_up_samples()
+                self.captures += 1
             self._reply(bytes([ACK]))
 
     def _command(self, byte1: int, value: int) -> None:

@@ -68,7 +68,7 @@ COMP_MAKEUP_MAX = 0xFFF  # make-up is 12 bits (+24.07 dB); ctrl_regs clamps abov
 COMP_SLOPE_ONE = 2**16  # the compressor's slope is Q0.16: 1 - 1/ratio, x 65536
 COMP_ATTACK_MIN = 4  # fastest attack shift: 2**4 samples, 0.33 ms; ctrl_regs clamps below
 COMP_ATTACK_MAX = 8  # slowest attack shift: 2**8 samples, 5.3 ms; ctrl_regs clamps above
-# Sample capture, for the spectrum (docs/webapp.md section 12). Proposed: no
+# Sample capture, for the spectrum (docs/uart.md section 5, v10). No
 # bitstream has it yet, so the board answers NAK. Not in REGISTERS: these
 # aren't settings.
 CAPTURE_REG = 0x1B  # write 1: capture a block now; read: bit 0 = the block is ready
@@ -653,7 +653,7 @@ def read_reg(port: Port, reg: int) -> int:
     return (reply[1] << 8) | reply[2]  # rebuild the 16-bit value (ACK not part of it)
 
 
-# --- Sample capture, for the spectrum (proposed, docs/webapp.md section 12) ---
+# --- Sample capture, for the spectrum (docs/uart.md section 5, v10) ---
 
 
 def start_capture(port: Port) -> None:

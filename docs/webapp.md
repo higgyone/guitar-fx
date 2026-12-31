@@ -760,20 +760,12 @@ draws it. **The page, server and fake FPGA are done (Claude); the FPGA side
 is not: a real pedal answers NAK, and the page says it can't send its
 samples yet.** The fake's sound is made up, and the page says so.
 
-**Proposed UART commands (to agree before the VHDL; the user writes it):**
+**The UART commands, agreed 2026-12-31** (0x1B starts a capture and says when
+it is ready, 0x1C reads one chunk of 256 samples): uart.md section 5, "v10".
+The user writes the VHDL.
 
-| Register | R/W | Meaning |
-|----------|-----|---------|
-| 0x1B `capture` | W | write 1: store the next 4096 valid samples |
-| 0x1B `capture` | R | bit 0 = 1: the block is ready (0 while filling) |
-| 0x1C `samples` | R | the 16-bit value sent with the read is the **chunk number**, 0 .. 15. Reply: ACK, then 256 samples, high byte first (513 bytes) |
-
-- Samples are the top 16 bits (23 downto 8), tapped just before the output
-  gain. RAM address = chunk (4 bits) & sample (8 bits), so no multiply.
-- Why chunks: 256 samples take 45 ms at 115 200 baud, and the server lets
-  other commands in between, so a slider waits 45 ms at most, not 0.7 s.
-- New for `cmd_decoder`: a reply longer than 3 bytes. Everything else is a
-  normal register. It would be version 10 (`fx.EXPECTED_VERSION` too).
+- The server lets other commands in between chunks, so a slider waits
+  45 ms at most, not 0.7 s.
 - Expect about one graph a second at 115 200 baud (worked out, not
   measured).
 
@@ -782,7 +774,7 @@ dBFS, `loudest`, `hum`, `made_up`). 501: the board has no capture block; 503:
 it didn't answer or finish. The page asks again 150 ms after each reply, not
 while it is hidden, and stops at an error.
 
-Tests: `test_spectrum.py` (7, always on the fake): a tone's frequency and
+Tests: `test_spectrum.py` (9, always on the fake): a tone's frequency and
 level, sample order, the notch, NAK, never ready, a lost reply, a write
 getting in between chunks.
 

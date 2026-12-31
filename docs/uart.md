@@ -649,6 +649,36 @@ distortion can't turn hum into harmonics the notches would miss.
   xsim. On the board 2026-12-28: version 9, live bit 14 with control
   0x480, off with 0x400 (no PC control).
 
+### v10: sample capture, for the spectrum (agreed 2026-12-31, not built)
+
+The PC reads a block of 4096 output samples and works out the spectrum
+(webapp.md section 12). `g_version` = 10.
+
+| Reg | Access | PC sends | FPGA does / replies |
+|-----|--------|----------|---------------------|
+| 0x1B | W | bit 0 = 1: start (bits 15..1: send 0, they do nothing yet) | clears "ready", stores the next 4096 valid samples; ACK |
+| 0x1B | R | — | ACK + value: bit 0 = 1 when all 4096 are stored |
+| 0x1C | R | the chunk number, 0 .. 15, as the read's 16-bit value | ACK + 256 samples, high byte first: 513 bytes, 45 ms |
+
+- **Samples:** 16 bits, the top of the 24 (23 downto 8), taken just before
+  the output gain. Two's complement.
+- **The PC names the chunk; nothing moves on by itself.** Then a resend after
+  a lost reply gets the same samples again, not the next ones.
+- **RAM address = chunk (4 bits) & sample (8 bits):** no arithmetic. Only
+  bits 3..0 of the chunk number are used.
+- **Start while filling:** begins again from sample 0, so a resent start does
+  no harm. "Ready" stays '1' until the next start, and is '0' at reset. The
+  PC only reads chunks when it is '1'.
+- 0x1C is read only (a write is NAKed). The spare bits of 0x1B could later
+  choose what is captured (input or output).
+
+**`cmd_decoder` must wait for room (`tx_full`).** The transmit queue holds
+16 bytes, and a byte takes 8 530 clocks to go out. Replies were 3 bytes at
+most, so `tx_full` was left open in top; a 513-byte reply would overflow it.
+Send a byte only when `tx_full` = '0' **and** `s_tx_valid` = '0': the queue
+stores a byte one clock after the decoder sends it, so `tx_full` is one
+clock late, and sending on every clock would drop a byte at the last slot.
+
 ### Reading registers (user request, 2026-11-17)
 
 Bit 7 of byte 1 = read. Still 3 bytes (value bytes ignored), so byte
