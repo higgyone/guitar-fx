@@ -60,7 +60,7 @@ every session (either PC); update it at the end.**
     uart.md section 5, v10.
   - [ ] Maybe a faster UART: `g_uart_clks_per_bit` 107 (~921 600 baud).
 - [x] **Agent review of the code (user's request; run 2026-12-31).**
-  Findings, none fixed yet: [code_review.md](code_review.md). An agent reads the code (VHDL, testbenches,
+  Findings, being worked through: [code_review.md](code_review.md). An agent reads the code (VHDL, testbenches,
   Python, web app) and lists issues: bugs, wrong or stale comments, and code
   that is hard to follow. The user prefers clear, wordier code to short,
   clever code, so it should flag clever one-liners, and not suggest making
@@ -416,7 +416,7 @@ measured again from the pedal's own samples:** 50 Hz -33 dB, 100 Hz -44, 150 Hz
 440 Hz and 1 kHz unchanged. Same twice.
 
 **Next:** the review's list, [code_review.md](code_review.md): the web app's
-Origin check first (Claude), `soft_start`'s counter range (user).
+Origin check is done; next `soft_start`'s counter range (user).
 
 **Before that (2026-12-27, Vivado PC): the attack register, step 4
 below.** Two branches pushed, neither merged:

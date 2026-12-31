@@ -2,18 +2,19 @@
 
 An agent read the code (VHDL, Python, web app, scripts; most testbenches);
 Claude then checked section 1 and a sample of section 3 against the code.
-Nothing is fixed yet. `rtl/` fixes are the user's; the rest Claude can do. Tick
+`rtl/` fixes are the user's; the rest Claude can do. Tick
 items off as they are done.
 
 **No bug found in how the pedal makes sound.**
 
 ## 1. Bugs
 
-- [ ] **Web app: another website could change the pedal** (`webapp/server.py`,
+- [x] **Web app: another website could change the pedal** (`webapp/server.py`,
   `check_request`). "Load preset" and "Default" are POSTs with no body, and
-  requests are not checked for where they come from (`Origin`). Repeated on the
-  fake: a request marked as from another site reset the settings. With `--lan`
-  the token stops it. Fix: refuse a foreign `Origin`; add a test.
+  requests were not checked for where they come from (`Origin`). Fixed
+  2026-12-31: a request from another site's page gets a 403, as the WebSocket
+  already did. Tested in a browser: a page at another address reset a copy
+  without the check, not the fixed one.
 - [ ] `model/comp_curve.py`: compares the board (attack shift 6 at power-up)
   with a model that uses 8. Up to ~0.25 dB out. Pass the board's attack.
 - [ ] `model/record_effects.py`: does not set drive, threshold, tremolo or

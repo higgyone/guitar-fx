@@ -106,6 +106,7 @@ Q4.2 Errors: which HTTP status for "value out of range" (fx.py raises),
 |--------|------|--------------|
 | 200 OK | it worked | our code |
 | 400 Bad Request | value refused by fx.py's conversion (out of range, not a number) | our code |
+| 403 Forbidden | the request came from another site's page (its `Origin` isn't this server's own address; since 2026-12-31) | our code |
 | 404 Not Found | register name not in `REGISTERS` (checked before the board) | our code |
 | 405 Method Not Allowed | PUT on a read-only register (`live`, `version`): it exists, but can't be written (checked before the board) | our code |
 | 422 Unprocessable Content | body has the wrong shape (`{"valu": 400}`) | FastAPI, by itself |
@@ -227,7 +228,8 @@ libraries widening the door, so don't open doors that aren't needed.
   to the allowed hosts, makes a 10-character token (new every start) and
   prints the addresses and a QR code of `http://<PC>:8000/#token=...`
   (the iPhone camera opens it). One middleware, `check_request`, does both
-  checks for every request: Host (400, all the time) then the token
+  checks for every request: Host (400, all the time), Origin (403, all
+  the time, added 2026-12-31: not another site's page) then the token
   (`Authorization: Bearer`, 401, with `--lan` only; the page and
   `/static/` go without it). The page takes the token from the address's
   `#` part into `sessionStorage`, asks for it on a 401, and gives every

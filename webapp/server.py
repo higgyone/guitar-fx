@@ -289,6 +289,25 @@ def host_name_only(host_header: str) -> str:
     return host.split(":")[0]
 
 
+def is_own_page(origin: str, host_header: str) -> bool:
+    """Tell whether an Origin header names this server's own page.
+
+    A browser adds the Origin header itself, and a web page can't change it:
+    it is the address of the site whose page is asking.
+
+    Args:
+        origin: the Origin header, e.g. "http://127.0.0.1:8000", or "null".
+        host_header: the Host header (where the request was sent), e.g.
+            "127.0.0.1:8000".
+
+    Returns:
+        True if the page came from the same address and port as the request
+        was sent to.
+    """
+    page_address = urlsplit(origin).netloc.lower()  # without the "http://"
+    return page_address == host_header.lower()
+
+
 def refuse(status_code: int, error: str, hint: str, headers: dict | None = None) -> JSONResponse:
     """A verbose error reply from the request checks, the same shape as the endpoints' errors.
 
@@ -314,10 +333,15 @@ async def check_request(request: Request, call_next) -> Response:  # noqa: ANN00
     """Check every request before it reaches an endpoint (docs/webapp.md Q5.1).
 
     A "middleware": FastAPI runs it for every request, the page and the
-    static files too, before the endpoint. Two checks, in order:
+    static files too, before the endpoint. Three checks, in order:
     1. the Host header (who the request was addressed to) must be in
        allowed_hosts, else 400;
-    2. with --lan, the token must be there and right, else 401. The page
+    2. the Origin header (which site's page is asking), if there is one, must
+       be this server's own page, else 403. Without this, any web site open
+       in a browser on this PC could load a preset or the defaults. A request
+       without an Origin passes: a page's address typed in, a script, or a
+       test, not another site changing something;
+    3. with --lan, the token must be there and right, else 401. The page
        and its files are let through without it (needs_token).
     async def (FastAPI's rule for middleware); it only compares strings, so
     it never waits on the board.
@@ -327,14 +351,23 @@ async def check_request(request: Request, call_next) -> Response:  # noqa: ANN00
         call_next: hands the request on to the endpoint and gives its reply.
 
     Returns:
-        The endpoint's reply, or a 400 / 401 refusal.
+        The endpoint's reply, or a 400 / 401 / 403 refusal.
     """
-    host = host_name_only(request.headers.get("host", ""))
+    host_header = request.headers.get("host", "")
+    host = host_name_only(host_header)
     if host not in allowed_hosts:
         return refuse(
             400,
             f"this server doesn't answer requests addressed to {host!r}",
             "open the page at the address the server printed when it started",
+        )
+
+    origin = request.headers.get("origin")
+    if origin is not None and not is_own_page(origin, host_header):
+        return refuse(
+            403,
+            f"this request came from another site's page ({origin!r})",
+            "use the pedal's own page, at the address the server printed when it started",
         )
 
     if lan_token is not None and needs_token(request.url.path):
@@ -1387,7 +1420,7 @@ def websocket_refusal(websocket: WebSocket) -> str | None:
     if host_name_only(host_header) not in allowed_hosts:
         return f"not addressed to this server ({host_header!r})"
     origin = websocket.headers.get("origin", "")
-    if urlsplit(origin).netloc.lower() != host_header.lower():
+    if not is_own_page(origin, host_header):
         return f"opened by another site ({origin!r}), not this server's page"
     return None
 
