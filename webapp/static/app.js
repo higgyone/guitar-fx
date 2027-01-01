@@ -61,7 +61,7 @@ const EFFECTS = [
         controlBit: "compressor",
         liveBit: "compressor_on",
         settings: ["comp_threshold", "comp_ratio", "comp_makeup", "comp_attack"],
-        meter: { name: "comp_reduction", label: "gain reduction", max: 24 },
+        meter: { name: "comp_reduction", label: "Gain reduction", max: 24 },
         help: {
             about:
                 "Evens out the level: turns loud notes down, so quiet ones sit closer to them " +
@@ -258,6 +258,26 @@ function pretty(name) {
     return name.replaceAll("_", " ");
 }
 
+// What the settings' names start with to say which effect they belong to.
+const EFFECT_PREFIXES = ["gate_", "comp_", "tremolo_", "tone_", "mod_", "delay_", "reverb_", "out_"];
+
+// A setting's name on its own effect's card, where the effect's name needn't
+// be said again, with a capital: "reverb_mix" -> "Mix". Away from the card (the "Last change"
+// line, errors, screen readers) the full name from pretty() is still used.
+function shortName(name) {
+    for (const prefix of EFFECT_PREFIXES) {
+        if (name.startsWith(prefix)) {
+            return withCapital(pretty(name.slice(prefix.length)));
+        }
+    }
+    return withCapital(pretty(name)); // no effect in it: "drive_gain" -> "Drive gain"
+}
+
+// Text with its first letter a capital: "drive gain" -> "Drive gain".
+function withCapital(text) {
+    return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 // Read something out to screen readers: they speak whatever is put in
 // "page-announce". For news that doesn't come from the control being used:
 // errors, presets, the connection. Not for every slider move or meter
@@ -380,7 +400,7 @@ function buildCards() {
         row.appendChild(makeInfoButton(help, `What does ${effect.title} do?`));
         header.appendChild(row);
         if (effect.liveBit !== null) {
-            header.appendChild(makeElement("small", "running: ?", `live-${effect.liveBit}`));
+            header.appendChild(makeElement("small", "Running: ?", `live-${effect.liveBit}`));
         }
         if (effect.controlBit !== null) {
             header.appendChild(makeErrorLine(effect.controlBit));
@@ -393,7 +413,7 @@ function buildCards() {
             article.appendChild(makeErrorLine("soft_clip"));
             // What really clips: under Switches control the board's switch
             // decides, whatever the (greyed-out) soft clip switch shows.
-            article.appendChild(makeElement("p", "clipping: ?", "live-soft_clip"));
+            article.appendChild(makeElement("p", "Clipping: ?", "live-soft_clip"));
         }
 
         if (effect.meter) {
@@ -464,7 +484,7 @@ function makeSetting(name) {
 
     const block = document.createElement("div");
     block.id = `block-${name}`; // hidden as a whole when it doesn't apply (soft clip)
-    const line = makeElement("label", `${pretty(name)}: `);
+    const line = makeElement("label", `${shortName(name)}: `);
     line.appendChild(makeElement("strong", "?", `setting-${name}`));
     block.appendChild(line);
 
@@ -727,7 +747,7 @@ function showStatus(status) {
     for (const effect of EFFECTS) {
         if (effect.liveBit !== null) {
             const running = status.live[effect.liveBit] ? "on" : "off";
-            document.getElementById(`live-${effect.liveBit}`).textContent = ` running: ${running}`;
+            document.getElementById(`live-${effect.liveBit}`).textContent = ` Running: ${running}`;
             showInSideBar(effect.title, running);
         }
         if (effect.meter) {
@@ -739,8 +759,8 @@ function showStatus(status) {
     }
     const soft = status.live.soft_clip;
     document.getElementById("live-soft_clip").textContent = soft
-        ? "clipping: soft (fixed drive, no settings)"
-        : "clipping: hard";
+        ? "Clipping: soft (fixed drive, no settings)"
+        : "Clipping: hard";
     // The soft clip has its own fixed drive (rtl/top.vhd): drive gain and
     // threshold only reach the hard clip, so hide them while the soft clip
     // is what really clips (the live bit, so the board's switch counts too).
@@ -762,7 +782,7 @@ function clearValues() {
     document.getElementById("page-control").textContent = "?";
     for (const effect of EFFECTS) {
         if (effect.liveBit !== null) {
-            document.getElementById(`live-${effect.liveBit}`).textContent = " running: ?";
+            document.getElementById(`live-${effect.liveBit}`).textContent = " Running: ?";
             showInSideBar(effect.title, "?");
         }
         if (effect.meter) {
@@ -775,7 +795,7 @@ function clearValues() {
             setDisabled(document.getElementById(`box-${name}`), true);
         }
     }
-    document.getElementById("live-soft_clip").textContent = "clipping: ?";
+    document.getElementById("live-soft_clip").textContent = "Clipping: ?";
 }
 
 // The QR code the server prints opens the page as
@@ -1293,7 +1313,7 @@ function makeHelp(effect) {
         const list = document.createElement("ul");
         for (const name of names) {
             const item = document.createElement("li");
-            item.appendChild(makeElement("strong", pretty(name)));
+            item.appendChild(makeElement("strong", shortName(name)));
             item.appendChild(document.createTextNode(`: ${effect.help.settings[name]}`));
             list.appendChild(item);
         }

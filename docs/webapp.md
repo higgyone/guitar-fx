@@ -302,6 +302,10 @@ for. "?" when the connection is lost. The output has no light: always in the
 chain. Under 600 px wide (a phone) it is one row along the top that slides
 sideways. Code: `buildSideBar` in `app.js`, `.side-bar` in `index.html`.
 
+**Setting names (user's request, 2027-01-01).** On its own card a setting
+drops the effect's name: "Mix", not "reverb mix" (`shortName` in `app.js`).
+The "Last change" line, errors and screen readers keep the full name.
+
 ## 7. Testing
 
 - The fake FPGA makes the server testable with no board.
