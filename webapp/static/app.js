@@ -728,6 +728,7 @@ function showStatus(status) {
         if (effect.liveBit !== null) {
             const running = status.live[effect.liveBit] ? "on" : "off";
             document.getElementById(`live-${effect.liveBit}`).textContent = ` running: ${running}`;
+            showInSideBar(effect.title, running);
         }
         if (effect.meter) {
             showMeter(effect.meter, (status.meters || {})[effect.meter.name]);
@@ -762,6 +763,7 @@ function clearValues() {
     for (const effect of EFFECTS) {
         if (effect.liveBit !== null) {
             document.getElementById(`live-${effect.liveBit}`).textContent = " running: ?";
+            showInSideBar(effect.title, "?");
         }
         if (effect.meter) {
             document.getElementById(`meter-${effect.meter.name}`).textContent = "?";
@@ -1228,6 +1230,56 @@ async function deletePreset() {
     showPresetResult(`Deleted preset ${result.body.deleted}.`);
 }
 
+// The side bar: one button per card, in the page's order. Each has a light and
+// "on" / "off" for what is really running, and jumps to its card when pressed.
+function buildSideBar() {
+    const bar = document.getElementById("side-bar");
+    bar.appendChild(makeSideBarButton(SPECTRUM_HELP.title, "off"));
+    for (const effect of EFFECTS) {
+        // No live bit (the output gain): always in the chain, so no light.
+        bar.appendChild(makeSideBarButton(effect.title, effect.liveBit === null ? "none" : "?"));
+    }
+}
+
+function makeSideBarButton(title, state) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.id = sideBarId(title);
+    const light = document.createElement("span");
+    light.className = "light";
+    const word = document.createElement("span");
+    word.className = "state";
+    button.append(light, makeElement("span", title), word);
+    button.addEventListener("click", () => goToCard(title));
+    setSideBarState(button, state);
+    return button;
+}
+
+// A button's id, from its card's title with only the letters kept, as the
+// title's own id is: "Noise gate" -> "side-Noisegate" (its title: "title-Noisegate").
+function sideBarId(title) {
+    return `side-${title.replaceAll(/[^A-Za-z]/g, "")}`;
+}
+
+// Show one effect as "on", "off" or "?" (not known) in the side bar.
+function showInSideBar(title, state) {
+    setSideBarState(document.getElementById(sideBarId(title)), state);
+}
+
+function setSideBarState(button, state) {
+    button.dataset.state = state; // index.html's .side-bar styles light it from this
+    button.querySelector(".state").textContent = state === "none" ? "" : state;
+}
+
+// Scroll to a card and put the keyboard's place on its title, so the next Tab
+// goes to that card's controls and a screen reader says where you are.
+function goToCard(title) {
+    const heading = document.getElementById(sideBarId(title).replace("side-", "title-"));
+    heading.tabIndex = -1; // can be given the focus, but Tab doesn't stop here
+    heading.focus({ preventScroll: true });
+    heading.closest("article").scrollIntoView({ block: "start" });
+}
+
 // Make a card's help, hidden until its "i" is pressed: what the effect does,
 // then each setting's line.
 function makeHelp(effect) {
@@ -1413,6 +1465,7 @@ function svgElement(tag, attributes, text) {
 async function runSpectrum() {
     const input = document.getElementById("spectrum-on");
     const error = document.getElementById("spectrum-error");
+    showInSideBar(SPECTRUM_HELP.title, input.checked ? "on" : "off");
     if (spectrumRunning) {
         return; // the loop below sees the switch for itself
     }
@@ -1422,6 +1475,7 @@ async function runSpectrum() {
             const result = await askServer("/api/spectrum");
             if (!result.ok) {
                 input.checked = false;
+                showInSideBar(SPECTRUM_HELP.title, "off");
                 error.textContent = `Spectrum stopped: ${result.error}`;
                 announce(error.textContent);
                 break;
@@ -1663,6 +1717,7 @@ async function start() {
     }
     buildCards();
     buildSpectrumCard();
+    buildSideBar();
     setUpPcInfo();
     setUpPresets();
     connectLive();

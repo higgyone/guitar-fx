@@ -294,6 +294,14 @@ reply only updates the label beside its slider ("8.00 Hz"); the sliders
 themselves move only from the status refresh (e.g. a change made from the
 command line).
 
+**Side bar (user's request, 2027-01-01).** Every card by name, in the page's
+order, with a light and "on" / "off"; a click scrolls to the card and puts the
+keyboard's place on its title. The light follows the live bits, so it shows
+what is really running (the board's switches too), not what the page asked
+for. "?" when the connection is lost. The output has no light: always in the
+chain. Under 600 px wide (a phone) it is one row along the top that slides
+sideways. Code: `buildSideBar` in `app.js`, `.side-bar` in `index.html`.
+
 ## 7. Testing
 
 - The fake FPGA makes the server testable with no board.

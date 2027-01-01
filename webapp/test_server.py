@@ -165,6 +165,7 @@ def test_page_and_its_files_are_served() -> None:
     page = client.get("/")
     assert page.status_code == 200
     assert "<title>guitar-fx</title>" in page.text
+    assert 'id="side-bar"' in page.text  # app.js fills it with the effects
     assert client.get("/static/app.js").status_code == 200
     assert client.get("/static/pico.min.css").status_code == 200
 
