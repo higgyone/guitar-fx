@@ -193,6 +193,18 @@
             stroke-width: 2;
             stroke-linejoin: round;
         }
+        #spectrum-graph .bar { fill: #58a6ff; }
+        #spectrum-graph .pointed-at { fill: #a5d0ff; }
+        #spectrum-graph .peak { stroke: #ffb454; stroke-width: 2; }
+        /* A dark edge, so the words can be read on top of the line or a bar. */
+        #spectrum-graph .reading {
+            fill: #e6edf3;
+            stroke: #181c25;
+            stroke-width: 4;
+            paint-order: stroke;
+        }
+        #spectrum-view { display: flex; gap: 1.5rem; margin-bottom: 0.5rem; }
+        #spectrum-view label { margin-bottom: 0; }
         #spectrum-graph .cursor { stroke: #969eaf; stroke-width: 1; }
         /* The title with the logo beside it. */
         .title-row { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }

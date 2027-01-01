@@ -1293,6 +1293,9 @@ const SPECTRUM_GAP_MS = 150; // between one graph and the next
 const SPECTRUM_LOW_HZ = 20; // the graph's left and right edges (what can be heard)
 const SPECTRUM_HIGH_HZ = 20000;
 const SPECTRUM_FLOOR = -120; // dBFS at the bottom; 0 at the top
+const SPECTRUM_BARS = 30; // bars across the graph: 10 octaves, 3 to each
+const SPECTRUM_PEAK_MS = 5000; // how long a bar's peak marker stays (a new graph takes about 1.5 s)
+const SPECTRUM_VIEW_KEY = "guitar-fx-spectrum-view"; // this browser remembers Line or Bars
 const SPECTRUM_HELP = {
     title: "Spectrum",
     help: {
@@ -1301,6 +1304,8 @@ const SPECTRUM_HELP = {
             "the effects, just before the output level. 0 dBFS is the loudest the pedal can " +
             "go. Point at the graph to read a level.",
         settings: {
+            "line or bars": "the line shows every detail. Each bar shows the loudest level in a third of an octave.",
+            "peak markers": "the mark above each bar is the loudest it has been in the last 5 seconds.",
             hum: "mains hum is at 50, 100 and 150 Hz: watch these drop with the hum notch on.",
         },
     },
@@ -1308,6 +1313,8 @@ const SPECTRUM_HELP = {
 
 let spectrumShown = null; // the last reply drawn
 let spectrumRunning = false; // is runSpectrum's loop going?
+let spectrumView = localStorage.getItem(SPECTRUM_VIEW_KEY) === "bars" ? "bars" : "line";
+let spectrumRecent = []; // the bars of the last few seconds, for the peaks: { time, levels }
 let spectrumPointer = null; // where the pointer is on the graph (px from its left), or null
 
 function buildSpectrumCard() {
@@ -1349,11 +1356,36 @@ function buildSpectrumCard() {
         drawSpectrum();
     });
     window.addEventListener("resize", drawSpectrum);
-    body.append(graph, makeElement("p", "", "spectrum-levels"), makeElement("small", "", "spectrum-made-up"));
+    body.append(makeSpectrumChoice(), graph, makeElement("p", "", "spectrum-levels"), makeElement("small", "", "spectrum-made-up"));
 
     article.setAttribute("aria-labelledby", title.id);
     article.append(header, body);
     document.getElementById("cards").prepend(article);
+}
+
+// The choice of Line or Bars, above the graph.
+function makeSpectrumChoice() {
+    const choice = document.createElement("fieldset");
+    choice.id = "spectrum-view";
+    const legend = makeElement("legend", "Show as");
+    legend.className = "visually-hidden"; // the two words are clear enough to see
+    choice.appendChild(legend);
+    for (const view of ["line", "bars"]) {
+        const label = document.createElement("label");
+        const input = document.createElement("input");
+        input.type = "radio";
+        input.name = "spectrum-view";
+        input.value = view;
+        input.checked = view === spectrumView;
+        input.addEventListener("change", () => {
+            spectrumView = view;
+            localStorage.setItem(SPECTRUM_VIEW_KEY, view);
+            drawSpectrum(); // the last sound again, without waiting for the next
+        });
+        label.append(input, view === "line" ? " Line" : " Bars");
+        choice.appendChild(label);
+    }
+    return choice;
 }
 
 // Make one SVG element. (createElement only makes HTML ones.)
@@ -1388,6 +1420,7 @@ async function runSpectrum() {
             }
             error.textContent = "";
             spectrumShown = result.body;
+            rememberForPeaks();
             document.getElementById("spectrum-body").hidden = false;
             drawSpectrum();
         }
@@ -1396,64 +1429,220 @@ async function runSpectrum() {
     spectrumRunning = false;
 }
 
-// Draw the last spectrum. Across: frequency on a log scale, as we hear it (each
-// octave the same width). Up: dBFS. High up many levels share one pixel: the
-// loudest of them is drawn, so no peak goes missing.
+// Draw the last spectrum: the grid, the line or the bars, and the words.
 function drawSpectrum() {
     if (spectrumShown === null) {
         return;
     }
-    const { step_hz: step, levels, loudest, hum, made_up: madeUp } = spectrumShown;
     const graph = document.getElementById("spectrum-graph");
-    const [width, height] = [graph.clientWidth, graph.clientHeight];
-    const [left, right, top, bottom] = [36, width - 8, 10, height - 22]; // room for the numbers
-    const octaves = Math.log2(SPECTRUM_HIGH_HZ / SPECTRUM_LOW_HZ);
-    const across = (hz) => left + ((right - left) * Math.log2(hz / SPECTRUM_LOW_HZ)) / octaves;
-    const up = (level) => top + ((bottom - top) * level) / SPECTRUM_FLOOR;
+    const place = spectrumPlaces(graph);
 
+    let sound;
+    if (spectrumView === "bars") {
+        sound = spectrumBars(place);
+    } else {
+        sound = spectrumLine(place);
+    }
+    graph.replaceChildren(...spectrumGrid(place), ...sound);
+    showSpectrumWords();
+}
+
+// Where things go on the graph, in pixels. Across: frequency on a log scale,
+// as we hear it (each octave the same width). Up: dBFS.
+function spectrumPlaces(graph) {
+    const width = graph.clientWidth;
+    const height = graph.clientHeight;
+    const left = 36; // room for the level numbers
+    const right = width - 8;
+    const top = 10;
+    const bottom = height - 22; // room for the frequency numbers
+    const octavesShown = Math.log2(SPECTRUM_HIGH_HZ / SPECTRUM_LOW_HZ);
+
+    function across(hz) {
+        const octavesUp = Math.log2(hz / SPECTRUM_LOW_HZ);
+        return left + ((right - left) * octavesUp) / octavesShown;
+    }
+    function up(level) {
+        return top + ((bottom - top) * level) / SPECTRUM_FLOOR;
+    }
+    return { width, height, left, right, top, bottom, across, up };
+}
+
+// The grid lines and their numbers.
+function spectrumGrid(place) {
     const parts = [];
     for (let level = 0; level >= SPECTRUM_FLOOR; level -= 20) {
-        parts.push(svgElement("line", { class: "grid", x1: left, x2: right, y1: up(level), y2: up(level) }));
-        parts.push(svgElement("text", { x: left - 6, y: up(level) + 4, "text-anchor": "end" }, level));
+        const y = place.up(level);
+        parts.push(svgElement("line", { class: "grid", x1: place.left, x2: place.right, y1: y, y2: y }));
+        parts.push(svgElement("text", { x: place.left - 6, y: y + 4, "text-anchor": "end" }, level));
     }
     for (const hz of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
-        const x = across(hz);
-        parts.push(svgElement("line", { class: "grid", x1: x, x2: x, y1: top, y2: bottom }));
+        const x = place.across(hz);
         const text = hz < 1000 ? hz : `${hz / 1000}k`;
-        parts.push(svgElement("text", { x: x, y: height - 5, "text-anchor": "middle" }, text));
+        parts.push(svgElement("line", { class: "grid", x1: x, x2: x, y1: place.top, y2: place.bottom }));
+        parts.push(svgElement("text", { x: x, y: place.height - 5, "text-anchor": "middle" }, text));
     }
+    return parts;
+}
 
-    const columns = new Map(); // pixel -> { x, k }, k the loudest level's number there
-    for (let k = Math.ceil(SPECTRUM_LOW_HZ / step); k * step <= SPECTRUM_HIGH_HZ; k += 1) {
-        const x = across(k * step);
-        const best = columns.get(Math.round(x));
-        if (best === undefined || levels[k] > levels[best.k]) {
-            columns.set(Math.round(x), { x, k });
+// The line. High up, many levels share one pixel: the loudest of them is drawn,
+// so no peak goes missing.
+function spectrumLine(place) {
+    const step = spectrumShown.step_hz;
+    const levels = spectrumShown.levels;
+
+    const loudestAtPixel = new Map(); // pixel -> { x, hz, level }
+    const first = Math.ceil(SPECTRUM_LOW_HZ / step);
+    const last = Math.floor(SPECTRUM_HIGH_HZ / step);
+    for (let k = first; k <= last; k += 1) {
+        const point = { x: place.across(k * step), hz: k * step, level: levels[k] };
+        const pixel = Math.round(point.x);
+        const already = loudestAtPixel.get(pixel);
+        if (already === undefined || point.level > already.level) {
+            loudestAtPixel.set(pixel, point);
         }
     }
-    const points = [...columns.values()];
-    const path = points.map(({ x, k }) => `${x.toFixed(1)},${up(levels[k]).toFixed(1)}`).join(" ");
-    parts.push(svgElement("polyline", { class: "line", points: path }));
+    const points = [...loudestAtPixel.values()];
+
+    const corners = points.map((point) => `${point.x.toFixed(1)},${place.up(point.level).toFixed(1)}`);
+    const parts = [svgElement("polyline", { class: "line", points: corners.join(" ") })];
 
     if (spectrumPointer !== null) {
-        const gap = (point) => Math.abs(point.x - spectrumPointer);
-        const { x, k } = points.reduce((best, point) => (gap(point) < gap(best) ? point : best));
-        parts.push(svgElement("line", { class: "cursor", x1: x, x2: x, y1: top, y2: bottom }));
-        const onLeft = x < width / 2; // the words go on the side with room
-        parts.push(
-            svgElement(
-                "text",
-                { x: onLeft ? x + 8 : x - 8, y: top + 14, "text-anchor": onLeft ? "start" : "end" },
-                `${Math.round(k * step)} Hz: ${levels[k].toFixed(1)} dBFS`,
-            ),
-        );
+        let nearest = points[0];
+        for (const point of points) {
+            if (Math.abs(point.x - spectrumPointer) < Math.abs(nearest.x - spectrumPointer)) {
+                nearest = point;
+            }
+        }
+        const x = nearest.x;
+        parts.push(svgElement("line", { class: "cursor", x1: x, x2: x, y1: place.top, y2: place.bottom }));
+        parts.push(spectrumReading(place, x, `${Math.round(nearest.hz)} Hz: ${nearest.level.toFixed(1)} dBFS`));
     }
-    graph.replaceChildren(...parts);
+    return parts;
+}
 
-    const say = ({ hz, level }) => `${hz} Hz ${level.toFixed(1)}`;
-    document.getElementById("spectrum-levels").textContent =
-        `Loudest: ${say(loudest)} dBFS · Hum: ${hum.map(say).join(", ")} dBFS`;
-    document.getElementById("spectrum-made-up").textContent = madeUp
+// The bars, all the same width on the graph. Above each is a marker at its peak:
+// the loudest it has been in the last few seconds.
+function spectrumBars(place) {
+    const parts = [];
+    const bars = spectrumBarLevels();
+    const peaks = spectrumPeaks();
+    const barWidth = (place.right - place.left) / SPECTRUM_BARS;
+
+    let pointedAt = null; // the number of the bar under the pointer
+    if (spectrumPointer !== null) {
+        pointedAt = Math.floor((spectrumPointer - place.left) / barWidth);
+        pointedAt = Math.max(0, Math.min(SPECTRUM_BARS - 1, pointedAt));
+    }
+
+    for (let number = 0; number < SPECTRUM_BARS; number += 1) {
+        // 2 pixels narrower than its share: the gap between bars.
+        const x = place.left + number * barWidth + 1;
+        const width = barWidth - 2;
+        const className = number === pointedAt ? "bar pointed-at" : "bar";
+        const shape = barShape(x, width, place.up(bars[number].level), place.bottom);
+        parts.push(svgElement("path", { class: className, d: shape }));
+
+        if (peaks[number] > SPECTRUM_FLOOR) {
+            const y = place.up(peaks[number]);
+            parts.push(svgElement("line", { class: "peak", x1: x, x2: x + width, y1: y, y2: y }));
+        }
+    }
+
+    if (pointedAt !== null) {
+        const { fromHz, toHz, level } = bars[pointedAt];
+        const middle = place.left + (pointedAt + 0.5) * barWidth;
+        const now = `${Math.round(fromHz)} to ${Math.round(toHz)} Hz: ${level.toFixed(1)} dBFS`;
+        const peak = `Peak: ${peaks[pointedAt].toFixed(1)} dBFS`;
+        parts.push(spectrumReading(place, middle, now), spectrumReading(place, middle, peak, 2));
+    }
+    return parts;
+}
+
+// Each bar's part of the sound and its level. A bar is about a third of an
+// octave. Its level is the loudest in its part, as the line's peaks are, so the
+// two views agree.
+function spectrumBarLevels() {
+    const pitchStep = (SPECTRUM_HIGH_HZ / SPECTRUM_LOW_HZ) ** (1 / SPECTRUM_BARS); // from one bar to the next
+    const bars = [];
+    for (let number = 0; number < SPECTRUM_BARS; number += 1) {
+        const fromHz = SPECTRUM_LOW_HZ * pitchStep ** number;
+        const toHz = fromHz * pitchStep;
+        bars.push({ fromHz, toHz, level: loudestBetween(fromHz, toHz) });
+    }
+    return bars;
+}
+
+// Remember the bars of the spectrum that has just arrived, and forget those too
+// old to count. Done for the line too, so the peaks are ready when Bars is chosen.
+function rememberForPeaks() {
+    const now = performance.now();
+    spectrumRecent.push({ time: now, levels: spectrumBarLevels().map((bar) => bar.level) });
+    spectrumRecent = spectrumRecent.filter((spectrum) => now - spectrum.time <= SPECTRUM_PEAK_MS);
+}
+
+// Each bar's loudest level in the spectra remembered.
+function spectrumPeaks() {
+    const peaks = [];
+    for (let number = 0; number < SPECTRUM_BARS; number += 1) {
+        const recentLevels = spectrumRecent.map((spectrum) => spectrum.levels[number]);
+        peaks.push(Math.max(...recentLevels));
+    }
+    return peaks;
+}
+
+// The loudest level from one frequency up to another. The levels are 11.7 Hz
+// apart, so a narrow bar at the low end can have none of its own: it takes the
+// nearest one.
+function loudestBetween(fromHz, toHz) {
+    const step = spectrumShown.step_hz;
+    const levels = spectrumShown.levels;
+    const first = Math.ceil(fromHz / step);
+    const last = Math.ceil(toHz / step) - 1; // toHz itself belongs to the next bar
+    if (last < first) {
+        const middleHz = (fromHz + toHz) / 2;
+        return levels[Math.round(middleHz / step)];
+    }
+    return Math.max(...levels.slice(first, last + 1));
+}
+
+// A bar's outline as an SVG path: square at the bottom, rounded at the top.
+function barShape(x, width, top, bottom) {
+    const y = Math.min(top, bottom); // quieter than the graph's bottom: no height
+    const corner = Math.min(4, width / 2, bottom - y);
+    return [
+        `M ${x} ${bottom}`, // start at the bottom left
+        `V ${y + corner}`, // up the left side
+        `q 0 ${-corner} ${corner} ${-corner}`, // round the top left corner
+        `H ${x + width - corner}`, // along the top
+        `q ${corner} 0 ${corner} ${corner}`, // round the top right corner
+        `V ${bottom}`, // down the right side
+        "Z",
+    ].join(" ");
+}
+
+// Words by the pointer, on the side of it that has room. row: 1 is the top row.
+function spectrumReading(place, x, text, row = 1) {
+    const onLeft = x < place.width / 2;
+    return svgElement(
+        "text",
+        {
+            class: "reading",
+            x: onLeft ? x + 8 : x - 8,
+            y: place.top + 14 * row,
+            "text-anchor": onLeft ? "start" : "end",
+        },
+        text,
+    );
+}
+
+// The main levels in words, under the graph (the same for both views).
+function showSpectrumWords() {
+    const say = (tone) => `${tone.hz} Hz ${tone.level.toFixed(1)}`;
+    const loudest = say(spectrumShown.loudest);
+    const hum = spectrumShown.hum.map(say).join(", ");
+    document.getElementById("spectrum-levels").textContent = `Loudest: ${loudest} dBFS · Hum: ${hum} dBFS`;
+    document.getElementById("spectrum-made-up").textContent = spectrumShown.made_up
         ? "Made-up sound from the pretend pedal, not your guitar."
         : "";
 }

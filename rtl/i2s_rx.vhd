@@ -12,7 +12,7 @@
 --               bit arriving now (s_shift itself only updates after the edge)
 --   k > 24      padding and the right slot, ignored
 --
--- The bit counter stops at 25 ("done for this frame") until the next
+-- The bit counter stops at 25 (c_done, "done for this frame") until the next
 -- frame_start. Reset (synchronous, active high) and power-up also leave it
 -- at 25, so a reset in the middle of a frame gives no garbage sample: the
 -- receiver waits for the next frame_start.
@@ -36,7 +36,10 @@ end entity i2s_rx;
 
 architecture rtl of i2s_rx is
 
-    signal s_bit   : natural range 0 to 25         := 25;              -- k; 25 = done / waiting
+    constant c_last_bit : natural := 24;             -- s_bit when the sample's last bit arrives
+    constant c_done     : natural := c_last_bit + 1; -- s_bit when the sample is done
+
+    signal s_bit   : natural range 0 to c_done     := c_done;          -- k; c_done = waiting for the next frame
     signal s_shift : std_logic_vector(23 downto 0) := (others => '0'); -- bits so far, MSB first
 
 begin
@@ -48,24 +51,24 @@ begin
             sample_out_valid <= '0'; -- default: the '1' below wins on the k = 24 clock
 
             if (reset = '1') then
-                s_bit   <= 25;
+                s_bit   <= c_done;
                 s_shift <= (others => '0');
             elsif (frame_start = '1') then
                 s_bit <= 0;
             elsif (sclk_rise = '1') then
                 -- Data bits b23 .. b0.
-                if (s_bit >= 1 and s_bit <= 24) then
+                if (s_bit >= 1 and s_bit <= c_last_bit) then
                     s_shift <= s_shift(22 downto 0) & sdout;
                 end if;
 
                 -- Last bit: output the finished sample.
-                if (s_bit = 24) then
+                if (s_bit = c_last_bit) then
                     sample_out       <= signed(s_shift(22 downto 0) & sdout);
                     sample_out_valid <= '1';
                 end if;
 
-                -- Count up to 25, then wait for the next frame_start.
-                if (s_bit < 25) then
+                -- Count up to c_done, then wait for the next frame_start.
+                if (s_bit < c_done) then
                     s_bit <= s_bit + 1;
                 end if;
             end if;

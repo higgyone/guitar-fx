@@ -92,7 +92,10 @@ set_property -name xsim.simulate.runtime -value all -objects [get_filesets sim_1
 # .bit, for programming into the Arty's QSPI flash so the board boots from it.
 set_property STEPS.WRITE_BITSTREAM.ARGS.BIN_FILE true [get_runs impl_1]
 
-# Top levels: 
+# Top levels: the block that holds all the others.
+#   sources_1 (the real pedal): top, built into the bitstream.
+#   sim_1 (simulation): top_tb, which has top inside it and tests it. To run
+#   another testbench, pick it in the GUI (Set as Top).
 set_property top top [get_filesets sources_1]
 set_property top top_tb [get_filesets sim_1]
 foreach fs {sources_1 sim_1} {

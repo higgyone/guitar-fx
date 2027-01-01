@@ -773,6 +773,17 @@ The user wrote the VHDL.
 - Setting a value takes 0.43 s, or 0.47 s with the graph on: almost all of
   it was there before (the server reads every register back after a write).
 
+**Line or bars** (2027-01-01): a choice above the graph, remembered by the
+browser. 30 bars, a third of an octave each, 20 Hz to 20 kHz. A bar shows the
+loudest level in its part, not the total, so it agrees with the line's peaks.
+The levels are 11.7 Hz apart, so the lowest bars can have none of their own
+and take the nearest: neighbours there can be the same height.
+
+**Peak markers** (bars only): the mark above each bar is its loudest level in
+the last 5 s (`SPECTRUM_PEAK_MS`), from the graphs that arrived in that time.
+A new graph takes about 1.5 s on the real pedal, so that is 3 or 4 graphs.
+Each is a short snapshot (85 ms): a peak between two of them isn't seen.
+
 `GET /api/spectrum`: one capture and its spectrum (`step_hz`, `levels` in
 dBFS, `loudest`, `hum`, `made_up`). 501: the board has no capture block; 503:
 it didn't answer or finish. The page asks again 150 ms after each reply, not

@@ -71,7 +71,7 @@ The rest:
   decimal counts.
 - [x] `app.js:1201`: a comment above the wrong function.
 - [x] `run_gain_stage.py:15, 36`: it runs GHDL itself now.
-- [ ] `create_project.tcl:95` (user): unfinished comment.
+- [x] `create_project.tcl:95`: unfinished comment.
 - [x] Found on the way: `fake_fpga.py` powered up with the old gate and
   compressor values. Fixed, with a test that compares it with `fx.DEFAULTS`.
 - [x] Docs: uart.md line 3 "No VHDL yet"; webapp.md section 7 version 9;
@@ -83,10 +83,11 @@ The rest:
   named constants (`c_reg_mod_base`).
 - [x] `hum_notch.vhd`: states started `s_`, like signals; now `st_`, as the others.
 - [x] `soft_start.vhd`: no header comment.
-- [ ] `i2s_rx.vhd` (user): unnamed 24 and 25.
+- [x] `i2s_rx.vhd`: unnamed 24 and 25, now `c_last_bit` and `c_done`.
 - [x] `server.py`: dense bit expressions, now `with_control_bit`.
 - [x] `fake_fpga.py` `_made_up_samples` and `_live`, now in named steps.
-- [ ] `app.js` `drawSpectrum`; `top_tb` `uart_pc_tx`'s if chain.
+- [x] `app.js` `drawSpectrum`: split into named steps (and bars added).
+- [ ] `top_tb` `uart_pc_tx`'s if chain.
 
 Not looked at closely: the checking code in the testbenches for allpass, comb,
 compressor, delay, gain (both), hard and soft clip, tremolo, i2s, noise gate,
