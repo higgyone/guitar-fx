@@ -194,6 +194,38 @@ end entity ctrl_regs;
 
 architecture rtl of ctrl_regs is
 
+    -- Register numbers, in hex as in the register map above.
+    -- A stored register's number and value have matching names: c_reg_delay is
+    -- the number, s_reg_delay the value.
+    constant c_reg_ctrl            : natural := 16#00#;
+    constant c_reg_out_gain        : natural := 16#01#;
+    constant c_reg_drive           : natural := 16#02#;
+    constant c_reg_threshold       : natural := 16#03#;
+    constant c_reg_tremolo_depth   : natural := 16#04#;
+    constant c_reg_tremolo_rate    : natural := 16#05#;
+    constant c_reg_delay           : natural := 16#06#;
+    constant c_reg_delay_feedback  : natural := 16#07#;
+    constant c_reg_delay_mix       : natural := 16#08#;
+    constant c_reg_mod_rate        : natural := 16#09#;
+    constant c_reg_mod_base        : natural := 16#0A#;
+    constant c_reg_mod_depth       : natural := 16#0B#;
+    constant c_reg_mod_feedback    : natural := 16#0C#;
+    constant c_reg_mod_mix         : natural := 16#0D#;
+    constant c_reg_live            : natural := 16#10#; -- read only: what is really on
+    constant c_reg_reverb_feedback : natural := 16#11#;
+    constant c_reg_reverb_damp     : natural := 16#12#;
+    constant c_reg_reverb_mix      : natural := 16#13#;
+    constant c_reg_gate_threshold  : natural := 16#14#;
+    constant c_reg_gate_fade       : natural := 16#15#;
+    constant c_reg_comp_threshold  : natural := 16#16#;
+    constant c_reg_comp_slope      : natural := 16#17#;
+    constant c_reg_comp_makeup     : natural := 16#18#;
+    constant c_reg_comp_reduction  : natural := 16#19#; -- read only: the compressor's meter
+    constant c_reg_comp_attack     : natural := 16#1A#;
+    constant c_reg_capture         : natural := 16#1B#; -- write: start a capture; read: is it ready
+    constant c_reg_samples         : natural := 16#1C#; -- read only: sent by cmd_decoder
+    constant c_reg_version         : natural := 16#7F#; -- read only
+
     -- Stored registers 0x00 .. 0x0D, 0x11 .. 0x18 and 0x1A (16 bits each, as the
     -- PC sends them), starting at the defaults (power-up; reset sets them
     -- again).
@@ -270,99 +302,99 @@ begin
 
                 case s_addr is
 
-                    when 0 =>
+                    when c_reg_ctrl =>
 
                         s_reg_ctrl <= reg_data;
 
-                    when 1 =>
+                    when c_reg_out_gain =>
 
                         s_reg_out_gain <= reg_data;
 
-                    when 2 =>
+                    when c_reg_drive =>
 
                         s_reg_drive <= reg_data;
 
-                    when 3 =>
+                    when c_reg_threshold =>
 
                         s_reg_threshold <= reg_data;
 
-                    when 4 =>
+                    when c_reg_tremolo_depth =>
 
                         s_reg_tremolo_depth <= reg_data;
 
-                    when 5 =>
+                    when c_reg_tremolo_rate =>
 
                         s_reg_tremolo_rate <= reg_data;
 
-                    when 6 =>
+                    when c_reg_delay =>
 
                         s_reg_delay <= reg_data;
 
-                    when 7 =>
+                    when c_reg_delay_feedback =>
 
                         s_reg_delay_feedback <= reg_data;
 
-                    when 8 =>
+                    when c_reg_delay_mix =>
 
                         s_reg_delay_mix <= reg_data;
 
-                    when 9 =>
+                    when c_reg_mod_rate =>
 
                         s_reg_mod_rate <= reg_data;
 
-                    when 10 =>
+                    when c_reg_mod_base =>
 
                         s_reg_mod_base <= reg_data;
 
-                    when 11 =>
+                    when c_reg_mod_depth =>
 
                         s_reg_mod_depth <= reg_data;
 
-                    when 12 =>
+                    when c_reg_mod_feedback =>
 
                         s_reg_mod_feedback <= reg_data;
 
-                    when 13 =>
+                    when c_reg_mod_mix =>
 
                         s_reg_mod_mix <= reg_data;
 
-                    when 16#11# =>
+                    when c_reg_reverb_feedback =>
 
                         s_reg_reverb_feedback <= reg_data;
 
-                    when 16#12# =>
+                    when c_reg_reverb_damp =>
 
                         s_reg_reverb_damp <= reg_data;
 
-                    when 16#13# =>
+                    when c_reg_reverb_mix =>
 
                         s_reg_reverb_mix <= reg_data;
 
-                    when 16#14# =>
+                    when c_reg_gate_threshold =>
 
                         s_reg_gate_threshold <= reg_data;
 
-                    when 16#15# =>
+                    when c_reg_gate_fade =>
 
                         s_reg_gate_fade <= reg_data;
 
-                    when 16#16# =>
+                    when c_reg_comp_threshold =>
 
                         s_reg_comp_threshold <= reg_data;
 
-                    when 16#17# =>
+                    when c_reg_comp_slope =>
 
                         s_reg_comp_slope <= reg_data;
 
-                    when 16#18# =>
+                    when c_reg_comp_makeup =>
 
                         s_reg_comp_makeup <= reg_data;
 
-                    when 16#1A# =>
+                    when c_reg_comp_attack =>
 
                         s_reg_comp_attack <= reg_data;
 
-                    when 16#1B# =>
+                    when c_reg_capture =>
 
                         s_capture_start <= reg_data(0);
 
@@ -389,172 +421,172 @@ begin
 
         case s_addr is
 
-            when 0 =>
+            when c_reg_ctrl =>
 
                 reg_rdata         <= s_reg_ctrl;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 1 =>
+            when c_reg_out_gain =>
 
                 reg_rdata         <= s_reg_out_gain;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 2 =>
+            when c_reg_drive =>
 
                 reg_rdata         <= s_reg_drive;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 3 =>
+            when c_reg_threshold =>
 
                 reg_rdata         <= s_reg_threshold;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 4 =>
+            when c_reg_tremolo_depth =>
 
                 reg_rdata         <= s_reg_tremolo_depth;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 5 =>
+            when c_reg_tremolo_rate =>
 
                 reg_rdata         <= s_reg_tremolo_rate;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 6 =>
+            when c_reg_delay =>
 
                 reg_rdata         <= s_reg_delay;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 7 =>
+            when c_reg_delay_feedback =>
 
                 reg_rdata         <= s_reg_delay_feedback;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 8 =>
+            when c_reg_delay_mix =>
 
                 reg_rdata         <= s_reg_delay_mix;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 9 =>
+            when c_reg_mod_rate =>
 
                 reg_rdata         <= s_reg_mod_rate;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 10 =>
+            when c_reg_mod_base =>
 
                 reg_rdata         <= s_reg_mod_base;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 11 =>
+            when c_reg_mod_depth =>
 
                 reg_rdata         <= s_reg_mod_depth;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 12 =>
+            when c_reg_mod_feedback =>
 
                 reg_rdata         <= s_reg_mod_feedback;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 13 =>
+            when c_reg_mod_mix =>
 
                 reg_rdata         <= s_reg_mod_mix;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#10# =>                                                      -- live state: read only
+            when c_reg_live =>                                                                -- live state: read only
 
                 reg_rdata      <= s_live;
                 reg_addr_valid <= '1';
 
-            when 16#11# =>
+            when c_reg_reverb_feedback =>
 
                 reg_rdata         <= s_reg_reverb_feedback;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#12# =>
+            when c_reg_reverb_damp =>
 
                 reg_rdata         <= s_reg_reverb_damp;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#13# =>
+            when c_reg_reverb_mix =>
 
                 reg_rdata         <= s_reg_reverb_mix;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#14# =>
+            when c_reg_gate_threshold =>
 
                 reg_rdata         <= s_reg_gate_threshold;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#15# =>
+            when c_reg_gate_fade =>
 
                 reg_rdata         <= s_reg_gate_fade;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#16# =>
+            when c_reg_comp_threshold =>
 
                 reg_rdata         <= s_reg_comp_threshold;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#17# =>
+            when c_reg_comp_slope =>
 
                 reg_rdata         <= s_reg_comp_slope;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#18# =>
+            when c_reg_comp_makeup =>
 
                 reg_rdata         <= s_reg_comp_makeup;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#19# =>                                                      -- gain reduction: read only
+            when c_reg_comp_reduction =>                                                      -- gain reduction: read only
 
                 reg_rdata      <= std_logic_vector(comp_gain_reduction);
                 reg_addr_valid <= '1';
 
-            when 16#1A# =>
+            when c_reg_comp_attack =>
 
                 reg_rdata         <= s_reg_comp_attack;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#1B# =>
+            when c_reg_capture =>
 
-                reg_rdata(0)      <= capture_ready;                             -- '1': the whole block is stored
+                reg_rdata(0)      <= capture_ready;                                           -- '1': the whole block is stored
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#1C# =>                                                      -- the samples: read only, sent by cmd_decoder
+            when c_reg_samples =>                                                             -- the samples: read only, sent by cmd_decoder
 
                 reg_addr_valid <= '1';
 
-            when 16#7F# =>                                                      -- version: read only
+            when c_reg_version =>                                                             -- version: read only
 
                 reg_rdata      <= std_logic_vector(to_unsigned(g_version, 16));
                 reg_addr_valid <= '1';
 
             when others =>
 
-                null;                                                           -- unknown: stays not valid
+                null;                                                                         -- unknown: stays not valid
 
         end case;
 

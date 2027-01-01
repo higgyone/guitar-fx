@@ -79,8 +79,8 @@ The rest:
 
 ## 4. Hard to follow (clear before clever)
 
-- [ ] `ctrl_regs.vhd` (user): register numbers are bare, some decimal, some hex.
-  Named constants (`c_reg_mod_base`) would read better.
+- [x] `ctrl_regs.vhd`: register numbers were bare, some decimal, some hex. Now
+  named constants (`c_reg_mod_base`).
 - [ ] `hum_notch.vhd` (user): states start `s_`, like signals; others use `st_`.
 - [x] `soft_start.vhd`: no header comment.
 - [ ] `i2s_rx.vhd` (user): unnamed 24 and 25.
