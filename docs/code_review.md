@@ -81,7 +81,7 @@ The rest:
 
 - [x] `ctrl_regs.vhd`: register numbers were bare, some decimal, some hex. Now
   named constants (`c_reg_mod_base`).
-- [ ] `hum_notch.vhd` (user): states start `s_`, like signals; others use `st_`.
+- [x] `hum_notch.vhd`: states started `s_`, like signals; now `st_`, as the others.
 - [x] `soft_start.vhd`: no header comment.
 - [ ] `i2s_rx.vhd` (user): unnamed 24 and 25.
 - [x] `server.py`: dense bit expressions, now `with_control_bit`.
