@@ -570,6 +570,23 @@ def page_decimals(name: str) -> int:
     return PAGE_DECIMALS.get(name, fx.FORMATS[fx.REGISTERS[name].fmt].decimals)
 
 
+def with_control_bit(control: int, name: str, on: bool) -> int:
+    """Set or clear one bit of a control register value; the others stay as they are.
+
+    Args:
+        control: the 16-bit control value to start from.
+        name: the bit's name in fx.CONTROL_BITS, e.g. "tremolo" (bit 2).
+        on: True sets the bit, False clears it.
+
+    Returns:
+        The new 16-bit control value.
+    """
+    mask = 1 << fx.CONTROL_BITS[name]  # a 1 at that bit only, e.g. 0b100 for bit 2
+    if on:
+        return control | mask
+    return control & ~mask
+
+
 def decode_bits(value: int, bits: dict[str, int]) -> dict[str, bool]:
     """Split a register into named on / off bits.
 
@@ -801,10 +818,9 @@ def put_control_bit(bit: str, body: SwitchBody) -> dict:
             },
         )
     reg = fx.REGISTERS["control"].addr
-    mask = 1 << fx.CONTROL_BITS[bit]  # e.g. tremolo, bit 2: 0b100
     with board() as p:
         old = fx.read_reg(p, reg)
-        new = old | mask if body.on else old & ~mask  # set or clear just this bit
+        new = with_control_bit(old, bit, body.on)
         write_register(p, reg, new)
         after = fx.read_reg(p, reg)  # read back (Q4.3): what the board really holds
         writes = write_count
@@ -1059,9 +1075,9 @@ def write_sound(raws: dict[str, int], effects: dict[str, bool]) -> list[str]:
         control = fx.read_reg(p, reg)
         for bit in PRESET_BITS:
             if bit in effects:
-                mask = 1 << fx.CONTROL_BITS[bit]
-                control = control | mask if effects[bit] else control & ~mask
-        write_register(p, reg, control | 1 << fx.CONTROL_BITS["pc_control"])
+                control = with_control_bit(control, bit, effects[bit])
+        control = with_control_bit(control, "pc_control", True)
+        write_register(p, reg, control)
     return skipped
 
 
@@ -1537,12 +1553,12 @@ def take_pc_control() -> None:
     try:
         with port_lock:
             old = fx.read_reg(port, reg)
-            write_register(port, reg, old | 1 << fx.CONTROL_BITS["pc_control"])
+            write_register(port, reg, with_control_bit(old, "pc_control", True))
             after = fx.read_reg(port, reg)  # read back: what the board really holds
     except (RuntimeError, OSError) as err:
         print(f"WARNING: couldn't turn PC control on: {err}")
         return
-    if after >> fx.CONTROL_BITS["pc_control"] & 1:
+    if decode_bits(after, fx.CONTROL_BITS)["pc_control"]:
         print("PC control on: the page's switches decide (--switches keeps the board's)")
     else:
         print(f"WARNING: PC control didn't stick (control reads 0x{after:04X})")

@@ -29,6 +29,30 @@ ACK = 0x06
 NAK = 0x15
 CAN = 0x18
 
+# The effects with no switch on the board, so only the PC can turn them on:
+# (bit in the control register 0x00, bit in the live state 0x10).
+PC_ONLY_EFFECTS = (
+    (4, 9),  # delay
+    (5, 10),  # mod delay (chorus / flanger)
+    (6, 11),  # reverb
+    (8, 12),  # noise gate
+    (9, 13),  # compressor
+    (10, 14),  # hum notch
+)
+
+
+def bit_is_set(value: int, bit: int) -> bool:
+    """Tell whether one bit of a value is 1.
+
+    Args:
+        value: e.g. a register's value.
+        bit: which bit, 0 = the lowest.
+
+    Returns:
+        True if that bit is 1.
+    """
+    return (value >> bit) & 1 == 1
+
 
 class FakeFpga:
     """Fake cmd_decoder + ctrl_regs, talking bytes like a serial port."""
@@ -36,12 +60,12 @@ class FakeFpga:
     def __init__(self) -> None:
         """Start with the ctrl_regs defaults and the switches all off."""
         self.regs = {
-            0x00: 0,
-            0x01: 256,
-            0x02: 16384,
-            0x03: 8192,
-            0x04: 16384,
-            0x05: 1748,
+            0x00: 0,  # control: everything off, the switches in charge
+            0x01: 256,  # output gain 1/32
+            0x02: 16384,  # drive gain 2.0
+            0x03: 8192,  # clip threshold 0.125
+            0x04: 16384,  # tremolo depth 0.5
+            0x05: 1748,  # tremolo rate 5 Hz
             0x06: 12000,  # delay 250 ms
             0x07: 16384,  # feedback 0.5
             0x08: 16384,  # mix 0.5
@@ -121,27 +145,29 @@ class FakeFpga:
         Returns:
             The 16-bit live-state value.
         """
-        pc = (self.regs[0x00] >> 7) & 1
-        fx = self.regs[0x00] & 0b1111 if pc else self.switches
-        sw = self.switches
-        delay = (self.regs[0x00] >> 4) & 1 if pc else 0
-        mod = (self.regs[0x00] >> 5) & 1 if pc else 0
-        reverb = (self.regs[0x00] >> 6) & 1 if pc else 0
-        gate = (self.regs[0x00] >> 8) & 1 if pc else 0
-        comp = (self.regs[0x00] >> 9) & 1 if pc else 0
-        notch = (self.regs[0x00] >> 10) & 1 if pc else 0
-        return (
-            fx
-            | ((sw & 0b111) << 4)
-            | (pc << 7)
-            | (((sw >> 3) & 1) << 8)
-            | (delay << 9)
-            | (mod << 10)
-            | (reverb << 11)
-            | (gate << 12)
-            | (comp << 13)
-            | (notch << 14)
-        )
+        control = self.regs[0x00]
+        pc_control = bit_is_set(control, 7)
+
+        # The switches always show, whoever is in charge.
+        live = 0
+        if bit_is_set(self.switches, 0):
+            live |= 1 << 4  # SW0
+        if bit_is_set(self.switches, 1):
+            live |= 1 << 5  # SW1
+        if bit_is_set(self.switches, 2):
+            live |= 1 << 6  # SW2
+        if bit_is_set(self.switches, 3):
+            live |= 1 << 8  # SW3 (bit 7 was already PC control)
+
+        if not pc_control:
+            return live | (self.switches & 0b1111)  # effects 0..3 follow SW0..SW3
+
+        live |= 1 << 7
+        live |= control & 0b1111  # effects 0..3 follow the control bits
+        for control_bit, live_bit in PC_ONLY_EFFECTS:
+            if bit_is_set(control, control_bit):
+                live |= 1 << live_bit
+        return live
 
     def _reply(self, data: bytes) -> None:
         """Queue reply bytes, unless the next reply is to be lost.
@@ -164,14 +190,31 @@ class FakeFpga:
         Returns:
             4096 samples, 16 bits each, high byte first.
         """
-        t = np.arange(4096) / 48000
-        picked = 0.3 * np.exp(-0.4 * (self.captures % 8))
-        note = sum(picked / h**2 * np.sin(2 * np.pi * 329.63 * h * t) for h in range(1, 9))
-        cut = 10 ** (-32 / 20) if self._live() >> 14 & 1 else 1.0
-        parts = ((50, 0.01), (100, 0.004), (150, 0.006))  # Hz, amplitude
-        hum = sum(cut * a * np.sin(2 * np.pi * f * t) for f, a in parts)
-        hiss = np.random.default_rng(self.captures).normal(0, 0.0003, len(t))
-        return np.round((note + hum + hiss) * 32767).astype(">i2").tobytes()
+        time_s = np.arange(4096) / 48000  # when each sample is taken, in seconds
+
+        # The note: 330 Hz and its harmonics, each weaker than the last. It is
+        # picked afresh every 8 blocks, and fades a little in each one.
+        blocks_since_picked = self.captures % 8
+        loudness = 0.3 * np.exp(-0.4 * blocks_since_picked)
+        note = np.zeros(4096)
+        for harmonic in range(1, 9):
+            amplitude = loudness / harmonic**2
+            note += amplitude * np.sin(2 * np.pi * 329.63 * harmonic * time_s)
+
+        # The mains hum, turned down when the hum notch is on.
+        notch_is_on = bit_is_set(self._live(), 14)
+        hum_gain = 10 ** (-32 / 20) if notch_is_on else 1.0  # -32 dB
+        hum = np.zeros(4096)
+        for frequency, amplitude in ((50, 0.01), (100, 0.004), (150, 0.006)):
+            hum += hum_gain * amplitude * np.sin(2 * np.pi * frequency * time_s)
+
+        # A little hiss: random, but the same each time for a given block.
+        random_numbers = np.random.default_rng(self.captures)
+        hiss = random_numbers.normal(0, 0.0003, 4096)
+
+        # To 16-bit whole numbers; ">i2" is 2 bytes each, high byte first.
+        sound = note + hum + hiss
+        return np.round(sound * 32767).astype(">i2").tobytes()
 
     def _capture_command(self, reg: int, read: bool, value: int) -> None:
         """Act on a command to the sample capture (0x1B start / ready, 0x1C samples).
