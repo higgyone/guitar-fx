@@ -3,6 +3,21 @@
 Where the project stands and what comes next. **Read this at the start of
 every session (either PC); update it at the end.**
 
+## Where it stopped (2027-01-01, Vivado PC)
+
+**Next: `rtl/eq_stage.vhd`, the three-band EQ, on branch `three-band-eq`.**
+The Python model is done and the formats settled (see "Three-band EQ" below).
+Claude walks through the ports, the order of the steps and what each clock
+does; the user writes it; Claude writes the testbench. The pieces are ones the
+user has built: `hum_notch`'s state machine and shared multiplier, and
+`tone_stage`'s table and walk.
+
+- Branches not in `main` yet, each built on the one before: `spectrum`,
+  `tone-cutoff`, `style-presets`, `three-band-eq`. All pushed.
+- Waiting for the guitar: the cutoff slider, the spectrum bars and the nine
+  untested presets, by ear.
+- The board has version 11 in its flash.
+
 ## Priorities (set 2026-11-07)
 
 **Now:**
@@ -57,6 +72,26 @@ every session (either PC); update it at the end.**
 - [x] **A guide to the settings (done 2027-01-01, user's request;
   Claude):** [settings.md](settings.md), its graphs drawn by
   `model/settings_graphs.py`. Re-run that if a default or a model changes.
+- **Three-band EQ (started 2027-01-01, branch `three-band-eq`, from
+  `style-presets`).** After the tone control. Bass: low shelf, 120 Hz.
+  Middle: peak, 650 Hz, Q 0.7. Treble: high shelf, 3000 Hz. Each -12 .. +12
+  dB in 1 dB steps (25 rows, row 12 = 0 dB, the default). Three biquads in a
+  chain, sharing one multiplier as `hum_notch` does, each with a table as
+  `tone_stage` has. Settled by `model/eq_model.py`:
+  - Coefficients **Q4.21** (25 bits): treble at +12 dB needs -5.29, and with
+    16 fraction bits the bass curve is up to 0.84 dB out (21: 0.025).
+  - Samples inside the filters **Q5.30** (35 bits): with Q1.23's 23 fraction
+    bits the noise is -94 dBFS at worst (30: -137). The worst possible input
+    reaches 10.2, so 5 whole bits. 25 x 35 should fit 2 DSPs.
+  - Only the end rounds and saturates to Q1.23. All at 0 dB: the output is
+    exactly the input.
+  - **Walk a row every 16 samples** (8 ms end to end): clicks 53 dB or more
+    below the note; one jump, 27 below.
+  ![EQ curves](img/eq_curves.png)
+  - [x] Python model (Claude).
+  - [ ] `rtl/eq_stage.vhd` (user) and its testbench (Claude).
+  - [ ] Registers (three rows), control and live bits, top, version 12.
+  - [ ] `fx.py`, the fake pedal, the web page, `settings.md`, the presets.
 - **Looper (decided 2026-11-25; the user wants one).** Record a riff,
   play it back on a loop and play over it (overdub). Needs the Arty's
   256 MB DDR3L (block RAM tops out at ~1 s on the 35T; DDR3 holds ~30 min
