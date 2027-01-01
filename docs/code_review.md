@@ -87,7 +87,7 @@ The rest:
 - [x] `server.py`: dense bit expressions, now `with_control_bit`.
 - [x] `fake_fpga.py` `_made_up_samples` and `_live`, now in named steps.
 - [x] `app.js` `drawSpectrum`: split into named steps (and bars added).
-- [ ] `top_tb` `uart_pc_tx`'s if chain.
+- [x] `top_tb` `uart_pc_tx`'s if chain: now a table, `control_for_mode`.
 
 Not looked at closely: the checking code in the testbenches for allpass, comb,
 compressor, delay, gain (both), hard and soft clip, tremolo, i2s, noise gate,

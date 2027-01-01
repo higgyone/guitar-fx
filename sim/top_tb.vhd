@@ -476,33 +476,82 @@ architecture sim of top_tb is
 
     type t_uart_bytes is array (natural range <>) of std_logic_vector(7 downto 0);
 
-    constant c_uart_cmds  : t_uart_bytes(0 to 20) :=
+    constant c_uart_cmds : t_uart_bytes(0 to 17) :=
     (
         x"FF",
         x"00",
-        x"00",                                                     -- read 0x7F version
+        x"00", -- read 0x7F version
         x"90",
         x"00",
-        x"00",                                                     -- read 0x10 live state
+        x"00", -- read 0x10 live state
         x"C0",
         x"00",
-        x"00",                                                     -- read 0x40: unknown
+        x"00", -- read 0x40: unknown
         x"84",
         x"00",
-        x"00",                                                     -- read 0x04 tremolo depth
+        x"00", -- read 0x04 tremolo depth
         x"85",
         x"00",
-        x"00",                                                     -- read 0x05 tremolo rate
+        x"00", -- read 0x05 tremolo rate
         x"04",
         x"00",
-        x"00",                                                     -- write 0x04 tremolo depth = 0
-        x"00",
-        x"00",
-        x"90"                                                      -- modes 5 and up: write 0x00 control = PC + delay (6: x"A0", 7: x"C0", 8: x"01" x"80", see uart_pc_tx)
+        x"00"  -- write 0x04 tremolo depth = 0
     );
-    signal   uart_replied : boolean               := false;
-    signal   depth0_frame : integer               := integer'high; -- ADC frame when the depth-0 write was ACKed
-    signal   fx_on_frame  : integer               := integer'high; -- modes 5 and up: ADC frame when the effect-on write was ACKed
+
+    -- What the PC writes to register 0x00 (control) to turn a mode's effect on.
+    -- Bit 7 is PC control. The other bits: 0 distortion, 1 soft clip, 4 delay,
+    -- 5 mod delay, 6 reverb, 8 noise gate, 9 compressor, 10 hum notch.
+
+    function control_for_mode (
+        mode : natural
+    ) return std_logic_vector is
+    begin
+
+        case mode is
+
+            when 5 =>
+
+                return x"0090"; -- delay
+
+            when 6 =>
+
+                return x"00A0"; -- mod delay
+
+            when 7 =>
+
+                return x"00C0"; -- reverb
+
+            when 8 =>
+
+                return x"0180"; -- noise gate
+
+            when 9 =>
+
+                return x"0181"; -- noise gate + hard clip
+
+            when 10 =>
+
+                return x"0183"; -- noise gate + soft clip
+
+            when 11 =>
+
+                return x"0280"; -- compressor
+
+            when 12 =>
+
+                return x"0480"; -- hum notch
+
+            when others =>
+
+                return x"0000"; -- modes 0 .. 4 use the switches: nothing is written
+
+        end case;
+
+    end function control_for_mode;
+
+    signal uart_replied : boolean := false;
+    signal depth0_frame : integer := integer'high; -- ADC frame when the depth-0 write was ACKed
+    signal fx_on_frame  : integer := integer'high; -- modes 5 and up: ADC frame when the effect-on write was ACKed
 
     type t_sent is array (0 to c_frames + 2) of integer;
 
@@ -623,54 +672,49 @@ begin
     -- c_press_at); the replies on uart_rxd_out are checked in uart_pc_rx.
     uart_pc_tx : process is
 
-        variable byte_v : std_logic_vector(7 downto 0);
+        variable control : std_logic_vector(15 downto 0);
 
-    begin
+        -- Send one byte as the PC would: start bit, 8 data bits, stop bit.
 
-        wait until led_locked = '1';
-        wait for 5 us;                                         -- s_reset released after lock
+        procedure send_byte (
+            value : std_logic_vector(7 downto 0)
+        ) is
+        begin
 
-        for n in c_uart_cmds'range loop
-
-            exit when n >= 18 and g_mode < 5;                  -- the control write: modes 5 and up only
-            byte_v := c_uart_cmds(n);
-
-            if (n = 20 and g_mode = 6) then
-                byte_v := x"A0";                               -- control = PC + mod delay
-            elsif (n = 20 and g_mode = 7) then
-                byte_v := x"C0";                               -- control = PC + reverb
-            elsif (n = 19 and g_mode = 11) then
-                byte_v := x"02";                               -- control = PC + compressor (bit 9: the high byte)
-            elsif (n = 20 and g_mode = 11) then
-                byte_v := x"80";
-            elsif (n = 19 and g_mode = 12) then
-                byte_v := x"04";                               -- control = PC + hum notch (bit 10: the high byte)
-            elsif (n = 20 and g_mode = 12) then
-                byte_v := x"80";
-            elsif (n = 19 and g_mode >= 8) then
-                byte_v := x"01";                               -- control = PC + gate (bit 8: the high byte)
-            elsif (n = 20 and g_mode = 8) then
-                byte_v := x"80";
-            elsif (n = 20 and g_mode = 9) then
-                byte_v := x"81";                               -- + hard clip (distortion on, soft off)
-            elsif (n = 20 and g_mode = 10) then
-                byte_v := x"83";                               -- + soft clip
-            end if;
-
-            uart_txd_in <= '0';                                -- start bit
+            uart_txd_in <= '0';  -- start bit
             wait for c_uart_bit;
 
-            for i in 0 to 7 loop                               -- LSB first
+            for i in 0 to 7 loop -- LSB first
 
-                uart_txd_in <= byte_v(i);
+                uart_txd_in <= value(i);
                 wait for c_uart_bit;
 
             end loop;
 
-            uart_txd_in <= '1';                                -- stop bit
+            uart_txd_in <= '1';  -- stop bit
             wait for c_uart_bit;
 
+        end procedure send_byte;
+
+    begin
+
+        wait until led_locked = '1';
+        wait for 5 us;                           -- s_reset released after lock
+
+        -- Every mode: the same commands.
+        for n in c_uart_cmds'range loop
+
+            send_byte(c_uart_cmds(n));
+
         end loop;
+
+        -- Modes 5 and up: then turn the mode's effect on.
+        if (g_mode >= 5) then
+            control := control_for_mode(g_mode);
+            send_byte(x"00");                    -- write register 0x00
+            send_byte(control(15 downto 8));
+            send_byte(control(7 downto 0));
+        end if;
 
         wait;
 
