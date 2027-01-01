@@ -492,7 +492,7 @@ def test_gate_settings_in_their_units(fake: FakeFpga) -> None:
         "text": "-60.0 dBFS",
         "raw": 2097,
     }
-    assert settings["gate_fade"] == {"value": 42.7, "unit": "ms", "text": "42.7 ms", "raw": 16}
+    assert settings["gate_fade"] == {"value": 48.8, "unit": "ms", "text": "48.8 ms", "raw": 14}
     reply = client.put("/api/registers/gate_threshold", json={"value": "-50"})
     assert reply.status_code == 200
     assert fake.regs[0x14] == 6632  # 10 ** (-50 / 20) x 2**23 / 4 = 6631.8
@@ -527,13 +527,13 @@ def test_compressor_settings_in_their_units(fake: FakeFpga) -> None:
     """The compressor's settings go out in dBFS, a ratio and dB; writes convert as top does."""
     settings = client.get("/api/status").json()["settings"]
     assert settings["comp_threshold"] == {
-        "value": -24.0,
+        "value": -24.5,
         "unit": "dBFS",
-        "text": "-24.0 dBFS",
-        "raw": 0xF00E,  # -4082, two's complement
+        "text": "-24.5 dBFS",
+        "raw": 0xEFB9,  # -4167, two's complement
     }
-    assert settings["comp_ratio"] == {"value": 4.0, "unit": "", "text": "4.0", "raw": 49152}
-    assert settings["comp_makeup"] == {"value": 6.0, "unit": "dB", "text": "6.0 dB", "raw": 1020}
+    assert settings["comp_ratio"] == {"value": 4.1, "unit": "", "text": "4.1", "raw": 49552}
+    assert settings["comp_makeup"] == {"value": 6.9, "unit": "dB", "text": "6.9 dB", "raw": 1174}
     assert client.put("/api/registers/comp_threshold", json={"value": "-40"}).status_code == 200
     assert client.put("/api/registers/comp_ratio", json={"value": "8"}).status_code == 200
     assert client.put("/api/registers/comp_makeup", json={"value": "3"}).status_code == 200
@@ -545,14 +545,14 @@ def test_compressor_settings_in_their_units(fake: FakeFpga) -> None:
 def test_compressor_attack_takes_the_nearest_setting(fake: FakeFpga) -> None:
     """The attack goes out in ms and is stored as a shift 4 .. 8, the nearest one."""
     attack = client.get("/api/status").json()["settings"]["comp_attack"]
-    assert attack == {"value": 5.33, "unit": "ms", "text": "5.33 ms", "raw": 8}
-    reply = client.put("/api/registers/comp_attack", json={"value": "1.2"})
+    assert attack == {"value": 1.33, "unit": "ms", "text": "1.33 ms", "raw": 6}
+    reply = client.put("/api/registers/comp_attack", json={"value": "2.5"})
     assert reply.status_code == 200
-    assert reply.json()["text"] == "1.33 ms"  # what the board holds, not what was typed
-    assert fake.regs[0x1A] == 6
+    assert reply.json()["text"] == "2.67 ms"  # what the board holds, not what was typed
+    assert fake.regs[0x1A] == 7
     for bad in ("0", "0.2", "8"):
         assert client.put("/api/registers/comp_attack", json={"value": bad}).status_code == 400
-    assert fake.regs[0x1A] == 6
+    assert fake.regs[0x1A] == 7
 
 
 def test_version_7_board_has_no_attack(fake: FakeFpga) -> None:
@@ -561,7 +561,7 @@ def test_version_7_board_has_no_attack(fake: FakeFpga) -> None:
     del fake.regs[0x1A]
     status = client.get("/api/status").json()
     assert status["settings"]["comp_attack"] is None
-    assert status["settings"]["comp_makeup"]["raw"] == 1020
+    assert status["settings"]["comp_makeup"]["raw"] == 1174
     assert status["version_ok"] is False
 
 

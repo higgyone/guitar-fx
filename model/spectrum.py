@@ -1,7 +1,7 @@
 r"""Spectrum of a block of audio samples: level (dBFS) against frequency.
 
 For the real-time spectrum in the web app (webapp/server.py uses these
-functions): the FPGA will capture 4096 samples in a row and send them over
+functions): the FPGA captures 4096 samples in a row and sends them over
 the UART, and this does the maths. Run by itself, it uses a made-up
 test signal: a 440 Hz note plus mains hum at 50, 100 and 150 Hz.
 

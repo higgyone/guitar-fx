@@ -17,9 +17,8 @@ Differences from the hardware, on purpose:
   inject_late_reply() leaves reply bytes waiting, as a reply that came in
   after fx.py stopped waiting would.
 
-The sample capture (registers 0x1B, 0x1C) isn't in any bitstream yet: it is the
-design agreed in docs/uart.md section 5 (v10). There is no audio here, so the samples
-are made up (_made_up_samples).
+The sample capture (registers 0x1B, 0x1C) is the one in docs/uart.md section 5
+(v10). There is no audio here, so the samples are made up (_made_up_samples).
 
 Not a DSP model: test plumbing, written by Claude.
 """
@@ -55,11 +54,11 @@ class FakeFpga:
             0x12: 6554,  # reverb damp 0.2
             0x13: 8192,  # reverb mix 0.25
             0x14: 2097,  # gate threshold -60 dBFS
-            0x15: 16,  # gate fade 42.7 ms
-            0x16: 0xF00E,  # compressor threshold -24 dBFS (-4082, two's complement)
-            0x17: 49152,  # compressor ratio 4:1
-            0x18: 1020,  # compressor make-up +6 dB
-            0x1A: 8,  # compressor attack shift: 5.3 ms
+            0x15: 14,  # gate fade 48.8 ms
+            0x16: 0xEFB9,  # compressor threshold -24.5 dBFS (-4167, two's complement)
+            0x17: 49552,  # compressor ratio 4.1
+            0x18: 1174,  # compressor make-up +6.9 dB
+            0x1A: 6,  # compressor attack shift: 1.33 ms
         }
         self.version = 10
         # Register 0x19 (read only): no audio here, so tests set it; None

@@ -244,6 +244,11 @@ const SENDING = {};
 // 5 s keep-alive. So when the reply is in, the setting is shown from this.
 let lastStatus = null;
 
+// The same check for the switches as lastWrites makes for a setting: the
+// server's write count when the switches now on the page were read. Anything
+// with a lower count is older, and is not shown.
+let switchesWrites = 0;
+
 // A register or bit name as the page shows it: "drive_gain" -> "drive gain".
 // Only on the page: the server and fx.py keep the underscores.
 function pretty(name) {
@@ -675,7 +680,14 @@ function showSetting(name, setting, writes) {
 // Set every switch from the control register (what the PC asks for).
 // Effect switches only work under PC control, so grey them out otherwise.
 // A switch waiting for its own PUT reply is left alone (it is busy).
-function showSwitches(control) {
+// writes: the server's write count when control was read. If it is lower than
+// the last one shown, this is an old status that arrived late: showing it
+// would flip a switch back for a moment.
+function showSwitches(control, writes) {
+    if (writes < switchesWrites) {
+        return;
+    }
+    switchesWrites = writes;
     for (const bit of SWITCH_BITS) {
         const input = document.getElementById(`switch-${bit}`);
         if (input.dataset.busy === "yes") {
@@ -703,7 +715,7 @@ function showStatus(status) {
         }
     }
     document.getElementById("page-control").textContent = status.live.pc_control ? "PC" : "Switches";
-    showSwitches(status.control);
+    showSwitches(status.control, status.writes);
     for (const effect of EFFECTS) {
         if (effect.liveBit !== null) {
             const running = status.live[effect.liveBit] ? "on" : "off";
@@ -809,27 +821,36 @@ async function askServer(url, options = {}) {
     // that after TIMEOUT_MS. (Works in every Safari; AbortSignal.timeout is
     // shorter but only in Safari 16 and later.) Cancelling only stops the
     // page waiting: a request that reached the server still runs there, so
-    // a timed-out PUT may still have changed the setting.
+    // anything but a plain read (GET) may still have been done.
+    // The time covers the whole reply, not only its start: the connection
+    // can also be lost part-way through.
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
     const request = { ...options, headers: headers, signal: controller.signal };
 
-    let reply;
+    const onlyReads = request.method === undefined || request.method === "GET";
+    const maybe = onlyReads ? "" : " It may still have been done: check before trying again.";
+
+    let reply; // stays undefined if the server never answered
+    let text; // the reply's words, turned into JSON below
     try {
         reply = await fetch(url, request);
+        text = await reply.text();
     } catch (err) {
-        if (err.name === "AbortError") {
-            const maybe = request.method === "PUT" ? " It may still have been applied: check the value." : "";
+        if (controller.signal.aborted) {
             return {
                 ok: false,
                 error:
-                    `no answer from the server within ${TIMEOUT_MS / 1000} s ` +
+                    `no full answer from the server within ${TIMEOUT_MS / 1000} s ` +
                     `(Wi-Fi? is server.py still running?).${maybe}`,
             };
         }
+        if (reply !== undefined) {
+            return { ok: false, error: `the connection was lost part-way through the server's reply.${maybe}` };
+        }
         return { ok: false, error: "no answer from the server (is server.py running? same Wi-Fi?)" };
     } finally {
-        clearTimeout(timer); // answered (or failed) in time: the timer isn't needed
+        clearTimeout(timer); // the whole reply is in (or it failed): the timer isn't needed
     }
     if (reply.status === 401) {
         askForToken();
@@ -837,7 +858,7 @@ async function askServer(url, options = {}) {
 
     let body;
     try {
-        body = await reply.json();
+        body = JSON.parse(text);
     } catch (err) {
         return { ok: false, error: `error ${reply.status}: the server's reply wasn't JSON (see the server's window)` };
     }
@@ -880,7 +901,7 @@ async function setControlBit(bit, input) {
         setDisabled(input, true); // the connection went while this waited
     }
     if (result.ok) {
-        showSwitches(result.body.control);
+        showSwitches(result.body.control, result.body.writes);
         action.textContent = `Last change: ${pretty(bit)} ${wanted}`;
         showError(bit, "");
     } else {
@@ -941,6 +962,7 @@ function connectLive() {
         for (const state of Object.values(SENDING)) {
             state.lastWrites = 0;
         }
+        switchesWrites = 0;
         feedWatchdog();
     };
     socket.onmessage = async (event) => {
@@ -1198,7 +1220,6 @@ async function deletePreset() {
     showPresetResult(`Deleted preset ${result.body.deleted}.`);
 }
 
-// Wire up the bar's buttons; the names come with the first good status.
 // Make a card's help, hidden until its "i" is pressed: what the effect does,
 // then each setting's line.
 function makeHelp(effect) {
@@ -1247,6 +1268,7 @@ function setUpPcInfo() {
     wireInfoButton(document.getElementById("pc-info"), document.getElementById("pc-help"));
 }
 
+// Wire up the bar's buttons; the names come with the first good status.
 function setUpPresets() {
     // Delete is greyed out while Default is chosen.
     document.getElementById("preset-select").addEventListener("change", () => presetButtonsBusy(presetBusy));

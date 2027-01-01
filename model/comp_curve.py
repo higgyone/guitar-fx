@@ -147,19 +147,23 @@ def fit_offset(gain_db: NDArray, threshold_db: float, ratio: float, makeup_db: f
     return float(OFFSETS_DB[int(np.argmin(errors))])
 
 
-def model_run(offset_db: float, regs: tuple[int, int, int]) -> tuple[NDArray, NDArray]:
+def model_run(
+    offset_db: float, regs: tuple[int, int, int], attack_shift: int
+) -> tuple[NDArray, NDArray]:
     """comp_fixed on the same tones, at the levels the board's compressor saw.
 
     Args:
         offset_db: from fit_offset.
         regs: (threshold, slope, makeup) register values, signed threshold.
+        attack_shift: the board's attack register, 4 .. 8. It matters even on
+            a steady tone: a slower attack lets the envelope sit lower.
 
     Returns:
         (gain in dB per tone, gain reduction in dB per tone at METER_AT).
     """
     x = tones().astype(np.float64) * 10 ** (offset_db / 20)
     q = [int(round(v * 2**23)) for v in np.clip(x, -1.0, 1.0 - 2**-23)]
-    y, _env, red = cm.comp_fixed(q, *regs)
+    y, _env, red = cm.comp_fixed(q, *regs, attack_shift)
     gain_db = 20 * np.log10(
         tone_amplitudes(np.array(y), LEAD_S) / tone_amplitudes(x * 2**23, LEAD_S)
     )
@@ -172,17 +176,26 @@ def main() -> None:
     """Measures off and on, fits the offset, plots, and puts the board back."""
     ap = argparse.ArgumentParser(description="Measure the compressor's static curve on the board.")
     ap.add_argument("--port", help="the Arty's COM port (default: found by its USB IDs)")
+    defaults = fx.DEFAULTS  # the board's power-on settings
     # WDM-KS: no Windows mixer or level changes in the way. Numbers differ per PC.
     ap.add_argument("--play", type=int, default=19, help="output device (adapter out, WDM-KS)")
     ap.add_argument("--rec", type=int, default=20, help="input device (adapter mic, WDM-KS)")
-    ap.add_argument("--threshold", default="-24", help="dBFS (default -24, top's)")
-    ap.add_argument("--ratio", default="4", help="e.g. 4 for 4:1 (default, top's)")
-    ap.add_argument("--makeup", default="6", help="dB (default 6, top's)")
+    ap.add_argument(
+        "--threshold", default=defaults["comp_threshold"], help="dBFS (default: power-on value)"
+    )
+    ap.add_argument(
+        "--ratio", default=defaults["comp_ratio"], help="e.g. 4 for 4:1 (default: power-on value)"
+    )
+    ap.add_argument(
+        "--makeup", default=defaults["comp_makeup"], help="dB (default: power-on value)"
+    )
     args = ap.parse_args()
 
     port = fx.open_port(args.port)
-    if fx.read_reg(port, fx.REGISTERS["version"].addr) < 7:
-        sys.exit("the board has no compressor (version below 7): flash the new bitstream")
+    if fx.read_reg(port, fx.REGISTERS["version"].addr) < 8:
+        sys.exit(
+            "the board has no compressor attack setting (version below 8): flash the new bitstream"
+        )
     names = ["control", "out_gain", "comp_threshold", "comp_ratio", "comp_makeup"]
     saved = {n: fx.read_reg(port, fx.REGISTERS[n].addr) for n in names}
 
@@ -204,6 +217,8 @@ def main() -> None:
         ratio = fx.comp_slope_to_ratio(s_raw)
         makeup_db = fx.comp_makeup_to_db(m_raw)
         regs = (t_raw - 0x10000 if t_raw & 0x8000 else t_raw, s_raw, m_raw)
+        # The attack is left as it is; the model is given the same one.
+        attack_shift = fx.read_reg(port, fx.REGISTERS["comp_attack"].addr)
 
         amps = {}
         meter = []
@@ -236,14 +251,14 @@ def main() -> None:
     # The board follows comp_fixed, not the ideal: its reduction above the
     # knee is the ideal's at a level `sag` dB lower. The ideal fit put that
     # sag into the offset; take it back out, then run the model again.
-    model_gain, model_red = model_run(offset, regs)
+    model_gain, model_red = model_run(offset, regs, attack_shift)
     slope_set = 1 - 1 / ratio
     over = (LEVELS_DB + offset > threshold_db + 1) & (slope_set > 0)
     if np.any(over):
         ideal_red = makeup_db - ideal_gain(LEVELS_DB + offset, threshold_db, ratio, makeup_db)
         sag = float(np.mean((ideal_red[over] - model_red[over]) / slope_set))
         offset += sag
-        model_gain, model_red = model_run(offset, regs)
+        model_gain, model_red = model_run(offset, regs, attack_shift)
         print(f"envelope sag: {sag:.2f} dB (offset corrected by it)")
     level = LEVELS_DB + offset  # again, corrected
     measured_red = makeup_db - gain_db
@@ -260,6 +275,7 @@ def main() -> None:
     makeup_text = f"{np.mean(gain_db[below]):.2f} dB" if np.any(below) else "?"
 
     print(f"settings: {threshold_db:.1f} dBFS, ratio {ratio:.2f}, make-up {makeup_db:.2f} dB")
+    print(f"attack: {fx.from_raw('comp_ms', attack_shift)}")
     print(f"offset: the compressor sees the played level {offset:+.1f} dB")
     print(f"measured: make-up {makeup_text} (below the knee), ratio {ratio_text} (above it)")
     print(f"gain vs ideal: worst {np.max(np.abs(gain_db - ideal)):.2f} dB")

@@ -1,7 +1,7 @@
 # UART control over the Arty's USB port — design
 
-Status: **design / groundwork** (2026-11-13). No VHDL yet. The user writes
-the blocks (and the Python on the PC side); Claude writes the testbenches,
+Status: **built and in use** (version 10 on the board). Started as a design
+2026-11-13, added to since. The user wrote the blocks; Claude the testbenches,
 including a model of the PC's serial port.
 
 Goal (spec Q5.1 / Q5.2, progress "Later"): commands from the PC switch

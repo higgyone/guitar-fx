@@ -52,6 +52,9 @@
 --   16. Reset part-way through the samples: sending stops; the next piece
 --       starts at its first sample.
 --   17. A write to 0x1C: NAK. An ordinary read still gives 3 bytes.
+--   18. Bytes arriving while the samples are being sent (a whole write, then
+--       a bad byte): ignored, no write and no reply of their own, and every
+--       sample still right. The next command works.
 --   After each error case, a good command works again (resync).
 --
 -- Run (repo root, PowerShell):
@@ -620,6 +623,19 @@ begin
         rx_byte(x"00");
         quiet;
         expect("17 then read 0x02", (c_ack, x"A0", x"02"), 0);
+
+        -- 18. Bytes arriving while the samples are being sent. (fx.py never does
+        -- this: it waits for a whole reply before the next command.)
+        ask_piece(x"0006");
+        rx_byte(x"01");
+        rx_byte(x"12");
+        rx_byte(x"34");
+        rx_bad;
+        assert tx_count - t0 < c_reply_bytes
+            report "18 the samples were all sent before the other bytes came"
+            severity failure;
+        expect_piece("18 bytes while sending", 6);
+        good_write("18 then a good write", x"01", x"5678");
 
         report "ALL TESTS PASSED"
             severity note;

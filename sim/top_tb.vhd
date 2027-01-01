@@ -1,4 +1,5 @@
 -- System testbench for top: the whole design, driven only through its pins.
+-- It tries the effects one at a time; top_chain_tb has them on together.
 --
 -- Board model:
 --   clk100mhz  100 MHz oscillator; the Clocking Wizard makes the 98.304 MHz
@@ -497,11 +498,11 @@ architecture sim of top_tb is
         x"00",                                                     -- write 0x04 tremolo depth = 0
         x"00",
         x"00",
-        x"90"                                                      -- modes 5 .. 8: write 0x00 control = PC + delay (6: x"A0", 7: x"C0", 8: x"01" x"80", see uart_pc_tx)
+        x"90"                                                      -- modes 5 and up: write 0x00 control = PC + delay (6: x"A0", 7: x"C0", 8: x"01" x"80", see uart_pc_tx)
     );
     signal   uart_replied : boolean               := false;
     signal   depth0_frame : integer               := integer'high; -- ADC frame when the depth-0 write was ACKed
-    signal   fx_on_frame  : integer               := integer'high; -- modes 5 .. 8: ADC frame when the effect-on write was ACKed
+    signal   fx_on_frame  : integer               := integer'high; -- modes 5 and up: ADC frame when the effect-on write was ACKed
 
     type t_sent is array (0 to c_frames + 2) of integer;
 
@@ -616,7 +617,7 @@ begin
             uart_rxd_out  => uart_rxd_out
         );
 
-    -- 7. UART commands: the PC sends five reads and a write (two in modes 5 .. 8)
+    -- 7. UART commands: the PC sends five reads and a write (two in modes 5 and up)
     -- back-to-back on
     -- uart_txd_in soon after lock (well before the button at frame
     -- c_press_at); the replies on uart_rxd_out are checked in uart_pc_rx.
@@ -1182,7 +1183,7 @@ begin
     -- Every mode: the gate settings ctrl_regs sends out are top's dBFS and
     -- ms generics converted (checks top's maths and the wiring).
     -- Mode 8: the gate model, on top's own clock and reset, fed with the
-    -- gate's real input (i2s_rx's output). Per sample, as gate_fixed in
+    -- gate's real input (the notch mux's output). Per sample, as gate_fixed in
     -- model/noise_gate_model.py and noise_gate_tb:
     --   a = |x|; env += (a - env) >> 6 if a > env, else >> 10 (floor)
     --   closed -> open: env > open (= threshold x 4)

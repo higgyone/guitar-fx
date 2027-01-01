@@ -1,4 +1,6 @@
-"""Tests of GET /api/spectrum (docs/webapp.md section 12), on the fake FPGA.
+"""Tests of GET /api/spectrum (docs/webapp.md section 12).
+
+On the fake FPGA, except one that uses the real board when run with --board.
 
 Written by Claude.
 """
@@ -35,6 +37,23 @@ def page() -> TestClient:
         A client addressing the server as 127.0.0.1.
     """
     return TestClient(server.app, base_url="http://127.0.0.1:8000")
+
+
+def test_a_spectrum_from_the_pedal(port_under_test: object, page: TestClient) -> None:
+    """On the real board with --board, on the fake without: a whole, sensible spectrum.
+
+    Every other test here uses the fake, so only this one notices if the
+    fake and the board no longer agree. It doesn't say what sound to expect,
+    as anything (or nothing) may be plugged in.
+    """
+    reply = page.get("/api/spectrum")
+    assert reply.status_code == 200
+    body = reply.json()
+    assert body["made_up"] is isinstance(port_under_test, FakeFpga)
+    assert len(body["levels"]) == 2049
+    assert all(-200 <= level <= 1 for level in body["levels"])
+    assert len(set(body["levels"])) > 100  # a real recording: not all one value
+    assert [hum["hz"] for hum in body["hum"]] == [50, 100, 150]
 
 
 def put_tone(fake: FakeFpga, bin_number: int, amplitude: float) -> None:

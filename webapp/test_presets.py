@@ -410,6 +410,14 @@ def test_defaults_match_top() -> None:
     assert raws == expected
 
 
+def test_the_fake_powers_up_with_the_defaults() -> None:
+    """A new fake FPGA holds the same settings as the real pedal at power-on."""
+    fake = FakeFpga()
+    for name, text in server.fx.DEFAULTS.items():
+        register = server.fx.REGISTERS[name]
+        assert fake.regs[register.addr] == server.fx.to_raw(register.fmt, text), name
+
+
 def test_defaults_put_everything_back() -> None:
     """Every setting (out_gain too) back to its default, every effect off, PC control on."""
     for bit in server.fx.CONTROL_BITS:

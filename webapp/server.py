@@ -35,6 +35,7 @@ Endpoints (docs/webapp.md section 4):
     POST   /api/presets/{name}/load  write a preset to the board; replies as /api/status
     DELETE /api/presets/{name}       delete one
     POST   /api/defaults             every setting to its power-on value, every effect off
+    GET    /api/spectrum             the output's level at each frequency (section 12)
     WebSocket /ws                    the status, pushed as it changes (section 11)
 
 Values go out as a number + unit, rounded to fx.FORMATS' decimal places
@@ -98,7 +99,7 @@ SLIDERS = {
     # ms: the step is 32768 / (ms x 48), so long fades are coarse (step 2 =
     # 341 ms, step 1 = 683 ms): the slider stops at 340, where it still reads
     # back close to what it shows
-    "gate_fade": (2.0, 340.0, 0.1),  # 0.1 ms: fx.FORMATS' 1 place (42.7 ms default)
+    "gate_fade": (2.0, 340.0, 0.1),  # 0.1 ms: fx.FORMATS' 1 place (48.8 ms default)
     # dBFS: the compressor's level tops out about -6 dBFS (its envelope
     # never quite reaches full scale), so above that it never compresses
     "comp_threshold": (-60.0, -6.0, 0.5),
@@ -1635,8 +1636,8 @@ def main() -> None:
         # 127.0.0.1: only this PC can open the page (docs/webapp.md Q1.2).
         host = "127.0.0.1"
     # access_log: uvicorn prints one line per request. With --lan it is
-    # off: the page asks for the status every second, which would scroll the
-    # token and QR code off the screen within seconds.
+    # off: dragging a slider sends many requests a second, which would
+    # scroll the token and QR code off the screen.
     uvicorn.run(app, host=host, port=8000, access_log=not args.lan)
 
 

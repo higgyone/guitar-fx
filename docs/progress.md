@@ -416,7 +416,10 @@ measured again from the pedal's own samples:** 50 Hz -33 dB, 100 Hz -44, 150 Hz
 440 Hz and 1 kHz unchanged. Same twice.
 
 **Next:** the review's list, [code_review.md](code_review.md): the web app's
-Origin check is done; next `soft_start`'s counter range (user).
+bugs, missing tests and out-of-date comments are done (2027-01-01). Left:
+section 4 (making code easier to follow) and one comment in
+`create_project.tcl` (user). The pedal needs no rebuild: with today's
+settings `soft_start` makes the same hardware.
 
 **Before that (2026-12-27, Vivado PC): the attack register, step 4
 below.** Two branches pushed, neither merged:

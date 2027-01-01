@@ -1,6 +1,6 @@
 -- compressor: evens out the level, loud notes turned down, quiet ones
--- left alone, then all of it turned back up (effect #10, spec effect #8).
--- In the chain: ADC -> noise_gate -> compressor -> distortion -> ... -> reverb.
+-- left alone, then all of it turned back up (effect #8, with the gate).
+-- In the chain: ADC -> hum_notch -> noise_gate -> compressor -> distortion -> ... -> reverb.
 --
 --   x --+----------------------------------------------------------> x g --> out
 --       |                                                              ^

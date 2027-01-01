@@ -240,7 +240,7 @@ libraries widening the door, so don't open doors that aren't needed.
   169.254.x.x left out; request log off with `--lan` (it scrolled the
   token away); `qrcode` imported at the top; the QR drawn into text then
   printed whole; the timeout an `AbortController` (all Safaris), and a
-  timed-out PUT says it may still have been applied; "bearer" in any case;
+  timed-out change says it may still have been done; "bearer" in any case;
   `/docs` needs the token with `--lan` (noted); tests for `open_to_lan`,
   methods, path tricks, address order. 143 tests on the fake.
 
@@ -315,7 +315,7 @@ webapp -v`.
 **Keeping the fake honest (2026-12-06).** The tests only prove the server
 agrees with `fake_fpga.py`; a change to `ctrl_regs` not copied into the
 fake would pass every test. Two guards:
-- `fx.EXPECTED_VERSION` (9 since the hum notch): the ctrl_regs version fx.py is written for.
+- `fx.EXPECTED_VERSION` (10 since the sample capture): the ctrl_regs version fx.py is written for.
   The server checks the board's register 0x7F at start-up and prints a
   loud warning if they differ; `/api/status` returns `version_ok` and the
   page shows the warning. `test_version_matches_fx` fails on the fake if

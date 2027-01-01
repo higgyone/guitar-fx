@@ -4,6 +4,7 @@
 -- A command is 3 bytes, back-to-back:
 --   write: [ register ]        [ value high ] [ value low ]
 --   read:  [ 0x80 | register ] [ ignored ]    [ ignored ]
+--   read of 0x1C (samples):    [ ignored ]    [ which piece, 0 .. 15 ]
 -- Byte 1 bit 7 is the read flag; bits 6..0 the register number.
 -- Replies (sent through the uart's transmit FIFO):
 --   0x06 ACK                    written
@@ -39,8 +40,10 @@
 --              Without it, the rest of a broken command would start a new
 --              command and cause a second reply, which the PC would take as
 --              the answer to its resend. So: exactly one reply per command.
--- A bad byte (rx_frame_error) in any state, or the timeout in st_hi /
--- st_lo, goes to st_discard.
+-- A bad byte (rx_frame_error) in st_reg, st_hi or st_lo, or the timeout in
+-- st_hi / st_lo, goes to st_discard. While a reply is being sent (st_rd_hi,
+-- st_rd_lo, st_samples) bytes from the PC, good or bad, are ignored: the PC
+-- waits for the whole reply before its next command.
 --
 -- Timeout: s_timer counts clocks since the last byte (good or bad) and stops
 -- at g_timeout_clks - 1, so "timed out" stays true until the next byte.
@@ -73,7 +76,7 @@ entity cmd_decoder is
         tx_full           : in    std_logic;                     -- '1': the uart's transmit queue has no room
         sample_data       : in    std_logic_vector(15 downto 0); -- the sample at sample_addr, one clock later
         sample_addr       : out   unsigned(11 downto 0);         -- to sample_capture: which sample to read
-        tx_data           : out   std_logic_vector(7 downto 0);  -- reply byte to the PC: ACK, NAK or CAN
+        tx_data           : out   std_logic_vector(7 downto 0);  -- reply byte to the PC: ACK, NAK, CAN, or a byte of a value
         tx_valid          : out   std_logic;                     -- one-clock pulse: queue tx_data in the uart FIFO
         reg_addr          : out   std_logic_vector(7 downto 0);  -- register number: byte 1 of the command
         reg_data          : out   std_logic_vector(15 downto 0); -- value: byte 2 (high) & byte 3 (low)
@@ -87,6 +90,8 @@ architecture rtl of cmd_decoder is
     --   st_reg     byte 1, the register number
     --   st_hi      byte 2, value high byte
     --   st_lo      byte 3, value low byte: write and reply
+    --   st_rd_hi   sending a register's value, high byte
+    --   st_rd_lo   sending a register's value, low byte
     --   st_samples sending the 512 bytes of samples
     --   st_discard a broken command: wait for 1 ms of silence, then reply CAN
 

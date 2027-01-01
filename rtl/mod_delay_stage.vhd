@@ -32,7 +32,8 @@
 --   edge 6: s_step(5): the three gain_stages multiply
 --   edge 7: the two sums are registered; sample_out_valid
 --   edge 8: RAM written at wr_ptr; wr_ptr + 1
--- Latency 7 clocks; there are ~2048 clocks per sample in the real design.
+-- Latency 8 clocks (sample_out_valid is '1' in the clock after edge 7);
+-- there are 2048 clocks per sample in the real design.
 
 library ieee;
     use ieee.std_logic_1164.all;

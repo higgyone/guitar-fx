@@ -1,5 +1,5 @@
--- noise_gate: mutes the hiss between notes (effect #9, spec effect #8).
--- First in the chain: ADC -> noise_gate -> distortion -> ... -> reverb.
+-- noise_gate: mutes the hiss between notes (effect #8).
+-- In the chain: ADC -> hum_notch -> noise_gate -> compressor -> distortion -> ... -> reverb.
 --
 --   x --+-------------------------------------------------> x g --> out
 --       |                                                     ^

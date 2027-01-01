@@ -262,7 +262,7 @@ class Format:
 # the register's full precision (Q4.3: 8.00 Hz, not 7.9994 Hz); the raw
 # value is still there for debugging.
 FORMATS = {
-    "bits": Format("", 0),  # printed in binary, 12 digits: decimals unused
+    "bits": Format("", 0),  # printed in binary, 15 digits: decimals unused
     "q3_13": Format("", 4),  # out_gain, drive_gain: 0.0312 (out_gain is small: -60 dB is 0.0010)
     "q0_16": Format("", 4),  # threshold: 0.1250 (low thresholds go below 0.001)
     "q1_15": Format("", 2),  # tremolo_depth, delay_mix, mod_mix: 0.50
@@ -276,7 +276,7 @@ FORMATS = {
     "reverb_fb": Format("", 2),  # reverb_feedback: 0.84
     "reverb_damp": Format("", 2),  # reverb_damp: 0.20
     "gate_db": Format("dBFS", 1),  # gate_threshold: -60.0 dBFS
-    "gate_ms": Format("ms", 1),  # gate_fade: 42.7 ms (16 reads back as 42.67)
+    "gate_ms": Format("ms", 1),  # gate_fade: 48.8 ms (14 reads back as 48.76)
     "comp_dbfs": Format("dBFS", 1),  # comp_threshold: -24.0 dBFS (a step is 0.006 dB)
     "comp_ratio": Format("", 1),  # comp_ratio: 4.0 (4:1); no unit, it reads "4.0"
     "comp_makeup": Format("dB", 1),  # comp_makeup: 6.0 dB
@@ -721,7 +721,7 @@ def limited_q1_15(x: float, top: float, what: str) -> int:
 
 # --- Stage 6 conversions: the noise gate (user to write) --------------------
 # The same maths as top's generics (g_gate_threshold_dbfs, g_gate_fade_ms),
-# in Python, plus the way back. Check against top: -60 dBFS -> 2097,
+# in Python, plus the way back. Check: -60 dBFS -> 2097,
 # 42.7 ms -> 16 (and top_tb's -40 dBFS -> 20972, 10 ms -> 68).
 # 0 is refused both ways in (a threshold of 0 never shuts, a step of 0
 # never fades: turn the gate off with control bit 8 instead), and a 0 read
@@ -818,7 +818,7 @@ def reg_to_fade_ms(value: int) -> float:
 # g_comp_makeup_db), in Python, plus the way back. The compressor works in
 # log2 units x 1024 (COMP_UNIT): one octave (a doubling) is 6.0206 dB
 # (DB_PER_OCTAVE), so dB -> register is dB / 6.0206 x 1024, rounded.
-# Check against top: -24 dBFS -> -4082, 4:1 -> 49152, +6 dB -> 1020 (and
+# Check: -24 dBFS -> -4082, 4:1 -> 49152, +6 dB -> 1020 (and
 # top_tb's -40 dBFS -> -6803, 8:1 -> 57344, +3 dB -> 510).
 
 
@@ -1115,13 +1115,13 @@ def from_raw(fmt: str, value: int) -> str:
     """
     # Not decimal numbers: FORMATS' decimals don't apply.
     if fmt == "bits":
-        return f"0b{value:014b}"  # 14 binary digits (bits 0..13): easy to see which are on
+        return f"0b{value:015b}"  # 15 binary digits (bits 0..14): easy to see which are on
     if fmt == "raw":
         return str(value)
 
     number = raw_to_number(fmt, value)  # the scaling, e.g. 7.9994 (Hz)
     shown = FORMATS[fmt]
-    text = f"{number:.{shown.decimals}f}"  # e.g. .4f for "rate"
+    text = f"{number:.{shown.decimals}f}"  # e.g. .2f for "rate"
     return f"{text} {shown.unit}" if shown.unit else text
 
 
@@ -1445,18 +1445,19 @@ def self_test() -> None:
 
     # Stage 6: the noise gate. The plumbing first (no conversions needed).
     fake = FakeFpga()
-    assert [read_reg(fake, r) for r in (0x14, 0x15)] == [2097, 16]  # top's defaults
+    assert [read_reg(fake, r) for r in (0x14, 0x15)] == [2097, 14]  # top's defaults
     write_reg(fake, 0x00, 0x100)  # gate bit without PC control: still off
     assert read_reg(fake, 0x10) & 0x1000 == 0
     write_reg(fake, 0x00, 0x180)  # PC control + gate
     assert read_reg(fake, 0x10) == 0x1080  # gate on (bit 12), PC (bit 7)
-    assert from_raw("bits", 0x1080) == "0b01000010000000"  # 14 digits: bits 12 and 13 show
+    assert from_raw("bits", 0x1080) == "0b001000010000000"  # 15 digits: bits 12 to 14 show
     print("noise gate registers / bits ok")
     # The conversions (user's): top's numbers both ways.
     assert db_to_gate_reg(-60.0) == 2097  # top's default
     assert db_to_gate_reg(-40.0) == 20972  # top_tb's
     assert abs(gate_reg_to_db(2097) - -60.0) < 0.01
-    assert fade_ms_to_reg(42.7) == 16  # top's default
+    assert fade_ms_to_reg(48.8) == 14  # top's default
+    assert fade_ms_to_reg(42.7) == 16
     assert fade_ms_to_reg(10.0) == 68  # top_tb's
     assert abs(reg_to_fade_ms(16) - 42.667) < 0.001
     assert from_raw("gate_db", 2097) == "-60.0 dBFS"
@@ -1488,7 +1489,7 @@ def self_test() -> None:
 
     # Stage 7: the compressor. Registers and bits first, then the conversions.
     fake = FakeFpga()
-    assert [read_reg(fake, r) for r in (0x16, 0x17, 0x18, 0x19)] == [0xF00E, 49152, 1020, 0]
+    assert [read_reg(fake, r) for r in (0x16, 0x17, 0x18, 0x19)] == [0xEFB9, 49552, 1174, 0]
     try:
         read_reg(fake, 0x1D)  # the first unused register after the compressor's
         raise AssertionError("register 0x1D did not NAK")
@@ -1503,9 +1504,9 @@ def self_test() -> None:
     assert read_reg(fake, 0x10) & 0x2000 == 0
     write_reg(fake, 0x00, 0x280)  # PC control + compressor
     assert read_reg(fake, 0x10) == 0x2080  # compressor on (bit 13), PC (bit 7)
-    assert from_raw("bits", 0x2080) == "0b10000010000000"
+    assert from_raw("bits", 0x2080) == "0b010000010000000"
     print("compressor registers / bits ok")
-    # top's defaults and top_tb's numbers, both ways.
+    # Round numbers and top_tb's, both ways.
     assert dbfs_to_comp_threshold(-24.0) == 0xF00E  # -4082
     assert dbfs_to_comp_threshold(-40.0) == (-6803) & 0xFFFF  # top_tb's
     assert dbfs_to_comp_threshold(0.0) == 0
@@ -1546,7 +1547,7 @@ def self_test() -> None:
 
     # Stage 8: the compressor's attack.
     fake = FakeFpga()
-    assert read_reg(fake, 0x1A) == 8  # the default, 5.33 ms
+    assert read_reg(fake, 0x1A) == 6  # the default, 1.33 ms
     for shift, text in ((4, "0.33"), (5, "0.67"), (6, "1.33"), (7, "2.67"), (8, "5.33")):
         assert from_raw("comp_ms", shift) == f"{text} ms"
         assert to_raw("comp_ms", text) == shift  # what is shown loads back (presets)

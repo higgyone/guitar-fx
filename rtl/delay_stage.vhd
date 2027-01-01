@@ -41,7 +41,7 @@
 --   1: write sum (s_dry + echo x feedback, saturated) -> s_wr_data, s_wr_en;
 --      output sum (the two mix products, saturated) -> sample_out
 --   2: sample_out_valid; RAM written at wr_ptr; wr_ptr + 1
--- Latency 2 clocks; samples must be at least 4 clocks apart (~2083 in the
+-- Latency 2 clocks; samples must be at least 4 clocks apart (2048 in the
 -- real design). Reset clears the pointer and the gain_stages, not the
 -- buffer: old echoes may still come out after a reset.
 

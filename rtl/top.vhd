@@ -55,7 +55,7 @@
 --   straight through. Off at power-up and while the switches are in charge.
 --   Runs all the time; adds 26 clocks when on.
 --
--- Noise gate (effect #9): noise_gate shuts the signal off between notes,
+-- Noise gate (effect #8): noise_gate shuts the signal off between notes,
 -- so the hiss (made much louder by the distortion) goes quiet when you stop
 -- playing. A peak follower tracks the level (attack 1.33 ms, release 21.3
 -- ms); above the open threshold the gain rises to 1 in 1.33 ms; below half
@@ -69,8 +69,8 @@
 --   adds 4 clocks to every path, which the blocks after don't notice (they
 --   act on valid).
 --
--- Compressor (effect #10): evens out the level. Loud notes are turned down
--- above a threshold by a ratio (4:1: 4 dB more in, 1 dB more out), then
+-- Compressor (effect #8 too): evens out the level. Loud notes are turned down
+-- above a threshold by a ratio (e.g. 4:1: 4 dB more in, 1 dB more out), then
 -- everything is turned back up by the make-up gain, so quiet picking comes
 -- up and a dying note seems to ring longer (sustain). Its own peak follower
 -- (attack 0.33 .. 5.3 ms, register 0x1A; release 171 ms, fixed); the gain
@@ -81,10 +81,10 @@
 -- model/compressor_model.py.
 --   compressor (PC only: no switch left) on -> compressed, off -> passed
 --   straight through. Off at power-up and while the switches are in
---   charge. Runs all the time; adds 10 clocks when on. Its gain-reduction
+--   charge. Runs all the time; adds 11 clocks when on. Its gain-reduction
 --   meter goes to ctrl_regs (register 0x19) for the web app.
 --
--- Distortion (effects #2 hard, #3 soft), two kinds:
+-- Distortion (effect #2), two kinds:
 --   hard: drive_gain_stage (a gain_stage, g_drive_gain) pushes the signal
 --         into clip_stage (hard_clip_stage, g_threshold).
 --   soft: soft_clip (soft_clip_stage, a tanh lookup table, drive
@@ -96,20 +96,20 @@
 --   distortion on, soft (SW1) on        -> soft clip
 --   distortion on, soft (SW1) off       -> hard clip
 --
--- Tremolo (effect #4): tremolo (tremolo_stage) turns the volume up and down
+-- Tremolo (effect #3): tremolo (tremolo_stage) turns the volume up and down
 -- g_tremolo_rate_hz times a second (power-up default; the PC can change it),
 -- dipping to 1 - g_tremolo_depth. It
 -- comes after the distortion: a clipper squashes level changes, so a
 -- tremolo in front of it would be mostly flattened out.
 --   tremolo (SW2, or the PC) on -> tremolo, off -> passed straight through
 --
--- Tone (effect #5): tone_filter (tone_stage, a biquad low-pass) cuts the
+-- Tone (effect #4): tone_filter (tone_stage, a biquad low-pass) cuts the
 -- treble above g_tone_cutoff_hz, 12 dB per octave. After the distortion,
 -- so it tames the fizz of whichever distortion is on, like a guitar's tone
 -- knob after a pedal.
 --   tone (SW3, or the PC) on -> filtered, off -> passed straight through
 --
--- Chorus / flanger (effect #7): mod_delay (mod_delay_stage, a short delay in
+-- Chorus / flanger (effect #6): mod_delay (mod_delay_stage, a short delay in
 -- block RAM) swept up and down by a triangle LFO, g_mod_rate_hz times a
 -- second, between g_mod_base_ms and g_mod_base_ms + g_mod_depth_ms. The
 -- delay is fractional (linear interpolation between two samples), so the
@@ -119,7 +119,7 @@
 --   mod delay (PC only: no switch left) on -> swept, off -> passed straight
 --   through. Off at power-up and while the switches are in charge.
 --
--- Delay (effect #6): delay (delay_stage, a circular buffer in block RAM)
+-- Delay (effect #5): delay (delay_stage, a circular buffer in block RAM)
 -- adds an echo g_delay_ms later, repeating and fading by g_delay_feedback
 -- each time, mixed in at g_delay_mix. After the other effects, so the
 -- echoes repeat the finished sound (distortion, tremolo, tone and chorus
@@ -127,7 +127,7 @@
 --   delay (PC only: no switch left) on -> echo, off -> passed straight
 --   through. Off at power-up and while the switches are in charge.
 --
--- Reverb (effect #8): reverb (reverb_stage, Freeverb: 8 damped comb filters
+-- Reverb (effect #7): reverb (reverb_stage, Freeverb: 8 damped comb filters
 -- in parallel, then 4 all-passes in series, all in block RAM) adds the
 -- sound of a room. g_reverb_feedback is the room size (0.70 small .. 0.98
 -- huge: how long the tail lasts), g_reverb_damp how fast the treble dies
@@ -288,7 +288,7 @@ entity top is
         g_gate_threshold_dbfs : real                                  := -60.0;   -- gate open level, dBFS (-126 .. -30)
         g_gate_fade_ms        : real                                  := 48.8;    -- gate fade from 1 to 0 once shut, ms
         g_comp_threshold_dbfs : real                                  := -24.5;   -- compress above this, dBFS (-192 .. 0)
-        g_comp_ratio          : real                                  := 4.1;     -- 4:1; 1.0 = none, 1000.0 = limiter
+        g_comp_ratio          : real                                  := 4.1;     -- 4.1:1; 1.0 = none, 1000.0 = limiter
         g_comp_makeup_db      : real                                  := 6.9;     -- turn back up after, dB (0 .. +24)
         g_comp_attack_shift   : natural range 4 to 8                  := 6        -- compressor attack: 4 = 0.33 ms, 8 = 5.3 ms
     );
@@ -638,7 +638,7 @@ begin
 
     -- Tremolo: an LFO-driven gain on whatever the distortion mux sends.
     -- Rate and depth come from ctrl_regs. The step is worked out for 48 kHz
-    -- (the real rate is 48.0025 kHz: 0.005 % slow, inaudible).
+    -- (the real rate is 48 000.5 Hz: 0.001 % fast, inaudible).
     tremolo : entity work.tremolo_stage
         port map (
             clk              => s_clk,
@@ -652,7 +652,7 @@ begin
         );
 
     -- Tone: a biquad low-pass on whatever the tremolo mux sends. Its
-    -- g_sample_rate is left at 48 kHz, as for the tremolo (0.005 % off).
+    -- g_sample_rate is left at 48 kHz, as for the tremolo (0.001 % off).
     tone_filter : entity work.tone_stage
         generic map (
             g_cutoff_hz => g_tone_cutoff_hz,
@@ -969,7 +969,7 @@ begin
     -- Distortion mux, from ctrl_regs' bits (switch or PC): distortion off ->
     -- dry, straight from the comp mux (soft ignored); distortion on -> soft picks
     -- soft clip ('1') or hard clip ('0'). Sample and valid switch together.
-    -- The paths have different delays (hard 2 clocks, soft 3, dry 0); that's
+    -- The paths have different delays (hard 2 clocks, soft 4, dry 0); that's
     -- fine, the blocks after only act on valid.
     -- The last branch has no condition, so every setting has an answer (no
     -- latch).
