@@ -40,7 +40,12 @@ every session (either PC); update it at the end.**
     `top_tb` mode 4 moves the cutoff over the UART.
   - [x] `fx.py` (`tone_cutoff`, in Hz), the fake pedal and the web page's
     slider, one stop per row (Claude). Tried on the fake pedal only.
-  - [ ] Build, then by ear.
+  - [x] Version 11 built (2027-01-01, Vivado PC): timing met, **WNS +0.336
+    ns** (version 10: +0.340), WHS +0.024. Worst path: noise gate output
+    gain to the delay's dry mix gain. The worst through `tone_filter` has
+    2.824 ns. 4256 LUTs, 52 DSPs, block RAM unchanged.
+  - [ ] Program version 11, then by ear. **The board still has version 10**,
+    where the web page's cutoff slider does nothing.
 - [ ] **A guide to the settings (added 2027-01-01, user's request;
   Claude).** A document that talks through each effect's settings: what each
   one does to the sound, in plain words, with graphs. Use the ones in
