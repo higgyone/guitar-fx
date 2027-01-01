@@ -104,7 +104,7 @@
 --   tremolo (SW2, or the PC) on -> tremolo, off -> passed straight through
 --
 -- Tone (effect #4): tone_filter (tone_stage, a biquad low-pass) cuts the
--- treble above g_tone_cutoff_hz, 12 dB per octave. After the distortion,
+-- treble above its cutoff, 12 dB per octave. After the distortion,
 -- so it tames the fizz of whichever distortion is on, like a guitar's tone
 -- knob after a pedal.
 --   tone (SW3, or the PC) on -> filtered, off -> passed straight through
@@ -187,9 +187,10 @@
 -- 0x04 (defaults 5 Hz and 0.5, -6 dB dips). The real maths runs here, at
 -- build time: depth x 2**15 (Q1.15), and rate x 2**32 / 48 kHz / 256 (the
 -- phase step / 256).
--- g_tone_cutoff_hz (real, the -3 dB point) and g_tone_q (real, 0.707 =
--- smooth, higher = a peak at the cutoff) set the tone filter: defaults
--- 3 kHz and 0.707.
+-- g_tone_cutoff_row (natural, 0 .. 63) picks the tone filter's cutoff, a row
+-- of tone_stage's table: 500 Hz * 16 ** (row / 63), so 0 = 500 Hz, 41 = 3038
+-- Hz (the default), 63 = 8 kHz. g_tone_q (real, 0.707 = smooth, higher = a
+-- peak at the cutoff) is fixed when the design is built: default 0.707.
 -- g_delay_ms (real, ms, 1 .. 682), g_delay_feedback (real, 0.0 one echo ..
 -- below 1.0) and g_delay_mix (real, 0.0 dry only .. 1.0 echo only) are the
 -- power-up delay settings, registers 0x06 .. 0x08 (defaults 250 ms, 0.5,
@@ -271,7 +272,7 @@ entity top is
         g_soft_drive          : real                                  := 3.0;     -- soft clip drive k (tanh), 3.0 = overdrive
         g_tremolo_rate_hz     : real                                  := 5.0;     -- tremolo speed, Hz
         g_tremolo_depth       : real                                  := 0.5;     -- how far the tremolo dips: 0.0 none .. 1.0 to silence
-        g_tone_cutoff_hz      : real                                  := 3000.0;  -- tone filter cutoff (-3 dB), Hz
+        g_tone_cutoff_row     : natural range 0 to 63                 := 41;      -- power-up tone cutoff: 0 = 500 Hz, 41 = 3038 Hz, 63 = 8 kHz
         g_tone_q              : real                                  := 0.707;   -- tone filter Q: 0.707 = smooth (Butterworth)
         g_delay_ms            : real                                  := 250.0;   -- echo time, ms (1 .. 682)
         g_delay_feedback      : real                                  := 0.5;     -- echo repeats: 0.0 one echo .. below 1.0
@@ -655,12 +656,12 @@ begin
     -- g_sample_rate is left at 48 kHz, as for the tremolo (0.001 % off).
     tone_filter : entity work.tone_stage
         generic map (
-            g_cutoff_hz => g_tone_cutoff_hz,
-            g_q         => g_tone_q
+            g_q => g_tone_q
         )
         port map (
             clk              => s_clk,
             reset            => s_reset,
+            cutoff_row       => g_tone_cutoff_row,
             sample_in        => s_mod_sample,
             sample_in_valid  => s_mod_sample_valid,
             sample_out       => s_lowpass_sample,

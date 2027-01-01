@@ -21,6 +21,29 @@ every session (either PC); update it at the end.**
   the maths in C, overkill for this alone. The audio path stays in
   hardware either way; only the coefficients change. Also: change
   coefficients without a click (swap between samples, or ramp).
+  **Started 2027-01-01: option 1, branch `tone-cutoff`** (from `spectrum`,
+  so merge `spectrum` into main first). 64 rows, 500 Hz .. 8 kHz, each x 1.045
+  the last; row 41 (3038 Hz) the default. `model/tone_table_model.py`
+  (Claude) checks every row: within 0.036 dB of the exact filter, stable,
+  rounding noise -117 dBFS. Store b0, b1, a1, a2 (b2 = b0 in every row; b1
+  isn't always 2 x b0). **Walk to a new row, one every 4 samples:** end to
+  end in one jump clicks 12 dB below the note, walking 62 dB below.
+  ![tone table](img/tone_table.png)
+  - [x] Python model (Claude).
+  - [x] Table, walk and `cutoff_row` input in `tone_stage` (user,
+    2027-01-01); `tone_stage_tb` updated (Claude): moving cutoff, rows 0, 41
+    and 63, six broken copies caught. The old fixed
+    constants and `g_cutoff_hz` are gone; top's `g_tone_cutoff_row` (41)
+    feeds `cutoff_row` until the register does.
+  - [ ] Register 0x1D and the wiring in top (user).
+  - [ ] `fx.py`, the fake pedal and the web page's slider (Claude).
+  - [ ] Build, then by ear.
+- [ ] **A guide to the settings (added 2027-01-01, user's request;
+  Claude).** A document that talks through each effect's settings: what each
+  one does to the sound, in plain words, with graphs. Use the ones in
+  `docs/img/` (`tone_table.png`, `soft_vs_hard.png`, `tremolo_bench.png`,
+  `hum_notch_bench.png`) and draw the missing ones from the models, e.g. the
+  compressor's curve, the gate and the echoes.
 - **Looper (decided 2026-11-25; the user wants one).** Record a riff,
   play it back on a loop and play over it (overdub). Needs the Arty's
   256 MB DDR3L (block RAM tops out at ~1 s on the 35T; DDR3 holds ~30 min
