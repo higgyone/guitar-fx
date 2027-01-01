@@ -29,9 +29,10 @@ Endpoints (docs/webapp.md section 4):
     PUT /api/registers/{name}   set one register: {"value": "8"}; replies with the read-back
     GET /api/status             what the pedal is doing: version, live bits, settings, meters
     PUT /api/control/{bit}      turn one effect (or PC control) on / off: {"on": true}
-    GET    /api/presets              the presets' names (section 10)
+    GET    /api/presets              the presets: names and groups (section 10)
     GET    /api/presets/{name}       one preset's contents
     PUT    /api/presets/{name}       save what the board holds now under this name
+                                    (body, optional: {"group": "Clean"} or null)
     POST   /api/presets/{name}/load  write a preset to the board; replies as /api/status
     DELETE /api/presets/{name}       delete one
     POST   /api/defaults             every setting to its power-on value, every effect off
@@ -878,11 +879,50 @@ def check_preset_name(name: str) -> None:
         )
 
 
+def check_group_name(group: str) -> None:
+    """Refuse a group name that breaks the presets' own naming rule.
+
+    Args:
+        group: the group from the request, e.g. "Clean".
+
+    Raises:
+        HTTPException: 400, saying what is allowed.
+    """
+    if not PRESET_NAME.fullmatch(group):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "group": group,
+                "error": f"{group!r} can't be a group name",
+                "hint": "1 .. 30 letters, digits, spaces, - and _, "
+                "not starting or ending with a space",
+            },
+        )
+
+
+def spell_group(presets: list[dict], group: str) -> str:
+    """Spell a group as the file already does, so "clean" joins "Clean".
+
+    Args:
+        presets: the list from read_presets.
+        group: the group asked for.
+
+    Returns:
+        The spelling in use, or the group as typed if it is a new one.
+    """
+    for preset in presets:
+        used = preset.get("group")
+        if used is not None and used.casefold() == group.casefold():
+            return used
+    return group
+
+
 def read_presets() -> list[dict]:
     """Read every preset from the file (call it holding presets_lock).
 
     Returns:
-        The presets in the file's order: [{"name", "effects", "settings"}].
+        The presets in the file's order: [{"name", "effects", "settings"}],
+        some with "group", "about" and "untested" too (list_presets).
         No file yet: an empty list.
 
     Raises:
@@ -990,14 +1030,26 @@ def setting_text(name: str, raw: int) -> str:
 
 
 @app.get("/api/presets")
-def list_presets() -> list[str]:
-    """List the presets' names, in the file's order.
+def list_presets() -> list[dict]:
+    """List the presets for the page's drop-down, in the file's order.
 
     Returns:
-        e.g. ["Clean", "Crunch", "Hall"].
+        One entry per preset, e.g. {"name": "Warm", "group": "Clean",
+        "about": "jazz", "untested": True}. group and about are None for a
+        preset without them (every one saved under a new name on the page).
+        untested: its values haven't been tried with a guitar yet.
     """
     with presets_lock:
-        return [preset["name"] for preset in read_presets()]
+        presets = read_presets()
+    return [
+        {
+            "name": preset["name"],
+            "group": preset.get("group"),
+            "about": preset.get("about"),
+            "untested": preset.get("untested", False),
+        }
+        for preset in presets
+    ]
 
 
 @app.get("/api/presets/{name}")
@@ -1018,22 +1070,42 @@ def get_preset(name: str) -> dict:
     return presets[index]
 
 
+class SaveBody(BaseModel):
+    """The body of PUT /api/presets/{name}, which may be left out.
+
+    {"group": "Clean"} puts the preset in that group, making the group if it
+    is new. {"group": null} puts it in none. Left out: a replaced preset stays
+    in its group, and a new one has none.
+    """
+
+    group: StrictStr | None = None
+
+
 @app.put("/api/presets/{name}")
-def save_preset(name: str) -> dict:
+def save_preset(name: str, body: SaveBody | None = None) -> dict:
     """Save what the board holds now under this name (Q10.8: from the board).
 
     A preset with the same name in another case is replaced, in its place
     in the list, and takes the name as typed now; a new one goes at the
     end. The page asks before replacing one (Q10.9); the server doesn't.
-    A setting the board doesn't have (an older bitstream) isn't saved.
+    A replaced preset keeps its about, and its group unless the body gives
+    one, but is no longer untested: saving over it means someone has tried it
+    and adjusted it. A setting the board doesn't have (an older bitstream)
+    isn't saved.
 
     Args:
         name: the name, 1 .. 30 letters, digits, spaces, - and _.
+        body: the group to put it in (SaveBody), or None.
 
     Returns:
-        The saved preset: {"name", "effects", "settings"}.
+        The saved preset: {"name", "effects", "settings"}, and "group" and
+        "about" if it has them.
     """
     check_preset_name(name)
+    # Was a group given at all? {"group": null} was: it means "no group".
+    group_given = body is not None and "group" in body.model_fields_set
+    if group_given and body.group is not None:
+        check_group_name(body.group)
     values = read_registers(["control", *PRESET_SETTINGS], frozenset(PRESET_SETTINGS))
     control = decode_bits(values["control"], fx.CONTROL_BITS)
     preset = {
@@ -1051,7 +1123,15 @@ def save_preset(name: str) -> dict:
         if index is None:
             presets.append(preset)
         else:
+            for key in ("group", "about"):
+                if key in presets[index]:
+                    preset[key] = presets[index][key]
             presets[index] = preset
+        if group_given:
+            if body.group is None:
+                preset.pop("group", None)
+            else:
+                preset["group"] = spell_group(presets, body.group)
         write_presets(presets)
     return preset
 

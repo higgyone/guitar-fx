@@ -1078,6 +1078,14 @@ let presetChanged = false; // moved anything by hand since?
 // can't be in a preset's name (Q10.9), so no preset can be called this.
 const DEFAULT_LABEL = "Default (power-on)";
 let presetNames = null; // null until the first GET /api/presets has worked
+let presetList = []; // the same presets with their groups, as the server lists them
+let presetsUntested = []; // the names of those not yet tried with a guitar
+const NO_GROUP_LABEL = "Other presets"; // the drop-down's heading for those without a group
+// The values of the choices in the Save as... form's list of groups.
+const NO_GROUP = "none";
+const NEW_GROUP = "new";
+const GROUP_PREFIX = "group:"; // then the group's name
+let saveGroupChosen = false; // has a group been picked by hand since the form opened?
 
 // Show the loaded preset's name, and whether it has been changed since.
 function showPresetState() {
@@ -1131,15 +1139,56 @@ async function loadPresetNames(choose) {
     if (!result.ok) {
         return false;
     }
-    presetNames = result.body;
+    const presets = result.body;
+    presetList = presets;
+    presetNames = presets.map((preset) => preset.name);
+    presetsUntested = presets.filter((preset) => preset.untested).map((preset) => preset.name);
     const select = document.getElementById("preset-select");
     const keep = choose || select.value;
-    select.replaceChildren(...[DEFAULT_LABEL, ...presetNames].map((name) => makeElement("option", name)));
+    select.replaceChildren(makeElement("option", DEFAULT_LABEL), ...makePresetGroups(presets));
     if (presetNames.includes(keep)) {
         select.value = keep;
     }
     presetButtonsBusy(false);
+    showPresetHelp();
     return true;
+}
+
+// The drop-down's presets under a heading per group, in the file's order, and
+// those without a group last.
+function makePresetGroups(presets) {
+    const headings = [];
+    for (const preset of presets) {
+        if (preset.group !== null && !headings.includes(preset.group)) {
+            headings.push(preset.group);
+        }
+    }
+    headings.push(null); // no group
+    const groups = [];
+    for (const heading of headings) {
+        const members = presets.filter((preset) => preset.group === heading);
+        if (members.length > 0) {
+            const group = document.createElement("optgroup");
+            group.label = heading === null ? NO_GROUP_LABEL : heading;
+            group.append(...members.map(makePresetOption));
+            groups.push(group);
+        }
+    }
+    return groups;
+}
+
+// One preset in the drop-down: "Warm: jazz (untested)". Its value is the name alone.
+function makePresetOption(preset) {
+    let text = preset.name;
+    if (preset.about !== null) {
+        text += `: ${preset.about}`;
+    }
+    if (preset.untested) {
+        text += " (untested)";
+    }
+    const option = makeElement("option", text);
+    option.value = preset.name;
+    return option;
 }
 
 // The path for one preset. encodeURIComponent: a space in a name goes as %20.
@@ -1197,35 +1246,139 @@ async function loadPreset() {
     if (body.not_on_board.length > 0) {
         note += ` Not on this board (skipped): ${body.not_on_board.map(pretty).join(", ")}.`;
     }
+    if (presetsUntested.includes(body.preset)) {
+        note += " Untested: adjust it by ear, then Save as the same name to keep your version.";
+    }
     showPresetResult(`Loaded preset ${body.preset}.${note}`);
 }
 
-// Save as...: ask for a name, then the server saves what the board holds
-// now (Q10.8). Ask first before replacing a preset (Q10.9: "Hall" and
-// "hall" are the same name).
-async function savePreset() {
-    const suggested = currentPreset === null || currentPreset === DEFAULT_LABEL ? "" : currentPreset;
-    const typed = window.prompt("Save the sound on the board now as:", suggested);
-    if (typed === null) {
-        return; // Cancel
+// Save as...: open the form with the loaded preset's name and group filled in.
+// The server then saves what the board holds (Q10.8).
+function openSaveForm() {
+    const nothingLoaded = currentPreset === null || currentPreset === DEFAULT_LABEL;
+    document.getElementById("save-name").value = nothingLoaded ? "" : currentPreset;
+    document.getElementById("save-new-group").value = "";
+    document.getElementById("save-error").textContent = "";
+
+    // The groups in use, then none, then a new one. An option's value says
+    // which kind it is, so a group can have any name.
+    const groups = [];
+    for (const preset of presetList) {
+        if (preset.group !== null && !groups.includes(preset.group)) {
+            groups.push(preset.group);
+        }
     }
-    const name = typed.trim();
-    const same = presetNames.find((other) => other.toLowerCase() === name.toLowerCase());
-    if (same !== undefined && !window.confirm(`Replace the preset "${same}"?`)) {
+    const select = document.getElementById("save-group");
+    select.replaceChildren(...groups.map((group) => makeGroupOption(group, GROUP_PREFIX + group)));
+    select.append(makeGroupOption(`No group (under "${NO_GROUP_LABEL}")`, NO_GROUP));
+    select.append(makeGroupOption("New group…", NEW_GROUP));
+
+    saveGroupChosen = false;
+    showSaveChoices();
+    document.getElementById("save-dialog").showModal();
+}
+
+function makeGroupOption(text, value) {
+    const option = makeElement("option", text);
+    option.value = value;
+    return option;
+}
+
+// The preset the form would replace, or undefined. Q10.9: "Hall" and "hall"
+// are the same name.
+function presetToReplace() {
+    const name = document.getElementById("save-name").value.trim().toLowerCase();
+    return presetList.find((preset) => preset.name.toLowerCase() === name);
+}
+
+// Keep the form in step with what is typed: the group of the preset being
+// replaced (until a group is chosen by hand), a box for a new group's name, and
+// a warning that a preset will be replaced.
+function showSaveChoices() {
+    const same = presetToReplace();
+    const select = document.getElementById("save-group");
+    if (!saveGroupChosen) {
+        const inGroup = same !== undefined && same.group !== null;
+        select.value = inGroup ? GROUP_PREFIX + same.group : NO_GROUP;
+    }
+    const isNew = select.value === NEW_GROUP;
+    document.getElementById("save-new-group-row").hidden = !isNew;
+    document.getElementById("save-new-group").required = isNew;
+    const note = same === undefined ? "" : `This replaces the preset "${same.name}".`;
+    const noteLine = document.getElementById("save-note");
+    if (noteLine.textContent !== note) {
+        noteLine.textContent = note; // only when it changes: a screen reader reads it out
+    }
+    document.getElementById("save-confirm").textContent = same === undefined ? "Save" : "Replace";
+}
+
+// The group the form asks for, or null for none.
+function chosenGroup() {
+    const choice = document.getElementById("save-group").value;
+    if (choice === NO_GROUP) {
+        return null;
+    }
+    if (choice === NEW_GROUP) {
+        const typed = document.getElementById("save-new-group").value.trim();
+        // The heading for presets without a group: the same thing as no group.
+        return typed.toLowerCase() === NO_GROUP_LABEL.toLowerCase() ? null : typed;
+    }
+    return choice.slice(GROUP_PREFIX.length);
+}
+
+// The form's Save button. If the server refuses, the form stays open and says why.
+async function savePreset() {
+    const name = document.getElementById("save-name").value.trim();
+    const errorLine = document.getElementById("save-error");
+    const confirm = document.getElementById("save-confirm");
+    errorLine.textContent = "";
+    if (name === "") {
+        errorLine.textContent = "Type a name first."; // only spaces: "required" lets those through
         return;
     }
     presetButtonsBusy(true);
-    const result = await askServer(presetUrl(name), { method: "PUT" });
+    confirm.setAttribute("aria-disabled", "true");
+    const result = await askServer(presetUrl(name), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ group: chosenGroup() }),
+    });
     presetButtonsBusy(false);
+    confirm.removeAttribute("aria-disabled");
     if (!result.ok) {
-        showPresetResult(`Saving preset ${name} FAILED: ${result.error}`);
+        const text = `Saving preset ${name} FAILED: ${result.error}`;
+        errorLine.textContent = text;
+        showPresetResult(text); // on the page too, if the form was closed meanwhile
         return;
     }
+    document.getElementById("save-dialog").close();
     currentPreset = result.body.name;
     presetChanged = false;
     showPresetState();
     await loadPresetNames(result.body.name);
-    showPresetResult(`Saved preset ${result.body.name} (commit webapp/presets.json to keep it in git).`);
+    const group = result.body.group === undefined ? "" : ` in the group ${result.body.group}`;
+    showPresetResult(`Saved preset ${result.body.name}${group} (commit webapp/presets.json to keep it in git).`);
+}
+
+// Wire up the Save as... form.
+function setUpSaveForm() {
+    document.getElementById("save-name").addEventListener("input", showSaveChoices);
+    document.getElementById("save-group").addEventListener("change", () => {
+        saveGroupChosen = true;
+        showSaveChoices();
+        if (document.getElementById("save-group").value === NEW_GROUP) {
+            document.getElementById("save-new-group").focus();
+        }
+    });
+    document.getElementById("save-cancel").addEventListener("click", () => {
+        document.getElementById("save-dialog").close();
+    });
+    document.getElementById("save-form").addEventListener("submit", (event) => {
+        event.preventDefault(); // or the browser would load a new page
+        if (!presetBusy) {
+            savePreset();
+        }
+    });
 }
 
 // Delete: ask to be sure, then delete the chosen preset.
@@ -1300,6 +1453,88 @@ function goToCard(title) {
     heading.closest("article").scrollIntoView({ block: "start" });
 }
 
+// The "i" button by the preset list: what the chosen preset sets, loaded or not.
+// Asks the server each time, so a preset just saved shows its new values.
+async function showPresetHelp() {
+    const help = document.getElementById("preset-help");
+    if (help.hidden) {
+        return;
+    }
+    const name = document.getElementById("preset-select").value;
+    if (name === DEFAULT_LABEL) {
+        help.replaceChildren(
+            makeElement("p", `${name}: every effect off, and every setting back to its power-on value, the output gain too.`),
+        );
+        return;
+    }
+    const result = await askServer(presetUrl(name));
+    if (document.getElementById("preset-select").value !== name) {
+        return; // another one was chosen meanwhile: its own call fills this in
+    }
+    if (!result.ok) {
+        help.replaceChildren(makeElement("p", `${name}: couldn't be read: ${result.error}`));
+        return;
+    }
+    // {}: a preset written by hand may have no effects or no settings.
+    help.replaceChildren(...describePreset({ effects: {}, settings: {}, ...result.body }));
+}
+
+// A preset in words: a line for each effect it turns on, with its settings,
+// then the effects it turns off and any it leaves alone.
+function describePreset(preset) {
+    const list = document.createElement("ul");
+    const turnedOff = [];
+    const leftAlone = [];
+    for (const effect of EFFECTS) {
+        if (effect.controlBit === null) {
+            continue; // the output gain: never in a preset
+        }
+        const on = preset.effects[effect.controlBit];
+        if (on === undefined) {
+            leftAlone.push(effect.title);
+        } else if (on) {
+            const item = document.createElement("li");
+            item.appendChild(makeElement("strong", effect.title));
+            const words = presetSettings(effect, preset);
+            item.appendChild(document.createTextNode(words === "" ? "" : `: ${words}`));
+            list.appendChild(item);
+        } else {
+            turnedOff.push(effect.title);
+        }
+    }
+    const lines = [makeElement("p", `${preset.name} turns on:`), list];
+    if (list.children.length === 0) {
+        lines[0].textContent = `${preset.name} turns no effects on.`;
+        lines.pop();
+    }
+    if (turnedOff.length > 0) {
+        lines.push(makeElement("p", `Turns off: ${turnedOff.join(", ")}.`));
+    }
+    const left = [...leftAlone, "Output gain"];
+    lines.push(makeElement("p", `Leaves as it is: ${left.join(", ")}.`));
+    return lines;
+}
+
+// One effect's settings in a preset: "Cutoff 1502 Hz, ...".
+function presetSettings(effect, preset) {
+    const words = [];
+    let names = effect.settings;
+    if (effect.controlBit === "distortion") {
+        const soft = preset.effects.soft_clip;
+        words.push(soft ? "Soft clip" : "Hard clip");
+        if (soft) {
+            names = names.filter((name) => !HARD_CLIP_SETTINGS.includes(name)); // they do nothing then
+        }
+    }
+    for (const name of names) {
+        if (preset.settings[name] !== undefined) {
+            const value = `${fixed(name, preset.settings[name])} ${REGISTERS[name].unit}`.trim();
+            words.push(`${shortName(name)} ${value}`);
+        }
+    }
+    return words.join(", ");
+}
+
 // Make a card's help, hidden until its "i" is pressed: what the effect does,
 // then each setting's line.
 function makeHelp(effect) {
@@ -1351,8 +1586,14 @@ function setUpPcInfo() {
 // Wire up the bar's buttons; the names come with the first good status.
 function setUpPresets() {
     // Delete is greyed out while Default is chosen.
-    document.getElementById("preset-select").addEventListener("change", () => presetButtonsBusy(presetBusy));
-    const actions = { "preset-load": loadPreset, "preset-save": savePreset, "preset-delete": deletePreset };
+    const info = document.getElementById("preset-info");
+    wireInfoButton(info, document.getElementById("preset-help"));
+    info.addEventListener("click", showPresetHelp); // after wireInfoButton's, which shows or hides it
+    document.getElementById("preset-select").addEventListener("change", () => {
+        presetButtonsBusy(presetBusy);
+        showPresetHelp();
+    });
+    const actions = { "preset-load": loadPreset, "preset-save": openSaveForm, "preset-delete": deletePreset };
     for (const [id, action] of Object.entries(actions)) {
         document.getElementById(id).addEventListener("click", () => {
             if (!presetBusy) {
@@ -1360,6 +1601,7 @@ function setUpPresets() {
             }
         });
     }
+    setUpSaveForm();
     presetButtonsBusy(false);
     showPresetState();
 }

@@ -604,21 +604,19 @@ below.** Two branches pushed, neither merged:
    the PC (ESP32 bridge).
 7. Compressor extras, any time: an RMS detector (QC.3: follow x²,
    halve the log2) and a soft knee (QC.5).
-8. **More starter presets by style** (any time, web app only, set by ear
-   with the guitar, then saved to `webapp/presets.json`): generic sounds
-   from the effects there are, e.g.
-   - **Rock:** gate, compressor, distortion (hard clip, more drive),
-     tone, a little small-room reverb.
-   - **Blues:** soft clip (light crunch), compressor, tone, short slap
-     delay (~100 ms, low mix), room reverb.
-   - **Jazz:** clean, compressor (gentle ratio), tone on (warm), a little
-     hall reverb, no distortion.
-   - **Folk / acoustic:** clean, compressor, chorus (slow, low mix), hall
-     reverb.
-   - Maybe also **Country** (clean, compressor, slap delay), **Ambient**
-     (long delay, high feedback, hall), **Surf** (tremolo, big reverb).
-   Each is a name, the effect switches and the settings; the existing
-   presets show the format.
+8. **Presets by style: nine added 2027-01-01 (Claude, branch
+   `style-presets`, from `tone-cutoff`), all untested.** Grouped by sound:
+   Clean (Sparkle, Warm, Acoustic), Crunch (Edge of breakup, Classic rock),
+   Heavy (Tight rhythm, Singing lead), Space (Ambient, Surf). webapp.md
+   section 10.
+   - [ ] By ear with the guitar: load, adjust, Save as the same name (clears
+     "untested"), then commit `webapp/presets.json`.
+   - Also: an "i" button showing what the chosen preset sets, and Save
+     as... is a form with a name and a group (new groups too).
+   - Limits: no EQ or speaker cabinet sound, so metal is rough; the soft
+     clip's drive is fixed; the level jumps between presets (they don't set
+     the output gain, and the soft clip is louder than the hard). A
+     three-band EQ (biquads, like the tone filter) would help most.
 
 **Done 2026-12-17 (Vivado PC):**
 - `gain_stage` `g_gain_width` generic (user; Claude skeleton + tidy):

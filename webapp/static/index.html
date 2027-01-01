@@ -139,6 +139,16 @@
             margin-bottom: 0.2rem;
             background-color: var(--pico-muted-color);
         }
+        /* The Save as... form. */
+        #save-dialog article { width: 100%; max-width: 28rem; }
+        #save-title { font-size: 1.25rem; }
+        #save-note:empty { display: none; }
+        .save-buttons {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 1rem;
+        }
+        .save-buttons button { margin-bottom: 0; }
         /* The PC control switch with its round "i" button beside it. */
         .switch-row {
             display: flex;
@@ -384,7 +394,14 @@
                 <button id="preset-save" type="button" class="secondary" disabled>Save as…</button>
                 <button id="preset-delete" type="button" class="secondary outline" disabled>Delete</button>
             </div>
-            <small id="preset-state">Preset: none loaded</small>
+            <div class="switch-row">
+                <small id="preset-state">Preset: none loaded</small>
+                <!-- What the preset chosen in the list sets; app.js fills preset-help. -->
+                <button id="preset-info" type="button" class="info-button secondary outline"
+                    aria-expanded="false" aria-controls="preset-help"
+                    aria-label="What does the chosen preset set?" title="What does the chosen preset set?">i</button>
+            </div>
+            <small id="preset-help" class="card-help" hidden></small>
             <!-- Only shown when the server asks for a token (started with --lan,
                  and the page was opened without the QR code's address). -->
             <form id="page-token-form" hidden>
@@ -404,6 +421,32 @@
         <!-- One card per effect, in signal order (Q6.1). app.js fills them. -->
         <div id="cards"></div>
     </main>
+    <!-- Save as... (app.js setUpSaveForm): a name, and the group to put it in. -->
+    <dialog id="save-dialog" aria-labelledby="save-title">
+        <article>
+            <h2 id="save-title">Save the sound on the board now</h2>
+            <form id="save-form">
+                <label>
+                    Name
+                    <input id="save-name" type="text" maxlength="30" autocomplete="off" required>
+                </label>
+                <label>
+                    Group
+                    <select id="save-group"></select>
+                </label>
+                <label id="save-new-group-row" hidden>
+                    New group's name
+                    <input id="save-new-group" type="text" maxlength="30" autocomplete="off">
+                </label>
+                <p id="save-note" role="status"></p>
+                <small id="save-error" class="control-error" role="alert"></small>
+                <div class="save-buttons">
+                    <button id="save-cancel" type="button" class="secondary outline">Cancel</button>
+                    <button id="save-confirm" type="submit">Save</button>
+                </div>
+            </form>
+        </article>
+    </dialog>
     <script src="/static/app.js"></script>
 </body>
 </html>

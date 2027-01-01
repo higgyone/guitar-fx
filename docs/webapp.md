@@ -618,6 +618,34 @@ POST   /api/defaults              every setting to its default, reply with the s
   iPhone 2026-12-15** (`--fake --lan`): presets load and save, with
   Safari's own name and "are you sure" boxes.
 
+**Groups (2027-01-01, user's request, branch `style-presets`)**
+
+Nine presets by style, named for the sound and not the genre (one genre uses
+several sounds), under headings in the drop-down: Clean, Crunch, Heavy, Space.
+Three optional extras per preset in `presets.json`, which `GET /api/presets`
+now gives with each name:
+
+- `group`: its heading. Without one: "Other presets", at the end.
+- `about`: who uses it, e.g. "jazz".
+- `untested`: true until it has been tried with a guitar. The list shows
+  "(untested)". **Saving over the preset clears it** and keeps the group.
+
+They don't hold the hum notch (for the room, not the sound): it is left as it
+is. Saving from the page does store it, as for every preset.
+
+**Save as...** opens a small form (`openSaveForm` in `app.js`): the name, and
+the group to put the preset in, which can be one in use, none, or a new one.
+It starts with the loaded preset's name and group, and says when a preset
+will be replaced. The server takes the group as the optional body of
+`PUT /api/presets/{name}`: `{"group": "Clean"}`, or `{"group": null}` for
+none; left out, a replaced preset stays where it is. Group names follow the
+preset names' rule, and "clean" joins "Clean". A group is only its presets:
+deleting or moving the last one removes the heading.
+
+The "i" button under the list shows what the chosen preset sets, before it is
+loaded: the effects it turns on with their settings, those it turns off, and
+what it leaves alone (`showPresetHelp` in `app.js`).
+
 **Later, not now**
 
 - Next / previous preset from a board button or the rotary encoder (the
