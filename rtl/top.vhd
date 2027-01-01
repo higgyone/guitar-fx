@@ -187,10 +187,11 @@
 -- 0x04 (defaults 5 Hz and 0.5, -6 dB dips). The real maths runs here, at
 -- build time: depth x 2**15 (Q1.15), and rate x 2**32 / 48 kHz / 256 (the
 -- phase step / 256).
--- g_tone_cutoff_row (natural, 0 .. 63) picks the tone filter's cutoff, a row
--- of tone_stage's table: 500 Hz * 16 ** (row / 63), so 0 = 500 Hz, 41 = 3038
--- Hz (the default), 63 = 8 kHz. g_tone_q (real, 0.707 = smooth, higher = a
--- peak at the cutoff) is fixed when the design is built: default 0.707.
+-- g_tone_cutoff_row (natural, 0 .. 63) is the power-up tone cutoff, register
+-- 0x1D, passed on as it is: a row of tone_stage's table, 500 Hz * 16 **
+-- (row / 63), so 0 = 500 Hz, 41 = 3038 Hz (the default), 63 = 8 kHz.
+-- g_tone_q (real, 0.707 = smooth, higher = a peak at the cutoff) is fixed
+-- when the design is built: default 0.707.
 -- g_delay_ms (real, ms, 1 .. 682), g_delay_feedback (real, 0.0 one echo ..
 -- below 1.0) and g_delay_mix (real, 0.0 dry only .. 1.0 echo only) are the
 -- power-up delay settings, registers 0x06 .. 0x08 (defaults 250 ms, 0.5,
@@ -241,7 +242,7 @@
 --   reverb feedback, damp and mix, 0x14 gate threshold, 0x15 gate fade,
 --   0x16 .. 0x18 compressor threshold, slope and make-up, 0x19 gain
 --   reduction, 0x1A compressor attack shift, 0x1B sample capture start and
---   ready, 0x1C the captured samples, 0x7F version).
+--   ready, 0x1C the captured samples, 0x1D tone cutoff, 0x7F version).
 -- ctrl_regs gives the effects their on/off bits (the switches while
 -- register 0x00 bit 7 is '0', which is how it starts; the PC's bits once
 -- it sets bit 7; the mod delay, the delay, the reverb, the gate, the
@@ -489,6 +490,8 @@ architecture rtl of top is
     signal s_comp_makeup         : unsigned(11 downto 0); -- log2 units x 1024, 0 .. +24 dB
     signal s_comp_attack         : unsigned(3 downto 0);  -- attack shift, 4 .. 8
     signal s_comp_gain_reduction : unsigned(15 downto 0); -- the meter, to ctrl_regs (0x19)
+    -- ctrl_regs -> the tone filter.
+    signal s_tone_cutoff_row : natural range 0 to 63; -- which cutoff: 0 = 500 Hz, 63 = 8 kHz
     -- compressor -> the comp mux.
     signal s_comp_sample       : signed(23 downto 0);
     signal s_comp_sample_valid : std_logic;
@@ -661,7 +664,7 @@ begin
         port map (
             clk              => s_clk,
             reset            => s_reset,
-            cutoff_row       => g_tone_cutoff_row,
+            cutoff_row       => s_tone_cutoff_row,
             sample_in        => s_mod_sample,
             sample_in_valid  => s_mod_sample_valid,
             sample_out       => s_lowpass_sample,
@@ -852,7 +855,8 @@ begin
             g_default_comp_threshold  => integer(round(g_comp_threshold_dbfs / (20.0 * log10(2.0)) * 1024.0)),
             g_default_comp_slope      => minimum(65535, integer(round((1.0 - 1.0 / g_comp_ratio) * 65536.0))),
             g_default_comp_makeup     => integer(round(g_comp_makeup_db / (20.0 * log10(2.0)) * 1024.0)),
-            g_default_comp_attack     => g_comp_attack_shift
+            g_default_comp_attack     => g_comp_attack_shift,
+            g_default_tone_cutoff     => g_tone_cutoff_row
         )
         port map (
             clk                 => s_clk,
@@ -901,7 +905,8 @@ begin
             comp_attack         => s_comp_attack,
             comp_gain_reduction => s_comp_gain_reduction,
             capture_ready       => s_capture_ready,
-            capture_start       => s_capture_start
+            capture_start       => s_capture_start,
+            tone_cutoff_row     => s_tone_cutoff_row
         );
 
     -- Reset synchroniser: two flip-flops on s_clk.

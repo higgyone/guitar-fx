@@ -679,6 +679,22 @@ Send a byte only when `tx_full` = '0' **and** `s_tx_valid` = '0': the queue
 stores a byte one clock after the decoder sends it, so `tx_full` is one
 clock late, and sending on every clock would drop a byte at the last slot.
 
+### v11: tone cutoff (2027-01-01, simulated only)
+
+`g_version` = 11.
+
+| Reg | Access | What | Value | Output | Default |
+|-----|--------|------|-------|--------|---------|
+| 0x1D | R/W | tone cutoff | a row of `tone_stage`'s table, 0 .. 63: 500 Hz x 16^(row / 63) | `natural range 0 to 63`; 64 and above send 63 | 41 (3038 Hz) |
+
+- Hz to row: round(63 x log16(Hz / 500)).
+- The filter walks to a new row, one every 4 samples (5 ms from end to end),
+  because a jump clicks (`model/tone_table_model.py`).
+- The register keeps what was written, as the delay time and the attack do.
+- A v10 pedal answers 0x1D with NAK; its cutoff is fixed at 3000 Hz.
+- **Checked by** `ctrl_regs_tb`, `tone_stage_tb` and `top_tb` mode 4 (the
+  cutoff moved over the UART, and put back by the button), in xsim.
+
 ### Reading registers (user request, 2026-11-17)
 
 Bit 7 of byte 1 = read. Still 3 bytes (value bytes ignored), so byte

@@ -80,6 +80,10 @@
 --            gives capture_ready in bit 0
 --   0x1C R   the captured samples: cmd_decoder sends them itself; here it is
 --            only marked as a register that can be read
+--   0x1D R/W tone cutoff, a row of tone_stage's table, 0 .. 63: 500 Hz * 16
+--            ** (row / 63), so 0 = 500 Hz, 41 = 3038 Hz, 63 = 8 kHz
+--            -> tone_cutoff_row = value, 64 and above give 63 (the register
+--               keeps what was written)
 --   0x7F R   version (g_version)
 -- Padding with zeros at the bottom adds fraction bits: same value, the sign
 -- bit stays on top. Any other register: not valid (cmd_decoder replies NAK);
@@ -131,7 +135,8 @@ entity ctrl_regs is
         g_default_comp_slope     : natural := 49152; -- Q0.16: 4:1
         g_default_comp_makeup    : natural := 1020;  -- log2 units x 1024: +6 dB
         g_default_comp_attack    : natural := 8;     -- attack shift, 4 .. 8: 5.3 ms
-        g_version                : natural := 10     -- read back at 0x7F (10: sample capture, 0x1B and 0x1C)
+        g_default_tone_cutoff    : natural := 41;    -- table row, 0 .. 63: 3038 Hz
+        g_version                : natural := 11     -- read back at 0x7F (11: tone cutoff, 0x1D)
     );
     port (
         clk   : in    std_logic; -- s_clk, 98.305 MHz
@@ -188,7 +193,9 @@ entity ctrl_regs is
         comp_gain_reduction : in    unsigned(15 downto 0); -- from compressor: read at 0x19
 
         capture_ready : in    std_logic; -- from sample_capture: '1' when the whole block is stored
-        capture_start : out   std_logic  -- to sample_capture: one-clock pulse, capture a block now
+        capture_start : out   std_logic; -- to sample_capture: one-clock pulse, capture a block now
+
+        tone_cutoff_row : out   natural range 0 to 63 -- to tone_stage: which cutoff, 0 = 500 Hz, 63 = 8 kHz
     );
 end entity ctrl_regs;
 
@@ -224,10 +231,14 @@ architecture rtl of ctrl_regs is
     constant c_reg_comp_attack     : natural := 16#1A#;
     constant c_reg_capture         : natural := 16#1B#; -- write: start a capture; read: is it ready
     constant c_reg_samples         : natural := 16#1C#; -- read only: sent by cmd_decoder
+    constant c_reg_tone_cutoff     : natural := 16#1D#;
     constant c_reg_version         : natural := 16#7F#; -- read only
 
-    -- Stored registers 0x00 .. 0x0D, 0x11 .. 0x18 and 0x1A (16 bits each, as the
-    -- PC sends them), starting at the defaults (power-up; reset sets them
+    -- The last row of tone_stage's table of cutoffs (its c_rows - 1).
+    constant c_last_tone_row : natural := 63;
+
+    -- Stored registers 0x00 .. 0x0D, 0x11 .. 0x18, 0x1A and 0x1D (16 bits each,
+    -- as the PC sends them), starting at the defaults (power-up; reset sets them
     -- again).
     signal s_reg_ctrl            : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_ctrl, 16));
     signal s_reg_out_gain        : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_out_gain, 16));
@@ -253,6 +264,7 @@ architecture rtl of ctrl_regs is
     signal s_reg_comp_slope     : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_comp_slope, 16));
     signal s_reg_comp_makeup    : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_comp_makeup, 16));
     signal s_reg_comp_attack    : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_comp_attack, 16));
+    signal s_reg_tone_cutoff    : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_tone_cutoff, 16));
 
     signal s_addr       : natural range 0 to 127;        -- register number: reg_addr bits 6..0
     signal s_pc_control : std_logic;                     -- register 0x00 bit 7
@@ -298,6 +310,7 @@ begin
                 s_reg_comp_slope      <= std_logic_vector(to_unsigned(g_default_comp_slope, 16));
                 s_reg_comp_makeup     <= std_logic_vector(to_unsigned(g_default_comp_makeup, 16));
                 s_reg_comp_attack     <= std_logic_vector(to_unsigned(g_default_comp_attack, 16));
+                s_reg_tone_cutoff     <= std_logic_vector(to_unsigned(g_default_tone_cutoff, 16));
             elsif (reg_write = '1') then
 
                 case s_addr is
@@ -397,6 +410,10 @@ begin
                     when c_reg_capture =>
 
                         s_capture_start <= reg_data(0);
+
+                    when c_reg_tone_cutoff =>
+
+                        s_reg_tone_cutoff <= reg_data;
 
                     when others =>
 
@@ -579,6 +596,12 @@ begin
 
                 reg_addr_valid <= '1';
 
+            when c_reg_tone_cutoff =>
+
+                reg_rdata         <= s_reg_tone_cutoff;
+                reg_addr_valid    <= '1';
+                reg_addr_writable <= '1';
+
             when c_reg_version =>                                                             -- version: read only
 
                 reg_rdata      <= std_logic_vector(to_unsigned(g_version, 16));
@@ -657,6 +680,12 @@ begin
     -- than drop the bit and wrap to a short delay.
     delay_samples <= (others => '1') when s_reg_delay(15) = '1' else
                      unsigned(s_reg_delay(14 downto 0));
+
+    -- Row limit: the register is 16 bits, but the table stops at
+    -- c_last_tone_row. Compares all 16 bits: 64 (low 6 bits = 0) must give the
+    -- last row, not row 0.
+    tone_cutoff_row <= to_integer(unsigned(s_reg_tone_cutoff(5 downto 0))) when unsigned(s_reg_tone_cutoff) <= c_last_tone_row else
+                       c_last_tone_row;
 
     capture_start <= s_capture_start;
 

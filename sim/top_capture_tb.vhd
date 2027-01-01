@@ -8,7 +8,7 @@
 -- gain is 0.5, so a capture taken after the gain by mistake fails.
 --
 -- Checks:
---   1. Version 10; before any start, "ready" (0x1B) reads 0.
+--   1. Version 11; before any start, "ready" (0x1B) reads 0.
 --   2. Start: ACK. Ready still reads 0 straight after, and is 1 only once
 --      4096 samples have gone by.
 --   3. All 16 pieces: ACK + 256 samples each, 513 bytes, none lost, while the
@@ -242,10 +242,10 @@ begin
 
         -- 1. Before any start.
         read_reg(x"7F");
-        check_value("version", x"000A");
+        check_value("version", x"000B");
         read_reg(x"1B");
         check_value("ready before a start", x"0000");
-        report "1 version 10, not ready: ok"
+        report "1 version 11, not ready: ok"
             severity note;
 
         -- 2. Start, then ask until it is ready.

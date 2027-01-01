@@ -34,8 +34,10 @@ every session (either PC); update it at the end.**
     2027-01-01); `tone_stage_tb` updated (Claude): moving cutoff, rows 0, 41
     and 63, six broken copies caught. The old fixed
     constants and `g_cutoff_hz` are gone; top's `g_tone_cutoff_row` (41)
-    feeds `cutoff_row` until the register does.
-  - [ ] Register 0x1D and the wiring in top (user).
+    is the power-up row.
+  - [x] Register 0x1D (the row, 64 and above give 63) and the wiring in top
+    (user; the repetitive lines Claude), version 11. Simulated only:
+    `top_tb` mode 4 moves the cutoff over the UART.
   - [ ] `fx.py`, the fake pedal and the web page's slider (Claude).
   - [ ] Build, then by ear.
 - [ ] **A guide to the settings (added 2027-01-01, user's request;

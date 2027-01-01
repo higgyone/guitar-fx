@@ -163,14 +163,16 @@
 --      So each path is exercised through the real chain.
 --   7. UART commands (g_uart_clks_per_bit 16), through uart, cmd_decoder
 --      and ctrl_regs: soon after lock the PC model sends, back-to-back:
---      read version (0xFF) -> ACK 0x00 0x0A; read live state (0x90) -> ACK
+--      read version (0xFF) -> ACK 0x00 0x0B; read live state (0x90) -> ACK
 --      + SW3 in bit 8, the effects and switches in bits 0..6 (effects =
 --      switches, since the PC has not taken control); read an unknown
 --      register (0xC0) -> NAK; read tremolo depth (0x84) -> ACK 0x40 0x00
 --      (top's 0.5 x 2**15); read tremolo rate (0x85) -> ACK 0xCC 0xCD
 --      (top's 150 Hz x 2**32 / 48 kHz / 256 = 52 428.8, rounded); write
 --      tremolo depth 0 (0x04) -> ACK. The depth only matters with the
---      tremolo on (mode 3). Modes 5 and up only: then write control
+--      tremolo on (mode 3). Mode 4 only: then write tone cutoff row 33
+--      (0x1D) -> ACK; the filter walks there from row 30, and the button
+--      puts it back. Modes 5 and up only: then write control
 --      (0x00) -> ACK: 0x0090 turns the delay on (5), 0x00A0 the mod delay
 --      (6), 0x00C0 the reverb (7), 0x0180 the gate (8), 0x0181 the gate
 --      + hard clip (9), 0x0183 the gate + soft clip (10), 0x0280 the
@@ -208,60 +210,60 @@ architecture sim of top_tb is
 
     constant c_clk100_period : time    := 10 ns;
     constant c_adc_dly       : time    := 20 ns;
-    constant c_mute          : natural := 6;                                         -- g_mute_samples for the test
-    constant c_ramp_bits     : natural := 2;                                         -- ramp = 4 samples
-    constant c_gain          : integer := 2 ** 15;                                   -- output gain 1.0 (Q3.15)
-    constant c_settle        : natural := c_mute + 2 ** c_ramp_bits + 4;             -- frames to reach pass-through
-    constant c_press_at      : natural := 30;                                        -- frame where the button is pressed
-    constant c_frames        : natural := 60;                                        -- frames to run
-    constant c_drive         : integer := 2 ** 16;                                   -- drive x2.0 (Q3.15)
-    constant c_threshold     : integer := 2 ** 20;                                   -- clip at 0.125 (Q0.23)
-    constant c_soft_drive    : real    := 3.0;                                       -- soft clip k
-    constant c_trem_rate     : real    := 150.0;                                     -- tremolo LFO, Hz (320 frames per cycle)
-    constant c_trem_depth    : real    := 0.5;                                       -- tremolo depth
-    constant c_tone_row      : natural := 30;                                        -- tone filter cutoff: a row of its table (not top's default, so a missed connection shows)
-    constant c_tone_cutoff   : real    := 500.0 * 16.0 ** (real(c_tone_row) / 63.0); -- the same in Hz: 1872
-    constant c_tone_q        : real    := 0.707;                                     -- tone filter Q
-    constant c_no_frame      : integer := integer'low;                               -- "no filter input in this frame"
-    constant c_uart_clks     : natural := 16;                                        -- g_uart_clks_per_bit for the test
-    constant c_uart_bit      : time    := c_uart_clks * 10.172 ns;                   -- one UART bit at s_clk 98.305 MHz
-    constant c_delay_ms      : real    := 5.0 / 48.0;                                -- delay time, ms: 5 samples
-    constant c_delay_d       : natural := 5;                                         -- the same in samples, for the model
-    constant c_delay_fb      : real    := 0.75;                                      -- delay feedback
-    constant c_delay_mix     : real    := 0.25;                                      -- delay mix (not 0.5: a swapped dry / echo gain shows)
-    constant c_delay_fb_q    : integer := 24576;                                     -- 0.75 in Q.15
-    constant c_delay_mix_q   : integer := 8192;                                      -- 0.25 in Q.15
-    constant c_mod_rate      : real    := 150.0;                                     -- mod delay LFO, Hz (320 frames per cycle)
-    constant c_mod_base_ms   : real    := 2.5 / 48.0;                                -- mod delay base, ms: 2.5 samples
-    constant c_mod_depth_ms  : real    := 16.0 / 48.0;                               -- mod delay depth, ms: 16 samples
-    constant c_mod_fb        : real    := 0.5;                                       -- mod delay feedback
-    constant c_mod_mix       : real    := 0.375;                                     -- mod delay mix (not 0.5: a swapped dry / wet gain shows)
-    constant c_mod_base_q    : natural := 80;                                        -- 2.5 samples in UQ11.5, for the model
-    constant c_mod_depth_q   : natural := 512;                                       -- 16 samples in UQ11.5
-    constant c_mod_step      : natural := 52429 * 256;                               -- 150 Hz: register 52 429 (as the tremolo's) x 256
-    constant c_mod_fb_q      : integer := 16384;                                     -- 0.5 in Q.15
-    constant c_mod_mix_q     : integer := 12288;                                     -- 0.375 in Q.15
-    constant c_reverb_fb     : real    := 0.84;                                      -- reverb feedback (room size)
-    constant c_reverb_damp   : real    := 0.2;                                       -- reverb damping
-    constant c_reverb_mix    : real    := 0.25;                                      -- reverb mix
-    constant c_reverb_fb_q   : integer := 27525;                                     -- 0.84 in Q.15
-    constant c_reverb_damp_q : integer := 6554;                                      -- 0.2 in Q.15
-    constant c_reverb_mix_q  : integer := 8192;                                      -- 0.25 in Q.15
-    constant c_gate_dbfs     : real    := -40.0;                                     -- gate open level, dBFS (not the default -60: a missed conversion shows)
-    constant c_gate_fade_ms  : real    := 10.0;                                      -- gate fade, ms (not the default 48.8)
-    constant c_gate_th_q     : integer := 20972;                                     -- 10 ** (-40 / 20) x 2**23 / 4 = 20971.5, rounded
-    constant c_gate_fade_q   : integer := 68;                                        -- 32768 / (10 ms x 48) = 68.3, rounded
-    constant c_gate_attack   : natural := 6;                                         -- noise_gate's design values (model/noise_gate_model.py)
+    constant c_mute          : natural := 6;                             -- g_mute_samples for the test
+    constant c_ramp_bits     : natural := 2;                             -- ramp = 4 samples
+    constant c_gain          : integer := 2 ** 15;                       -- output gain 1.0 (Q3.15)
+    constant c_settle        : natural := c_mute + 2 ** c_ramp_bits + 4; -- frames to reach pass-through
+    constant c_press_at      : natural := 30;                            -- frame where the button is pressed
+    constant c_frames        : natural := 60;                            -- frames to run
+    constant c_drive         : integer := 2 ** 16;                       -- drive x2.0 (Q3.15)
+    constant c_threshold     : integer := 2 ** 20;                       -- clip at 0.125 (Q0.23)
+    constant c_soft_drive    : real    := 3.0;                           -- soft clip k
+    constant c_trem_rate     : real    := 150.0;                         -- tremolo LFO, Hz (320 frames per cycle)
+    constant c_trem_depth    : real    := 0.5;                           -- tremolo depth
+    constant c_tone_row      : natural := 30;                            -- tone filter cutoff at power-up: a row of its table (not top's default, so a missed connection shows)
+    constant c_tone_row_pc   : natural := 33;                            -- mode 4: the row the PC then asks for
+    constant c_tone_q        : real    := 0.707;                         -- tone filter Q
+    constant c_no_frame      : integer := integer'low;                   -- "no filter input in this frame"
+    constant c_uart_clks     : natural := 16;                            -- g_uart_clks_per_bit for the test
+    constant c_uart_bit      : time    := c_uart_clks * 10.172 ns;       -- one UART bit at s_clk 98.305 MHz
+    constant c_delay_ms      : real    := 5.0 / 48.0;                    -- delay time, ms: 5 samples
+    constant c_delay_d       : natural := 5;                             -- the same in samples, for the model
+    constant c_delay_fb      : real    := 0.75;                          -- delay feedback
+    constant c_delay_mix     : real    := 0.25;                          -- delay mix (not 0.5: a swapped dry / echo gain shows)
+    constant c_delay_fb_q    : integer := 24576;                         -- 0.75 in Q.15
+    constant c_delay_mix_q   : integer := 8192;                          -- 0.25 in Q.15
+    constant c_mod_rate      : real    := 150.0;                         -- mod delay LFO, Hz (320 frames per cycle)
+    constant c_mod_base_ms   : real    := 2.5 / 48.0;                    -- mod delay base, ms: 2.5 samples
+    constant c_mod_depth_ms  : real    := 16.0 / 48.0;                   -- mod delay depth, ms: 16 samples
+    constant c_mod_fb        : real    := 0.5;                           -- mod delay feedback
+    constant c_mod_mix       : real    := 0.375;                         -- mod delay mix (not 0.5: a swapped dry / wet gain shows)
+    constant c_mod_base_q    : natural := 80;                            -- 2.5 samples in UQ11.5, for the model
+    constant c_mod_depth_q   : natural := 512;                           -- 16 samples in UQ11.5
+    constant c_mod_step      : natural := 52429 * 256;                   -- 150 Hz: register 52 429 (as the tremolo's) x 256
+    constant c_mod_fb_q      : integer := 16384;                         -- 0.5 in Q.15
+    constant c_mod_mix_q     : integer := 12288;                         -- 0.375 in Q.15
+    constant c_reverb_fb     : real    := 0.84;                          -- reverb feedback (room size)
+    constant c_reverb_damp   : real    := 0.2;                           -- reverb damping
+    constant c_reverb_mix    : real    := 0.25;                          -- reverb mix
+    constant c_reverb_fb_q   : integer := 27525;                         -- 0.84 in Q.15
+    constant c_reverb_damp_q : integer := 6554;                          -- 0.2 in Q.15
+    constant c_reverb_mix_q  : integer := 8192;                          -- 0.25 in Q.15
+    constant c_gate_dbfs     : real    := -40.0;                         -- gate open level, dBFS (not the default -60: a missed conversion shows)
+    constant c_gate_fade_ms  : real    := 10.0;                          -- gate fade, ms (not the default 48.8)
+    constant c_gate_th_q     : integer := 20972;                         -- 10 ** (-40 / 20) x 2**23 / 4 = 20971.5, rounded
+    constant c_gate_fade_q   : integer := 68;                            -- 32768 / (10 ms x 48) = 68.3, rounded
+    constant c_gate_attack   : natural := 6;                             -- noise_gate's design values (model/noise_gate_model.py)
     constant c_gate_release  : natural := 10;
     constant c_gate_hold     : natural := 2400;
     constant c_gate_up       : natural := 512;
-    constant c_comp_th_dbfs  : real    := -40.0;                                     -- compressor threshold, dBFS (not the default -24.5)
-    constant c_comp_ratio    : real    := 8.0;                                       -- compressor ratio (not the default 4.1)
-    constant c_comp_mk_db    : real    := 3.0;                                       -- compressor make-up, dB (not the default 6.9)
-    constant c_comp_th_q     : integer := -6803;                                     -- -40 / 6.0206 x 1024 = -6803.3, rounded (threshold_reg)
-    constant c_comp_slope_q  : integer := 57344;                                     -- (1 - 1/8) x 65536 (slope_reg)
-    constant c_comp_mk_q     : integer := 510;                                       -- 3 / 6.0206 x 1024 = 510.2, rounded (makeup_reg)
-    constant c_comp_attack   : natural := 5;                                         -- compressor attack shift, 0.67 ms (not top's default 6, nor ctrl_regs' 8)
+    constant c_comp_th_dbfs  : real    := -40.0;                         -- compressor threshold, dBFS (not the default -24.5)
+    constant c_comp_ratio    : real    := 8.0;                           -- compressor ratio (not the default 4.1)
+    constant c_comp_mk_db    : real    := 3.0;                           -- compressor make-up, dB (not the default 6.9)
+    constant c_comp_th_q     : integer := -6803;                         -- -40 / 6.0206 x 1024 = -6803.3, rounded (threshold_reg)
+    constant c_comp_slope_q  : integer := 57344;                         -- (1 - 1/8) x 65536 (slope_reg)
+    constant c_comp_mk_q     : integer := 510;                           -- 3 / 6.0206 x 1024 = 510.2, rounded (makeup_reg)
+    constant c_comp_attack   : natural := 5;                             -- compressor attack shift, 0.67 ms (not top's default 6, nor ctrl_regs' 8)
 
     -- The reverb's comb and all-pass lengths (reverb_stage's constants).
 
@@ -390,10 +392,12 @@ architecture sim of top_tb is
     -- maths, for tone_model.
 
     function tone_coeff (
-        name : string
+        name : string;
+        row  : natural
     ) return signed is
 
-        constant w0    : real := 2.0 * MATH_PI * c_tone_cutoff / 48000.0;
+        constant hz    : real := 500.0 * 16.0 ** (real(row) / 63.0); -- 500 Hz .. 8 kHz
+        constant w0    : real := 2.0 * MATH_PI * hz / 48000.0;
         constant alpha : real := sin(w0) / (2.0 * c_tone_q);
         variable v     : real;
 
@@ -564,7 +568,9 @@ architecture sim of top_tb is
     -- and the model's filtered value (c_no_frame: none entered).
     signal tone_in        : t_sent  := (others => c_no_frame);
     signal tone_out       : t_sent  := (others => c_no_frame);
-    signal n_tone_checked : natural := 0; -- filter outputs checked in place
+    signal n_tone_checked : natural := 0;     -- filter outputs checked in place
+    signal tone_row_moved : boolean := false; -- the filter has reached the row the PC asked for
+    signal tone_row_now   : natural := 0;     -- the row in use now
 
     -- Mode 5: the same for the delay.
     signal delay_in        : t_sent  := (others => c_no_frame);
@@ -700,7 +706,7 @@ begin
     begin
 
         wait until led_locked = '1';
-        wait for 5 us;                           -- s_reset released after lock
+        wait for 5 us;                                                  -- s_reset released after lock
 
         -- Every mode: the same commands.
         for n in c_uart_cmds'range loop
@@ -709,10 +715,17 @@ begin
 
         end loop;
 
+        -- Mode 4: then move the tone filter's cutoff.
+        if (g_mode = 4) then
+            send_byte(x"1D");                                           -- write register 0x1D
+            send_byte(x"00");
+            send_byte(std_logic_vector(to_unsigned(c_tone_row_pc, 8)));
+        end if;
+
         -- Modes 5 and up: then turn the mode's effect on.
         if (g_mode >= 5) then
             control := control_for_mode(g_mode);
-            send_byte(x"00");                    -- write register 0x00
+            send_byte(x"00");                                           -- write register 0x00
             send_byte(control(15 downto 8));
             send_byte(control(7 downto 0));
         end if;
@@ -748,7 +761,7 @@ begin
         (
             x"06",
             x"00",
-            x"0A",                                                                                -- version: ACK, 10
+            x"0B",                                                                                -- version: ACK, 11
             x"06",
             "0000000" & tone_sw,
             live,                                                                                 -- live: ACK, value
@@ -765,7 +778,7 @@ begin
 
         for n in expect'range loop
 
-            exit when n = 14 and g_mode < 5;
+            exit when n = 14 and g_mode < 4;
 
             wait until uart_rxd_out = '0';                                                        -- start bit
             wait for c_uart_bit / 2;
@@ -818,12 +831,10 @@ begin
         alias f_in_vld  is << signal .top_tb.dut.s_mod_sample_valid : std_logic >>;
         alias f_out     is << signal .top_tb.dut.s_lowpass_sample : signed(23 downto 0) >>;
         alias f_out_vld is << signal .top_tb.dut.s_lowpass_sample_valid : std_logic >>;
+        alias row_asked is << signal .top_tb.dut.s_tone_cutoff_row : natural range 0 to 63 >>;
 
-        constant b0 : signed(17 downto 0) := tone_coeff("b0");
-        constant b1 : signed(17 downto 0) := tone_coeff("b1");
-        constant b2 : signed(17 downto 0) := tone_coeff("b2");
-        constant a1 : signed(17 downto 0) := tone_coeff("a1");
-        constant a2 : signed(17 downto 0) := tone_coeff("a2");
+        variable row   : natural := c_tone_row;            -- the row in use
+        variable count : natural := 0;                     -- samples since the last step
 
         variable x1        : signed(23 downto 0) := (others => '0');
         variable x2        : signed(23 downto 0) := (others => '0');
@@ -867,9 +878,12 @@ begin
                 y1      := (others => '0');
                 y2      := (others => '0');
                 pending := false;
+                row     := row_asked;
+                count   := 0;
             elsif (f_in_vld = '1') then
-                acc := resize(b0 * f_in, 45) + resize(b1 * x1, 45) + resize(b2 * x2, 45)
-                       - resize(a1 * y1, 45) - resize(a2 * y2, 45);
+                acc := resize(tone_coeff("b0", row) * f_in, 45) + resize(tone_coeff("b1", row) * x1, 45)
+                       + resize(tone_coeff("b2", row) * x2, 45) - resize(tone_coeff("a1", row) * y1, 45)
+                       - resize(tone_coeff("a2", row) * y2, 45);
                 r   := shift_right(acc + 2 ** 15, 16);
                 if (r > 2 ** 23 - 1) then
                     y := to_signed(2 ** 23 - 1, 24);
@@ -888,6 +902,21 @@ begin
                     tone_in(adc_frame)  <= to_integer(f_in);
                     tone_out(adc_frame) <= to_integer(y);
                 end if;
+
+                -- Every 4th sample: one row nearer the one asked for.
+                count := count + 1;
+                if (count = 4) then
+                    count := 0;
+                    if (row < row_asked) then
+                        row := row + 1;
+                    elsif (row > row_asked) then
+                        row := row - 1;
+                    end if;
+                end if;
+                if (row = c_tone_row_pc) then
+                    tone_row_moved <= true;
+                end if;
+                tone_row_now <= row;
             end if;
 
         end loop;
@@ -2143,6 +2172,14 @@ begin
                 assert n_filt > c_frames / 2 and n_tone_checked > c_frames - 10
                     report "tone coverage: " & integer'image(n_filt) & " frames changed by the filter, "
                            & integer'image(n_tone_checked) & " filter outputs checked"
+                    severity failure;
+                -- The PC's write moved the cutoff, and the button put it back.
+                assert tone_row_moved
+                    report "tone cutoff: never reached row " & integer'image(c_tone_row_pc) & ", which the PC asked for"
+                    severity failure;
+                assert tone_row_now = c_tone_row
+                    report "tone cutoff: at row " & integer'image(tone_row_now) & " after the button, expected "
+                           & integer'image(c_tone_row)
                     severity failure;
                 report "TONE run: " & integer'image(n_pass) & " frames exact at the DAC, in "
                        & integer'image(runs) & " stretches; " & integer'image(n_filt)
