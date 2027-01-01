@@ -44,8 +44,13 @@ every session (either PC); update it at the end.**
     ns** (version 10: +0.340), WHS +0.024. Worst path: noise gate output
     gain to the delay's dry mix gain. The worst through `tone_filter` has
     2.824 ns. 4256 LUTs, 52 DSPs, block RAM unchanged.
-  - [ ] Program version 11, then by ear. **The board still has version 10**,
-    where the web page's cutoff slider does nothing.
+  - [x] **Version 11 is in the flash** (2027-01-01): the board answers as 11,
+    and 0x1D takes 500, 1502, 8000 and 3038 Hz and reads each one back.
+  - [x] Measured on the board (2027-01-01): a test sound in, captured before
+    the output gain, at five cutoffs. Within 0.22 dB of the table down to
+    -30 dB. Cutoffs held still, so clicks while moving aren't tested.
+    ![measured](img/tone_real.png)
+  - [ ] By ear: the cutoff slider with the guitar.
 - [ ] **A guide to the settings (added 2027-01-01, user's request;
   Claude).** A document that talks through each effect's settings: what each
   one does to the sound, in plain words, with graphs. Use the ones in
