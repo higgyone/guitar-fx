@@ -691,6 +691,10 @@ clock late, and sending on every clock would drop a byte at the last slot.
 - The filter walks to a new row, one every 4 samples (5 ms from end to end),
   because a jump clicks (`model/tone_table_model.py`).
 - The register keeps what was written, as the delay time and the attack do.
+- **fx.py:** `write tone_cutoff 1500` sends the nearest row (25) and reads
+  back 1502 Hz. Below about 489 or above about 8178 Hz is refused.
+- **Web app:** a slider on the Tone card, 64 stops, one per row. Presets
+  save it; one saved before v11 leaves it as it was.
 - A v10 pedal answers 0x1D with NAK; its cutoff is fixed at 3000 Hz.
 - **Checked by** `ctrl_regs_tb`, `tone_stage_tb` and `top_tb` mode 4 (the
   cutoff moved over the UART, and put back by the button), in xsim.

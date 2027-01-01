@@ -405,6 +405,7 @@ def test_defaults_match_top() -> None:
     expected["drive_gain"] = round(top_generic(text, "g_drive_gain")) >> 2
     expected["threshold"] = round(top_generic(text, "g_threshold")) >> 7  # Q0.23 -> Q0.16
     expected["comp_attack"] = round(top_generic(text, "g_comp_attack_shift"))
+    expected["tone_cutoff"] = round(top_generic(text, "g_tone_cutoff_row"))
     assert set(fx.DEFAULTS) == set(fx.SETTINGS)
     raws = {name: fx.to_raw(fx.REGISTERS[name].fmt, text) for name, text in fx.DEFAULTS.items()}
     assert raws == expected

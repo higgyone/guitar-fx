@@ -116,12 +116,14 @@ const EFFECTS = [
         title: "Tone",
         controlBit: "tone",
         liveBit: "tone_on",
-        settings: [],
+        settings: ["tone_cutoff"],
         help: {
-            about:
-                "Cuts the treble above 3 kHz, like a guitar's tone knob turned down: tames the " +
-                "fizz of the distortion. Fixed, so no settings.",
-            settings: {},
+            about: "Cuts the treble, like a guitar's tone knob turned down: tames the fizz of the distortion.",
+            settings: {
+                tone_cutoff:
+                    "Where the treble starts to drop. Lower: darker; higher: brighter. " +
+                    "About 3000 Hz takes the edge off a distortion.",
+            },
         },
     },
     {
@@ -225,8 +227,9 @@ const TOKEN_KEY = "guitar-fx-token";
 // Each setting's slider range, unit and decimal places, from GET
 // /api/registers (filled in by loadRegisters before the cards are built):
 // {name: {slider, unit, decimals}}. slider is {min, max, step}, in the unit;
-// a setting that only takes a few values also has stops: [values].
+// a setting that only takes certain values also has stops: [values].
 const REGISTERS = {};
+const MOST_MARKS = 10; // a slider with more stops than this has no mark under each
 
 // Per setting: is a PUT on its way, and the newest value waiting to go
 // after it. A slider fires dozens of "input" events a second; sending one at
@@ -472,7 +475,7 @@ function makeSetting(name) {
     slider.type = "range";
     slider.id = `slider-${name}`;
     if (info.slider.stops) {
-        // Only a few values: the slider's own value is the stop's number, 0, 1, ...
+        // Only certain values: the slider's own value is the stop's number, 0, 1, ...
         slider.min = 0;
         slider.max = info.slider.stops.length - 1;
         slider.step = 1;
@@ -514,7 +517,12 @@ function makeSetting(name) {
         }
     });
 
-    row.appendChild(info.slider.stops ? withDetents(name, slider) : slider);
+    const stops = info.slider.stops;
+    if (stops && stops.length <= MOST_MARKS) {
+        row.appendChild(withDetents(name, slider));
+    } else {
+        row.appendChild(slider); // no stops, or too many to mark each one
+    }
     row.appendChild(withUnit(box, info.unit));
     block.appendChild(row);
     block.appendChild(makeErrorLine(name));

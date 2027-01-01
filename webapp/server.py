@@ -111,6 +111,7 @@ SLIDERS = {
     "threshold": (0.0, 0.99, 0.001),  # just under 1.0
     "tremolo_depth": (0.0, 1.0, 0.01),
     "tremolo_rate": (0.1, 20.0, 0.05),  # Hz; the register goes to ~187 Hz, past any tremolo
+    "tone_cutoff": (500.0, 8000.0, 1.0),  # Hz; 64 settings: see SLIDER_STOPS
     "mod_rate": (0.05, 5.0, 0.01),  # Hz: chorus sweeps are slow
     "mod_base": (0.0, 30.0, 0.05),  # ms: flanger under ~5, chorus ~10 .. 30
     "mod_depth": (0.0, 10.0, 0.05),  # ms of sweep above the base
@@ -124,7 +125,7 @@ SLIDERS = {
     "reverb_mix": (0.0, 1.0, 0.01),
 }
 
-# Settings that can only take a few values: the page's slider moves from one
+# Settings that can only take certain values: the page's slider moves from one
 # stop to the next, evenly spaced, instead of through min .. max in steps.
 # In the setting's unit, as shown, lowest first; the first and last are the
 # SLIDERS ends (a test checks it).
@@ -133,6 +134,12 @@ SLIDER_STOPS = {
     "comp_attack": [
         round(fx.comp_attack_to_ms(shift), fx.FORMATS["comp_ms"].decimals)
         for shift in range(fx.COMP_ATTACK_MIN, fx.COMP_ATTACK_MAX + 1)
+    ],
+    # 500, 522, 546 .. 7656, 8000 Hz: one stop for each row of the FPGA's
+    # table, so each step of the slider sounds the same size
+    "tone_cutoff": [
+        round(fx.tone_row_to_hz(row), fx.FORMATS["tone_hz"].decimals)
+        for row in range(fx.TONE_LAST_ROW + 1)
     ],
 }
 

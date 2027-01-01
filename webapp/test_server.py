@@ -343,14 +343,14 @@ def test_status_lists_every_setting_in_signal_order() -> None:
     """Every setting is there, in the server's signal order (the page relies on it)."""
     settings = client.get("/api/status").json()["settings"]
     assert list(settings) == server.fx.SETTINGS
-    assert len(settings) == 22
+    assert len(settings) == 23
     assert list(settings)[:2] == ["gate_threshold", "gate_fade"]  # the hum notch has none
     compressor = ["comp_threshold", "comp_ratio", "comp_makeup", "comp_attack"]
     assert list(settings)[2:6] == compressor  # then this
 
 
 def test_status_takes_the_lock_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """All 26 of status's reads (version, live, control, 22 settings, a meter): one lock."""
+    """All 27 of status's reads (version, live, control, 23 settings, a meter): one lock."""
     lock = CountingLock()
     monkeypatch.setattr(server, "port_lock", lock)
     assert client.get("/api/status").status_code == 200
@@ -553,6 +553,38 @@ def test_compressor_attack_takes_the_nearest_setting(fake: FakeFpga) -> None:
     for bad in ("0", "0.2", "8"):
         assert client.put("/api/registers/comp_attack", json={"value": bad}).status_code == 400
     assert fake.regs[0x1A] == 7
+
+
+def test_tone_cutoff_takes_the_nearest_row(fake: FakeFpga) -> None:
+    """The cutoff goes out in Hz and is stored as a row 0 .. 63, the nearest one."""
+    cutoff = client.get("/api/status").json()["settings"]["tone_cutoff"]
+    assert cutoff == {"value": 3038, "unit": "Hz", "text": "3038 Hz", "raw": 41}
+    reply = client.put("/api/registers/tone_cutoff", json={"value": "1500"})
+    assert reply.status_code == 200
+    assert reply.json()["text"] == "1502 Hz"  # what the board holds, not what was typed
+    assert fake.regs[0x1D] == 25
+    for bad in ("0", "400", "9000"):
+        assert client.put("/api/registers/tone_cutoff", json={"value": bad}).status_code == 400
+    assert fake.regs[0x1D] == 25
+
+
+def test_tone_cutoff_slider_has_a_stop_for_every_row() -> None:
+    """64 stops, and each one's text converts back to its own row."""
+    registers = {r["name"]: r for r in client.get("/api/registers").json()}
+    stops = registers["tone_cutoff"]["slider"]["stops"]
+    assert [server.fx.to_raw("tone_hz", str(stop)) for stop in stops] == list(range(64))
+
+
+def test_version_10_board_has_no_tone_cutoff(fake: FakeFpga) -> None:
+    """A version 10 board (no 0x1D): the cutoff is null, the tone switch still works."""
+    fake.version = 10
+    del fake.regs[0x1D]
+    client.put("/api/control/pc_control", json={"on": True})
+    client.put("/api/control/tone", json={"on": True})
+    status = client.get("/api/status").json()
+    assert status["settings"]["tone_cutoff"] is None
+    assert status["live"]["tone_on"] is True
+    assert status["version_ok"] is False
 
 
 def test_version_7_board_has_no_attack(fake: FakeFpga) -> None:

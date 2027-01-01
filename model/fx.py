@@ -21,6 +21,8 @@ Usage (repo root):
     .venv\Scripts\python model\fx.py write comp_threshold -30
     .venv\Scripts\python model\fx.py write comp_ratio 6
     .venv\Scripts\python model\fx.py write comp_attack 1.3
+    .venv\Scripts\python model\fx.py write tone_cutoff 1500
+    .venv\Scripts\python model\fx.py write control 0x88   (PC control, tone filter on)
     .venv\Scripts\python model\fx.py write control 0x280  (PC control, compressor on)
     .venv\Scripts\python model\fx.py write control 0x480  (PC control, hum notch on)
     .venv\Scripts\python model\fx.py read comp_reduction   (the gain reduction now, dB)
@@ -35,8 +37,8 @@ registers): conversions user-written, the rest by Claude. Stage 3 (delay
 registers) and stage 4 (mod delay registers): the same split. Stage 5
 (reverb registers): all by Claude (the user asked). Stage 6 (noise gate
 registers): conversions user-written, the rest by Claude. Stage 7
-(compressor registers), stage 8 (compressor attack) and stage 9 (hum notch
-bits): all by Claude (the user asked). No arguments: self-test.
+(compressor registers), stage 8 (compressor attack), stage 9 (hum notch
+bits) and stage 10 (tone cutoff): all by Claude (the user asked). No arguments: self-test.
 """
 
 import argparse
@@ -68,6 +70,9 @@ COMP_MAKEUP_MAX = 0xFFF  # make-up is 12 bits (+24.07 dB); ctrl_regs clamps abov
 COMP_SLOPE_ONE = 2**16  # the compressor's slope is Q0.16: 1 - 1/ratio, x 65536
 COMP_ATTACK_MIN = 4  # fastest attack shift: 2**4 samples, 0.33 ms; ctrl_regs clamps below
 COMP_ATTACK_MAX = 8  # slowest attack shift: 2**8 samples, 5.3 ms; ctrl_regs clamps above
+TONE_LOWEST_HZ = 500  # row 0 of tone_stage's table of cutoffs
+TONE_HIGHEST_HZ = 8000  # its last row
+TONE_LAST_ROW = 63  # ctrl_regs clamps above
 # Sample capture, for the spectrum (docs/uart.md section 5, v10). A
 # board older than version 10 answers NAK. Not in REGISTERS: these aren't
 # settings.
@@ -75,7 +80,7 @@ CAPTURE_REG = 0x1B  # write 1: capture a block now; read: bit 0 = the block is r
 SAMPLES_REG = 0x1C  # read, with a chunk number as the value: that chunk's samples
 CAPTURE_SAMPLES = 4096  # samples in a block
 CHUNK_SAMPLES = 256  # samples in one reply: 513 bytes, 45 ms at 115200 baud
-EXPECTED_VERSION = 10  # ctrl_regs version (register 0x7F) this map is for: bump together
+EXPECTED_VERSION = 11  # ctrl_regs version (register 0x7F) this map is for: bump together
 
 # --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
 # name: Register(register number, format, read_only).
@@ -128,6 +133,7 @@ REGISTERS = {
     "comp_makeup": Register(0x18, "comp_makeup"),  # dB added after; register = log2 x 1024
     "comp_reduction": Register(0x19, "comp_red", read_only=True),  # dB taken off now: the meter
     "comp_attack": Register(0x1A, "comp_ms"),  # ms; register = shift n, 4 .. 8: 2**n samples
+    "tone_cutoff": Register(0x1D, "tone_hz"),  # Hz; register = a row of the table, 0 .. 63
     "version": Register(0x7F, "raw", read_only=True),  # ctrl_regs version, fixed in the bitstream
 }
 
@@ -173,8 +179,8 @@ CONTROL_BITS = {
     "hum_notch": 10,  # PC only: no switch; no settings either
 }
 
-# The settings, in signal order (gate, compressor, gain, tremolo, mod delay,
-# delay, reverb): the order fx.py status and the web page show them in. A
+# The settings, in signal order (gate, compressor, gain, tremolo, tone, mod
+# delay, delay, reverb): the order fx.py status and the web page show them in. A
 # list, not a tuple: a test compares it with == to a list.
 SETTINGS = [
     "gate_threshold",
@@ -188,6 +194,7 @@ SETTINGS = [
     "threshold",
     "tremolo_depth",
     "tremolo_rate",
+    "tone_cutoff",
     "mod_rate",
     "mod_base",
     "mod_depth",
@@ -217,6 +224,7 @@ DEFAULTS = {
     "threshold": "0.125",
     "tremolo_depth": "0.5",
     "tremolo_rate": "5.0",
+    "tone_cutoff": "3038",  # row 41
     "mod_rate": "0.25",
     "mod_base": "1.0",
     "mod_depth": "5.0",
@@ -282,6 +290,7 @@ FORMATS = {
     "comp_makeup": Format("dB", 1),  # comp_makeup: 6.0 dB
     "comp_red": Format("dB", 1),  # comp_reduction: 3.5 dB
     "comp_ms": Format("ms", 2),  # comp_attack: 0.33, 0.67, 1.33, 2.67 or 5.33 ms, nothing between
+    "tone_hz": Format("Hz", 0),  # tone_cutoff: 3038 Hz (64 settings, each 4.5 % above the last)
     "raw": Format("", 0),  # printed as an integer: decimals unused
 }
 
@@ -993,6 +1002,54 @@ def comp_attack_to_ms(value: int) -> float:
     return samples / SAMPLE_RATE * 1000  # -> 1.333 ms
 
 
+# --- Stage 10 conversions: the tone cutoff (Claude, the user asked) ---------
+# The register is a row of tone_stage's table, 0 .. 63. Each row's cutoff is
+# the same ratio above the one before, as we hear pitch:
+#   cutoff = 500 Hz x (8000 / 500) ** (row / 63)
+# So Hz -> row is a log. model/tone_table_model.py has the same table.
+
+
+def hz_to_tone_row(hz: float) -> int:
+    """Convert a tone cutoff in Hz to the table row for register 0x1D.
+
+    Picks the nearest of the 64 rows, nearest as a ratio (the rounding is on
+    the log).
+
+    Args:
+        hz: the cutoff (-3 dB point), in Hz, e.g. 3000.
+
+    Returns:
+        The row to send, 0 .. TONE_LAST_ROW (3000 -> 41).
+
+    Raises:
+        ValueError: hz is 0 or negative, or the nearest row is outside the
+            table: below about 489 Hz or above about 8178 Hz.
+    """
+    if hz <= 0:  # first: log of 0 or less has no answer
+        raise ValueError(f"tone cutoff {hz} Hz is not above 0")
+    whole_range = math.log(TONE_HIGHEST_HZ / TONE_LOWEST_HZ)  # row 0 to the last row
+    how_far_up = math.log(hz / TONE_LOWEST_HZ) / whole_range  # 0.0 = row 0, 1.0 = the last
+    row = round(how_far_up * TONE_LAST_ROW)
+    if row < 0 or row > TONE_LAST_ROW:  # checked after rounding
+        raise ValueError(f"tone cutoff {hz} Hz is outside {TONE_LOWEST_HZ} .. {TONE_HIGHEST_HZ} Hz")
+    return row
+
+
+def tone_row_to_hz(value: int) -> float:
+    """Convert a tone cutoff row read back from the FPGA to Hz.
+
+    Args:
+        value: the 16-bit value. Above the last row (fx.py never writes that)
+            ctrl_regs sends the filter the last row, so that is what is shown.
+
+    Returns:
+        The cutoff in Hz (41 -> about 3038).
+    """
+    row = min(value, TONE_LAST_ROW)  # as ctrl_regs clamps
+    how_far_up = row / TONE_LAST_ROW
+    return TONE_LOWEST_HZ * (TONE_HIGHEST_HZ / TONE_LOWEST_HZ) ** how_far_up
+
+
 # --- Step 4: the command line (written by Claude: plumbing, not DSP) ---------
 
 
@@ -1046,6 +1103,8 @@ def to_raw(fmt: str, text: str) -> int:
         return db_to_comp_makeup(float(text))
     if fmt == "comp_ms":
         return ms_to_comp_attack(float(text))
+    if fmt == "tone_hz":
+        return hz_to_tone_row(float(text))
     value = int(text, 0)  # base from the prefix: 0x.. hex, 0b.. binary, else decimal
     if not 0 <= value <= 0xFFFF:
         raise ValueError(f"{text} is not a 16-bit value")
@@ -1096,6 +1155,8 @@ def raw_to_number(fmt: str, value: int) -> float:
         return comp_reduction_to_db(value)
     if fmt == "comp_ms":
         return comp_attack_to_ms(value)
+    if fmt == "tone_hz":
+        return tone_row_to_hz(value)
     raise ValueError(f"no number for format {fmt!r}")  # bits, raw, or a typo
 
 
@@ -1310,7 +1371,7 @@ def self_test() -> None:
     write_reg(fake, 0x03, 0x1234)
     assert read_reg(fake, 0x03) == 0x1234
     assert read_reg(fake, 0x01) == 0x1000  # out_gain written above
-    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # version (10: sample capture)
+    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # version (11: tone cutoff)
     print("write_reg / read_reg ok")
 
     # Step 4: helpers.
@@ -1491,8 +1552,8 @@ def self_test() -> None:
     fake = FakeFpga()
     assert [read_reg(fake, r) for r in (0x16, 0x17, 0x18, 0x19)] == [0xEFB9, 49552, 1174, 0]
     try:
-        read_reg(fake, 0x1D)  # the first unused register after the compressor's
-        raise AssertionError("register 0x1D did not NAK")
+        read_reg(fake, 0x1E)  # the first unused register
+        raise AssertionError("register 0x1E did not NAK")
     except RuntimeError:
         pass
     try:
@@ -1575,6 +1636,25 @@ def self_test() -> None:
     assert read_reg(fake, 0x10) == 0x4080  # hum notch on (bit 14), PC (bit 7)
     assert (CONTROL_BITS["hum_notch"], LIVE_BITS["hum_notch_on"]) == (10, 14)
     print("hum notch bits ok")
+
+    # Stage 10: the tone cutoff.
+    fake = FakeFpga()
+    assert from_raw("tone_hz", read_reg(fake, 0x1D)) == "3038 Hz"  # the default, row 41
+    for hz, row in ((500, 0), (3000, 41), (8000, 63), (490, 0), (8170, 63)):
+        assert hz_to_tone_row(hz) == row  # the nearest row
+    for row in range(TONE_LAST_ROW + 1):
+        shown = from_raw("tone_hz", row).removesuffix(" Hz")
+        assert to_raw("tone_hz", shown) == row  # what is shown loads back (presets)
+    assert tone_row_to_hz(64) == tone_row_to_hz(0xFFFF) == TONE_HIGHEST_HZ  # ctrl_regs clamps
+    for bad in ("0", "-500", "480", "8200", "nan"):
+        try:
+            to_raw("tone_hz", bad)
+            raise AssertionError(f"tone cutoff {bad} Hz did not raise")
+        except ValueError:
+            pass
+    write_reg(fake, 0x1D, to_raw("tone_hz", "1500"))
+    assert from_raw("tone_hz", read_reg(fake, 0x1D)) == "1502 Hz"  # row 25
+    print("tone cutoff ok")
 
 
 if __name__ == "__main__":

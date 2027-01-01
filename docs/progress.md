@@ -38,7 +38,8 @@ every session (either PC); update it at the end.**
   - [x] Register 0x1D (the row, 64 and above give 63) and the wiring in top
     (user; the repetitive lines Claude), version 11. Simulated only:
     `top_tb` mode 4 moves the cutoff over the UART.
-  - [ ] `fx.py`, the fake pedal and the web page's slider (Claude).
+  - [x] `fx.py` (`tone_cutoff`, in Hz), the fake pedal and the web page's
+    slider, one stop per row (Claude). Tried on the fake pedal only.
   - [ ] Build, then by ear.
 - [ ] **A guide to the settings (added 2027-01-01, user's request;
   Claude).** A document that talks through each effect's settings: what each
