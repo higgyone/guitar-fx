@@ -48,15 +48,15 @@ every session (either PC); update it at the end.**
     and 0x1D takes 500, 1502, 8000 and 3038 Hz and reads each one back.
   - [x] Measured on the board (2027-01-01): a test sound in, captured before
     the output gain, at five cutoffs. Within 0.22 dB of the table down to
-    -30 dB. Cutoffs held still, so clicks while moving aren't tested.
+    -30 dB.
     ![measured](img/tone_real.png)
+  - [x] No clicks measured (2027-01-01): a 211 Hz note, the cutoff thrown end
+    to end. Loudest above 2 kHz: 50 dB below the note, the same as the
+    background with the cutoff still (49). A jump would be about 12.
   - [ ] By ear: the cutoff slider with the guitar.
-- [ ] **A guide to the settings (added 2027-01-01, user's request;
-  Claude).** A document that talks through each effect's settings: what each
-  one does to the sound, in plain words, with graphs. Use the ones in
-  `docs/img/` (`tone_table.png`, `soft_vs_hard.png`, `tremolo_bench.png`,
-  `hum_notch_bench.png`) and draw the missing ones from the models, e.g. the
-  compressor's curve, the gate and the echoes.
+- [x] **A guide to the settings (done 2027-01-01, user's request;
+  Claude):** [settings.md](settings.md), its graphs drawn by
+  `model/settings_graphs.py`. Re-run that if a default or a model changes.
 - **Looper (decided 2026-11-25; the user wants one).** Record a riff,
   play it back on a loop and play over it (overdub). Needs the Arty's
   256 MB DDR3L (block RAM tops out at ~1 s on the 35T; DDR3 holds ~30 min
