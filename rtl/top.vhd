@@ -231,7 +231,7 @@
 -- out with nothing plugged into the line in. Leave it false for normal use.
 --
 -- PC control over the UART: the Arty's USB-UART, uart_txd_in (A9, PC ->
--- FPGA) and uart_rxd_out (D10, FPGA -> PC), 115 200 baud 8N1.
+-- FPGA) and uart_rxd_out (D10, FPGA -> PC), 921 600 baud 8N1.
 --   uart (uart_rx + transmit FIFO + uart_tx) -> cmd_decoder (3-byte
 --   commands, replies ACK / NAK / CAN, reads reply ACK + 2 bytes,
 --   or ACK + 512 bytes for the captured samples) ->
@@ -251,8 +251,9 @@
 -- compressor). With no PC commands the pedal
 -- behaves exactly as with the switches and generics alone.
 -- PC side: model/fx.py (write / read / status). Protocol and register map:
--- docs/uart.md section 5. g_uart_clks_per_bit = s_clk / baud rate: 853 for
--- 115 200 at 98.305 MHz (+0.04 %); top_tb makes it small.
+-- docs/uart.md section 5. g_uart_clks_per_bit = s_clk / baud rate: 107 for
+-- 921 600 at 98.305 MHz (-0.3 %; 853 was 115 200, up to version 11);
+-- top_tb makes it small.
 --
 -- Pins: constraints/Arty-A7-35-Master.xdc. Testbenches: sim/top_tb.vhd, and
 -- sim/top_capture_tb.vhd for the sample capture.
@@ -278,7 +279,7 @@ entity top is
         g_delay_ms            : real                                  := 250.0;   -- echo time, ms (1 .. 682)
         g_delay_feedback      : real                                  := 0.5;     -- echo repeats: 0.0 one echo .. below 1.0
         g_delay_mix           : real                                  := 0.5;     -- echo level: 0.0 dry only .. 1.0 echo only
-        g_uart_clks_per_bit   : natural                               := 853;     -- clocks per UART bit (115 200 baud)
+        g_uart_clks_per_bit   : natural                               := 107;     -- clocks per UART bit (921 600 baud)
         g_mod_rate_hz         : real                                  := 0.25;    -- chorus / flanger sweep speed, Hz
         g_mod_base_ms         : real                                  := 1.0;     -- shortest delay, ms (base + depth below 42.6 ms)
         g_mod_depth_ms        : real                                  := 5.0;     -- sweep size above the base, ms

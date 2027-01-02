@@ -699,6 +699,20 @@ clock late, and sending on every clock would drop a byte at the last slot.
 - **Checked by** `ctrl_regs_tb`, `tone_stage_tb` and `top_tb` mode 4 (the
   cutoff moved over the UART, and put back by the button), in xsim.
 
+### v12: a faster UART (2027-01-02)
+
+`g_version` = 12. No new registers: the speed is 921 600 baud, not 115 200,
+so that a spectrum (8 KB) doesn't take 0.8 s to send.
+
+- `g_uart_clks_per_bit` = 107 in `top` (98 305 000 / 921 600 = 106.67), so
+  918 738 baud really, 0.3 % slow. The receiver is tested to 3 %.
+- One byte takes 10.9 us. The 1 ms timeout inside a command is unchanged.
+- Half a bit is 107 / 2 = 53 clocks (VHDL rounds down), half a clock early:
+  0.5 % of a bit.
+- **fx.py** asks for the version at the fast speed, then at 115 200, so older
+  bitstreams still work. At the wrong speed the question is a glitch or a
+  broken byte to the pedal, never a command.
+
 ### Reading registers (user request, 2026-11-17)
 
 Bit 7 of byte 1 = read. Still 3 bytes (value bytes ignored), so byte

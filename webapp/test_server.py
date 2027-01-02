@@ -893,9 +893,43 @@ def test_open_port_needs_exactly_one_answer(
 
 
 def test_open_port_named_skips_the_search(monkeypatch: pytest.MonkeyPatch) -> None:
-    """--port opens that port as it is, without asking it anything."""
-    objs = use_ports(monkeypatch, {"COM9": (None, None, SilentPort())})
+    """--port opens that port whatever its USB IDs, and doesn't look at the others."""
+    other = (*FT2232, AnsweringPort())
+    objs = use_ports(monkeypatch, {"COM5": other, "COM9": (None, None, AnsweringPort())})
     assert server.fx.open_port("COM9") is objs["COM9"]
+
+
+def test_open_port_named_but_silent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """--port with no pedal behind it: stop and say so, with the port let go."""
+    objs = use_ports(monkeypatch, {"COM9": (None, None, SilentPort())})
+    with pytest.raises(SystemExit, match="nothing answered as guitar-fx on COM9"):
+        server.fx.open_port("COM9")
+    assert objs["COM9"].closed
+
+
+class OneSpeedPort(AnsweringPort):
+    """A pedal that only answers at its own speed, as a real one does."""
+
+    def __init__(self, speed: int) -> None:
+        """Make a pedal that talks at this speed, in bits a second."""
+        super().__init__()
+        self.speed = speed
+        self.baudrate = 0
+
+    def read(self, size: int) -> bytes:
+        """Answer at the right speed; time out at any other."""
+        reply = super().read(size)
+        return reply if self.baudrate == self.speed else b""
+
+
+@pytest.mark.parametrize("speed", [921600, 115200])
+@pytest.mark.parametrize("name", [None, "COM5"])
+def test_open_port_finds_the_speed(
+    monkeypatch: pytest.MonkeyPatch, name: str | None, speed: int
+) -> None:
+    """Version 12's speed and the older one both work, and the port is left at it."""
+    use_ports(monkeypatch, {"COM5": (*FT2232, OneSpeedPort(speed))})
+    assert server.fx.open_port(name).baudrate == speed
 
 
 def test_page_decimals_match_the_slider_steps() -> None:

@@ -14,9 +14,9 @@ user has built: `hum_notch`'s state machine and shared multiplier, and
 
 - Branches not in `main` yet, each built on the one before: `spectrum`,
   `tone-cutoff`, `style-presets`, `three-band-eq`. All pushed.
-- Waiting for the guitar: the cutoff slider, the spectrum bars and the nine
-  untested presets, by ear.
-- The board has version 11 in its flash.
+- By ear, 2027-01-02: the cutoff slider and the spectrum pass. The nine
+  presets are set. The faster UART is in (version 12).
+- The board has version 12 in its flash.
 
 ## Priorities (set 2026-11-07)
 
@@ -68,7 +68,7 @@ user has built: `hum_notch`'s state machine and shared multiplier, and
   - [x] No clicks measured (2027-01-01): a 211 Hz note, the cutoff thrown end
     to end. Loudest above 2 kHz: 50 dB below the note, the same as the
     background with the cutoff still (49). A jump would be about 12.
-  - [ ] By ear: the cutoff slider with the guitar.
+  - [x] By ear: the cutoff slider with the guitar (2027-01-02, user): fine.
 - [x] **A guide to the settings (done 2027-01-01, user's request;
   Claude):** [settings.md](settings.md), its graphs drawn by
   `model/settings_graphs.py`. Re-run that if a default or a model changes.
@@ -90,7 +90,7 @@ user has built: `hum_notch`'s state machine and shared multiplier, and
   ![EQ curves](img/eq_curves.png)
   - [x] Python model (Claude).
   - [ ] `rtl/eq_stage.vhd` (user) and its testbench (Claude).
-  - [ ] Registers (three rows), control and live bits, top, version 12.
+  - [ ] Registers (three rows), control and live bits, top, version 13.
   - [ ] `fx.py`, the fake pedal, the web page, `settings.md`, the presets.
 - **Looper (decided 2026-11-25; the user wants one).** Record a riff,
   play it back on a loop and play over it (overdub). Needs the Arty's
@@ -129,7 +129,22 @@ user has built: `hum_notch`'s state machine and shared multiplier, and
   - [x] The live graph on the web page (Claude, 2026-12-31): works on the
     fake FPGA's made-up sound; the UART commands (0x1B, 0x1C) are agreed:
     uart.md section 5, v10.
-  - [ ] Maybe a faster UART: `g_uart_clks_per_bit` 107 (~921 600 baud).
+  - [x] By ear / eye with the guitar (2027-01-02, user): works, but updates
+    too slowly (about 1.5 s a graph, 0.77 s of it the UART).
+  - [x] **Faster UART, version 12 (2027-01-02):** `g_uart_clks_per_bit` 853
+    -> 107 (921 600 baud, 0.3 % slow; Claude made the edit, user's request).
+    `fx.py` tries both speeds, the page's pause went from 150 to 50 ms. Every
+    testbench that touches it passes, the UART ones at 107 as well. Built:
+    WNS +0.240 ns, WHS +0.034, 4254 LUTs, 52 DSPs. In the flash and verified;
+    the board answers as 12.
+  - Measured: 4096 samples 0.78 -> 0.34 s, a graph 1.5 .. 1.9 -> 1.0 s.
+  - [x] **The USB chip's latency timer, 16 -> 1 ms** (a Windows setting, user,
+    2027-01-02, this PC). Every reply waited for it. Device Manager, Ports,
+    USB Serial Port, Port Settings, Advanced, Latency Timer. Windows asked for
+    a restart, but opening the port again was enough. Now: one register 1.0 ms
+    (was 16), 4096 samples 0.10 s, **a graph every 0.29 s**, a whole status
+    0.03 s (was 0.5 .. 0.9).
+  - [ ] The same setting on the laptop.
 - [x] **Agent review of the code (user's request; run 2026-12-31).**
   Findings, being worked through: [code_review.md](code_review.md). An agent reads the code (VHDL, testbenches,
   Python, web app) and lists issues: bugs, wrong or stale comments, and code
@@ -640,12 +655,14 @@ below.** Two branches pushed, neither merged:
 7. Compressor extras, any time: an RMS detector (QC.3: follow x²,
    halve the log2) and a soft knee (QC.5).
 8. **Presets by style: nine added 2027-01-01 (Claude, branch
-   `style-presets`, from `tone-cutoff`), all untested.** Grouped by sound:
+   `style-presets`, from `tone-cutoff`).** Grouped by sound:
    Clean (Sparkle, Warm, Acoustic), Crunch (Edge of breakup, Classic rock),
    Heavy (Tight rhythm, Singing lead), Space (Ambient, Surf). webapp.md
    section 10.
-   - [ ] By ear with the guitar: load, adjust, Save as the same name (clears
-     "untested"), then commit `webapp/presets.json`.
+   - [x] By ear with the guitar (2027-01-02, user): all nine saved. Changed:
+     Warm's cutoff 1502 -> 3038 Hz, Classic rock's 3956 -> 3786 Hz, Ambient's
+     chorus depth 4 -> 3 ms and mix 0.4 -> 0.25, Sparkle's compressor ratio
+     4 -> 2.6 and attack 5.33 -> 1.33 ms.
    - Also: an "i" button showing what the chosen preset sets, and Save
      as... is a form with a name and a group (new groups too).
    - Limits: no EQ or speaker cabinet sound, so metal is rough; the soft

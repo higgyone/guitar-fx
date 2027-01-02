@@ -136,7 +136,7 @@ entity ctrl_regs is
         g_default_comp_makeup    : natural := 1020;  -- log2 units x 1024: +6 dB
         g_default_comp_attack    : natural := 8;     -- attack shift, 4 .. 8: 5.3 ms
         g_default_tone_cutoff    : natural := 41;    -- table row, 0 .. 63: 3038 Hz
-        g_version                : natural := 11     -- read back at 0x7F (11: tone cutoff, 0x1D)
+        g_version                : natural := 12     -- read back at 0x7F (12: UART at 921 600 baud)
     );
     port (
         clk   : in    std_logic; -- s_clk, 98.305 MHz

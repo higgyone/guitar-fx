@@ -54,7 +54,9 @@ NAK = 0x15  # unknown register / read-only: don't resend
 CAN = 0x18  # command broken: resend
 READ_FLAG = 0x80  # byte 1 bit 7: this command is a read
 
-BAUD = 115200
+FAST_BAUD = 921600  # bits a second, from version 12
+SLOW_BAUD = 115200  # version 11 and before
+BAUDS = (FAST_BAUD, SLOW_BAUD)  # open_port tries them in this order
 REPLY_TIMEOUT_S = 0.1  # wait this long for a reply before resending
 TRIES = 3  # attempts per command
 SAMPLE_RATE = 48000  # Hz: the LFO phase steps and the delay times are worked out for this
@@ -79,8 +81,8 @@ TONE_LAST_ROW = 63  # ctrl_regs clamps above
 CAPTURE_REG = 0x1B  # write 1: capture a block now; read: bit 0 = the block is ready
 SAMPLES_REG = 0x1C  # read, with a chunk number as the value: that chunk's samples
 CAPTURE_SAMPLES = 4096  # samples in a block
-CHUNK_SAMPLES = 256  # samples in one reply: 513 bytes, 45 ms at 115200 baud
-EXPECTED_VERSION = 11  # ctrl_regs version (register 0x7F) this map is for: bump together
+CHUNK_SAMPLES = 256  # samples in one reply: 513 bytes, 5.6 ms at 921600 baud (45 at 115200)
+EXPECTED_VERSION = 12  # ctrl_regs version (register 0x7F) this map is for: bump together
 
 # --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
 # name: Register(register number, format, read_only).
@@ -1238,22 +1240,46 @@ ARTY_VID = 0x0403
 ARTY_PID = 0x6010
 
 
+def find_speed(port: "serial.Serial") -> bool:  # noqa: F821 (imported in open_port)
+    """Find the speed the pedal behind a port talks at, by asking for its version.
+
+    At the wrong speed the question reaches the pedal as a glitch or a broken
+    byte, never as a command that changes something.
+
+    Args:
+        port: an open port. It is left at the speed that worked.
+
+    Returns:
+        True if guitar-fx answered at one of BAUDS.
+    """
+    for baud in BAUDS:
+        try:
+            port.baudrate = baud
+            read_reg(port, REGISTERS["version"].addr)
+            return True
+        except (RuntimeError, OSError):  # no reply, NAK, or the port failed
+            continue
+    return False
+
+
 def open_port(name: str | None) -> "serial.Serial":  # noqa: F821 (imported inside)
     """Open the pedal's COM port: the one named, or the one that answers as guitar-fx.
 
     With no name: every port with the FT2232's USB IDs is opened in turn and
     asked for register 0x7F (version). The one port that answers is kept
-    open and returned; the others are closed.
+    open and returned; the others are closed. Each port is asked at the fast
+    speed, then the slow one (find_speed), so an older bitstream still works.
 
     Args:
         name: a port such as "COM15", or None to look for the pedal.
 
     Returns:
-        The open pyserial port, at BAUD with the reply timeout.
+        The open pyserial port, at the pedal's speed, with the reply timeout.
 
     Raises:
         SystemExit: no port answered (or several did), or the named port
-            won't open. The message lists the ports on this PC.
+            won't open or has no guitar-fx behind it. The message lists the
+            ports on this PC.
     """
     import serial
     from serial.tools import list_ports
@@ -1263,21 +1289,24 @@ def open_port(name: str | None) -> "serial.Serial":  # noqa: F821 (imported insi
     hint = f"Ports on this PC: {listed}. Pick one with --port, or use --fake."
     if name is not None:
         try:
-            return serial.Serial(name, BAUD, timeout=REPLY_TIMEOUT_S)
+            named = serial.Serial(name, FAST_BAUD, timeout=REPLY_TIMEOUT_S)
         except serial.SerialException as err:
             raise SystemExit(f"error: can't open {name}. {hint}") from err
+        if find_speed(named):
+            return named
+        named.close()
+        raise SystemExit(f"error: nothing answered as guitar-fx on {name}. {hint}")
 
     candidates = [p.device for p in ports if (p.vid, p.pid) == (ARTY_VID, ARTY_PID)]
     answered = []  # (device, open port) for each one that read back a version
     for device in candidates:
         try:
-            candidate = serial.Serial(device, BAUD, timeout=REPLY_TIMEOUT_S)
+            candidate = serial.Serial(device, FAST_BAUD, timeout=REPLY_TIMEOUT_S)
         except serial.SerialException:
             continue  # in use by another program, or gone: not ours to take
-        try:
-            read_reg(candidate, REGISTERS["version"].addr)
+        if find_speed(candidate):
             answered.append((device, candidate))
-        except (RuntimeError, OSError):  # no reply, NAK, or the port failed: not guitar-fx
+        else:
             candidate.close()
     if len(answered) == 1:
         return answered[0][1]
@@ -1371,7 +1400,7 @@ def self_test() -> None:
     write_reg(fake, 0x03, 0x1234)
     assert read_reg(fake, 0x03) == 0x1234
     assert read_reg(fake, 0x01) == 0x1000  # out_gain written above
-    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # version (11: tone cutoff)
+    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # version (12: faster UART)
     print("write_reg / read_reg ok")
 
     # Step 4: helpers.

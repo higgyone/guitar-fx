@@ -300,7 +300,8 @@ keyboard's place on its title. The light follows the live bits, so it shows
 what is really running (the board's switches too), not what the page asked
 for. "?" when the connection is lost. The output has no light: always in the
 chain. Under 600 px wide (a phone) it is one row along the top that slides
-sideways. Code: `buildSideBar` in `app.js`, `.side-bar` in `index.html`.
+sideways. "Top" comes first (2027-01-02, user's request): back to PC control
+and the presets. Code: `buildSideBar` in `app.js`, `.side-bar` in `index.html`.
 
 **Setting names (user's request, 2027-01-01).** On its own card a setting
 drops the effect's name: "Mix", not "reverb mix" (`shortName` in `app.js`).
@@ -808,6 +809,9 @@ The user wrote the VHDL.
 
 - The server lets other commands in between chunks, so a command waits for
   one chunk (48 ms measured), not for all 16.
+- **Version 12 (2027-01-02, 921 600 baud, the USB chip's latency timer at
+  1 ms): a graph every 0.29 s,** 0.10 s of it reading the samples. The two
+  timings below are version 11's.
 - Measured on the board: 0.10 s to fill, 0.77 s to read; about 1.5 s from
   one graph to the next with the page open (its live state is read too).
 - Setting a value takes 0.43 s, or 0.47 s with the graph on: almost all of
@@ -821,12 +825,12 @@ and take the nearest: neighbours there can be the same height.
 
 **Peak markers** (bars only): the mark above each bar is its loudest level in
 the last 5 s (`SPECTRUM_PEAK_MS`), from the graphs that arrived in that time.
-A new graph takes about 1.5 s on the real pedal, so that is 3 or 4 graphs.
+A new graph takes about 0.3 s on the real pedal, so that is about 17 graphs.
 Each is a short snapshot (85 ms): a peak between two of them isn't seen.
 
 `GET /api/spectrum`: one capture and its spectrum (`step_hz`, `levels` in
 dBFS, `loudest`, `hum`, `made_up`). 501: the board has no capture block; 503:
-it didn't answer or finish. The page asks again 150 ms after each reply, not
+it didn't answer or finish. The page asks again 50 ms after each reply, not
 while it is hidden, and stops at an error.
 
 Tests: `test_spectrum.py` (9, always on the fake): a tone's frequency and

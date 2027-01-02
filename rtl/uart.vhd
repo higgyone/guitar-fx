@@ -1,5 +1,5 @@
--- uart: the whole UART as one block, 8N1 at 115 200 baud (g_clks_per_bit
--- 853 at 98.305 MHz): uart_rx, uart_fifo and uart_tx.
+-- uart: the whole UART as one block, 8N1 at 115 200 baud by default
+-- (g_clks_per_bit 853 at 98.305 MHz; top sets 107, 921 600 baud): uart_rx, uart_fifo and uart_tx.
 --
 --   rx ──→ [uart_rx] ──→ rx_data, rx_valid, rx_frame_error
 --

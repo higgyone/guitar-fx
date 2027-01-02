@@ -85,7 +85,7 @@ class FakeFpga:
             0x1A: 6,  # compressor attack shift: 1.33 ms
             0x1D: 41,  # tone cutoff, a row of the table: 3038 Hz
         }
-        self.version = 11
+        self.version = 12
         # Register 0x19 (read only): no audio here, so tests set it; None
         # makes it NAK, as a board older than version 7 does.
         self.comp_reduction: int | None = 0

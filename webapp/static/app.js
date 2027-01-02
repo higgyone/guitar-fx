@@ -1405,8 +1405,10 @@ async function deletePreset() {
 
 // The side bar: one button per card, in the page's order. Each has a light and
 // "on" / "off" for what is really running, and jumps to its card when pressed.
+// Top comes first: back to the presets and PC control.
 function buildSideBar() {
     const bar = document.getElementById("side-bar");
+    bar.appendChild(makeSideBarButton("Top", "none", goToTop)); // no light: not an effect
     bar.appendChild(makeSideBarButton(SPECTRUM_HELP.title, "off"));
     for (const effect of EFFECTS) {
         // No live bit (the output gain): always in the chain, so no light.
@@ -1414,7 +1416,8 @@ function buildSideBar() {
     }
 }
 
-function makeSideBarButton(title, state) {
+// `action` is what a press does; left out, it goes to the card with this title.
+function makeSideBarButton(title, state, action = () => goToCard(title)) {
     const button = document.createElement("button");
     button.type = "button";
     button.id = sideBarId(title);
@@ -1423,7 +1426,7 @@ function makeSideBarButton(title, state) {
     const word = document.createElement("span");
     word.className = "state";
     button.append(light, makeElement("span", title), word);
-    button.addEventListener("click", () => goToCard(title));
+    button.addEventListener("click", action);
     setSideBarState(button, state);
     return button;
 }
@@ -1535,6 +1538,15 @@ function presetSettings(effect, preset) {
     return words.join(", ");
 }
 
+// Back to the top of the page, with the keyboard's place on its title, so the
+// next Tab goes to PC control and then the presets.
+function goToTop() {
+    const heading = document.querySelector("h1");
+    heading.tabIndex = -1; // as in goToCard
+    heading.focus({ preventScroll: true });
+    window.scrollTo({ top: 0 });
+}
+
 // Make a card's help, hidden until its "i" is pressed: what the effect does,
 // then each setting's line.
 function makeHelp(effect) {
@@ -1611,12 +1623,12 @@ function setUpPresets() {
 // on, the page asks for one spectrum after another (GET /api/spectrum: the FPGA
 // captures 4096 samples, the server does the maths).
 
-const SPECTRUM_GAP_MS = 150; // between one graph and the next
+const SPECTRUM_GAP_MS = 50; // between one graph and the next
 const SPECTRUM_LOW_HZ = 20; // the graph's left and right edges (what can be heard)
 const SPECTRUM_HIGH_HZ = 20000;
 const SPECTRUM_FLOOR = -120; // dBFS at the bottom; 0 at the top
 const SPECTRUM_BARS = 30; // bars across the graph: 10 octaves, 3 to each
-const SPECTRUM_PEAK_MS = 5000; // how long a bar's peak marker stays (a new graph takes about 1.5 s)
+const SPECTRUM_PEAK_MS = 5000; // how long a bar's peak marker stays (a new graph takes about 0.3 s)
 const SPECTRUM_VIEW_KEY = "guitar-fx-spectrum-view"; // this browser remembers Line or Bars
 const SPECTRUM_HELP = {
     title: "Spectrum",
