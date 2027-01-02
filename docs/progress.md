@@ -12,8 +12,8 @@ does; the user writes it; Claude writes the testbench. The pieces are ones the
 user has built: `hum_notch`'s state machine and shared multiplier, and
 `tone_stage`'s table and walk.
 
-- Branches not in `main` yet, each built on the one before: `spectrum`,
-  `tone-cutoff`, `style-presets`, `three-band-eq`. All pushed.
+- Everything up to version 12 is in `main` (merged 2027-01-02) and the older
+  branches are deleted. Only `three-band-eq` goes on, for the EQ.
 - By ear, 2027-01-02: the cutoff slider and the spectrum pass. The nine
   presets are set. The faster UART is in (version 12).
 - The board has version 12 in its flash.
