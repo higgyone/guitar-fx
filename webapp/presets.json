@@ -2,9 +2,6 @@
   "presets": [
     {
       "name": "Sparkle",
-      "group": "Clean",
-      "about": "funk, country",
-      "untested": true,
       "effects": {
         "distortion": false,
         "soft_clip": false,
@@ -14,15 +11,16 @@
         "mod_delay": false,
         "reverb": false,
         "gate": false,
-        "compressor": true
+        "compressor": true,
+        "hum_notch": false
       },
       "settings": {
         "gate_threshold": "-60.0",
         "gate_fade": "48.8",
         "comp_threshold": "-24.5",
-        "comp_ratio": "4.0",
+        "comp_ratio": "2.6",
         "comp_makeup": "6.0",
-        "comp_attack": "5.33",
+        "comp_attack": "1.33",
         "drive_gain": "2.0000",
         "threshold": "0.1250",
         "tremolo_depth": "0.50",
@@ -39,13 +37,12 @@
         "reverb_feedback": "0.84",
         "reverb_damp": "0.20",
         "reverb_mix": "0.25"
-      }
+      },
+      "group": "Clean",
+      "about": "funk, country"
     },
     {
       "name": "Warm",
-      "group": "Clean",
-      "about": "jazz",
-      "untested": true,
       "effects": {
         "distortion": false,
         "soft_clip": false,
@@ -55,7 +52,8 @@
         "mod_delay": false,
         "reverb": true,
         "gate": false,
-        "compressor": true
+        "compressor": true,
+        "hum_notch": false
       },
       "settings": {
         "gate_threshold": "-60.0",
@@ -68,7 +66,7 @@
         "threshold": "0.1250",
         "tremolo_depth": "0.50",
         "tremolo_rate": "5.00",
-        "tone_cutoff": "1502",
+        "tone_cutoff": "3038",
         "mod_rate": "0.25",
         "mod_base": "1.00",
         "mod_depth": "5.00",
@@ -80,13 +78,12 @@
         "reverb_feedback": "0.938",
         "reverb_damp": "0.12",
         "reverb_mix": "0.20"
-      }
+      },
+      "group": "Clean",
+      "about": "jazz"
     },
     {
       "name": "Acoustic",
-      "group": "Clean",
-      "about": "folk",
-      "untested": true,
       "effects": {
         "distortion": false,
         "soft_clip": false,
@@ -96,7 +93,8 @@
         "mod_delay": true,
         "reverb": true,
         "gate": false,
-        "compressor": true
+        "compressor": true,
+        "hum_notch": false
       },
       "settings": {
         "gate_threshold": "-60.0",
@@ -121,13 +119,12 @@
         "reverb_feedback": "0.938",
         "reverb_damp": "0.12",
         "reverb_mix": "0.25"
-      }
+      },
+      "group": "Clean",
+      "about": "folk"
     },
     {
       "name": "Edge of breakup",
-      "group": "Crunch",
-      "about": "blues",
-      "untested": true,
       "effects": {
         "distortion": true,
         "soft_clip": true,
@@ -137,7 +134,8 @@
         "mod_delay": false,
         "reverb": true,
         "gate": false,
-        "compressor": false
+        "compressor": false,
+        "hum_notch": false
       },
       "settings": {
         "gate_threshold": "-60.0",
@@ -162,13 +160,12 @@
         "reverb_feedback": "0.784",
         "reverb_damp": "0.20",
         "reverb_mix": "0.20"
-      }
+      },
+      "group": "Crunch",
+      "about": "blues"
     },
     {
       "name": "Classic rock",
-      "group": "Crunch",
-      "about": "rock rhythm",
-      "untested": true,
       "effects": {
         "distortion": true,
         "soft_clip": false,
@@ -178,7 +175,8 @@
         "mod_delay": false,
         "reverb": true,
         "gate": false,
-        "compressor": false
+        "compressor": false,
+        "hum_notch": false
       },
       "settings": {
         "gate_threshold": "-60.0",
@@ -187,11 +185,11 @@
         "comp_ratio": "4.1",
         "comp_makeup": "6.9",
         "comp_attack": "1.33",
-        "drive_gain": "2.0000",
+        "drive_gain": "2.0100",
         "threshold": "0.1250",
         "tremolo_depth": "0.50",
         "tremolo_rate": "5.00",
-        "tone_cutoff": "3956",
+        "tone_cutoff": "3786",
         "mod_rate": "0.25",
         "mod_base": "1.00",
         "mod_depth": "5.00",
@@ -203,13 +201,12 @@
         "reverb_feedback": "0.784",
         "reverb_damp": "0.20",
         "reverb_mix": "0.15"
-      }
+      },
+      "group": "Crunch",
+      "about": "rock rhythm"
     },
     {
       "name": "Tight rhythm",
-      "group": "Heavy",
-      "about": "metal",
-      "untested": true,
       "effects": {
         "distortion": true,
         "soft_clip": false,
@@ -219,7 +216,8 @@
         "mod_delay": false,
         "reverb": false,
         "gate": true,
-        "compressor": false
+        "compressor": false,
+        "hum_notch": false
       },
       "settings": {
         "gate_threshold": "-50.0",
@@ -244,13 +242,12 @@
         "reverb_feedback": "0.84",
         "reverb_damp": "0.20",
         "reverb_mix": "0.25"
-      }
+      },
+      "group": "Heavy",
+      "about": "metal"
     },
     {
       "name": "Singing lead",
-      "group": "Heavy",
-      "about": "solos",
-      "untested": true,
       "effects": {
         "distortion": true,
         "soft_clip": true,
@@ -260,7 +257,8 @@
         "mod_delay": false,
         "reverb": false,
         "gate": true,
-        "compressor": true
+        "compressor": true,
+        "hum_notch": false
       },
       "settings": {
         "gate_threshold": "-60.0",
@@ -285,13 +283,12 @@
         "reverb_feedback": "0.84",
         "reverb_damp": "0.20",
         "reverb_mix": "0.25"
-      }
+      },
+      "group": "Heavy",
+      "about": "solos"
     },
     {
       "name": "Ambient",
-      "group": "Space",
-      "about": "post-rock",
-      "untested": true,
       "effects": {
         "distortion": false,
         "soft_clip": false,
@@ -301,7 +298,8 @@
         "mod_delay": true,
         "reverb": true,
         "gate": false,
-        "compressor": true
+        "compressor": true,
+        "hum_notch": false
       },
       "settings": {
         "gate_threshold": "-60.0",
@@ -317,22 +315,21 @@
         "tone_cutoff": "3038",
         "mod_rate": "0.40",
         "mod_base": "18.00",
-        "mod_depth": "4.00",
+        "mod_depth": "3.00",
         "mod_feedback": "0.000",
-        "mod_mix": "0.40",
+        "mod_mix": "0.25",
         "delay_time": "500.0",
         "delay_feedback": "0.700",
         "delay_mix": "0.40",
         "reverb_feedback": "0.96",
         "reverb_damp": "0.12",
         "reverb_mix": "0.40"
-      }
+      },
+      "group": "Space",
+      "about": "post-rock"
     },
     {
       "name": "Surf",
-      "group": "Space",
-      "about": "1960s",
-      "untested": true,
       "effects": {
         "distortion": false,
         "soft_clip": false,
@@ -342,7 +339,8 @@
         "mod_delay": false,
         "reverb": true,
         "gate": false,
-        "compressor": false
+        "compressor": false,
+        "hum_notch": false
       },
       "settings": {
         "gate_threshold": "-60.0",
@@ -367,7 +365,9 @@
         "reverb_feedback": "0.90",
         "reverb_damp": "0.00",
         "reverb_mix": "0.40"
-      }
+      },
+      "group": "Space",
+      "about": "1960s"
     },
     {
       "name": "Clean",
