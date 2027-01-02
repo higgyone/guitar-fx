@@ -90,7 +90,7 @@ fs, e.g. 12.288 MHz for 48 kHz), a bit clock and a left/right clock.
 
 | Port | Dir | Type | Meaning |
 |------|-----|------|---------|
-| `clk` | in | `std_logic` | 100 MHz system clock |
+| `clk` | in | `std_logic` | system clock, 98.305 MHz (2048 clocks per sample) |
 | `reset` | in | `std_logic` | synchronous, active high |
 | `sample_in` | in | `signed(23 downto 0)` | Q1.23 input sample |
 | `sample_in_valid` | in | `std_logic` | 1-clock pulse: `sample_in` is new |

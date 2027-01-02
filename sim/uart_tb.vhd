@@ -3,7 +3,7 @@
 -- A model of the PC's transmitter drives rx and a model of the PC's
 -- receiver decodes tx (both timed with `wait for`, not the FPGA clock).
 -- The testbench can wire rx_data / rx_valid straight back into tx_data /
--- tx_valid (echo, as top.vhd will for the board test), or drive tx_data /
+-- tx_valid (echo, handy for testing both ways at once), or drive tx_data /
 -- tx_valid itself.
 --
 -- g_clks_per_bit = 32, FIFO 16 bytes (g_addr_bits 4).

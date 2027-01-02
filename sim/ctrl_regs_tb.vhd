@@ -14,10 +14,11 @@
 --      16384 (0.5); reverb feedback 27525 (0.84), damp 6554 (0.2), mix
 --      8192 (0.25); gate threshold 2097 (-60 dBFS), fade step 16 (42.7
 --      ms); compressor threshold -4082 (-24 dBFS, reads back 0xF00E),
---      slope 49152 (4:1), make-up 1020 (+6 dB), attack shift 8 (5.3 ms).
+--      slope 49152 (4:1), make-up 1020 (+6 dB), attack shift 8 (5.3 ms);
+--      tone cutoff row 41.
 --      PC control off: fx_* follow the switches.
---   2. Address decode: 0x00..0x0D, 0x11..0x18 and 0x1A valid + writable; 0x10,
---      0x19 and 0x7F valid, read only; every other number not valid (0x0E
+--   2. Address decode: 0x00..0x0D, 0x11..0x18, 0x1A, 0x1B and 0x1D valid + writable; 0x10,
+--      0x19, 0x1C and 0x7F valid, read only; every other number not valid (0x0E
 --      and 0x0F included). The read flag (bit 7) is ignored: 0x81 answers like
 --      0x01.
 --   3. Writes: each register stores reg_data, reads it back, and its output
@@ -40,6 +41,8 @@
 --      and read back as written. 0x19 reads comp_gain_reduction (0, 1234,
 --      0xFFFF), whatever is written to it. Attack clamp: 4 .. 8 pass, 0
 --      and 3 give 4; 9, 20 (low 4 bits 4), 0x8000 and 0xFFFF give 8; all
+--      read back as written. Tone cutoff: rows 0 .. 63 pass, 64 and above
+--      give 63 (104, 256 and 0x8000 too, whose low 6 bits are small); all
 --      read back as written.
 --   4. A write pulse to a read-only or unknown address changes nothing
 --      (0x19 included).
@@ -50,13 +53,17 @@
 --      whatever the switches do. The live-state register 0x10 matches every time (bits 0..3
 --      fx_*, 4..6 SW0..SW2, 7 PC control, 8 SW3, 9 fx_delay, 10 fx_mod, 11
 --      fx_reverb, 12 fx_gate, 13 fx_comp, 14 fx_notch).
---   6. Version at 0x7F = g_version (the default, 9).
---   7. Every writable register gets its own value, then all 23 are read
+--   6. Version at 0x7F = g_version (the default, 12).
+--   7. Every writable register gets its own value, then all 24 are read
 --      back: a write that lands in the wrong register (a case number off
 --      by one in write_proc) shows up here. The make-up's own value
 --      (0x2998) is over 0xFFF, so it also clamps there; the attack's
 --      (0x2BBA) is over 8, so it does too.
 --   8. Reset after writes brings the defaults back.
+--   9. Capture, 0x1B: a write with bit 0 set gives capture_start for exactly
+--      one clock, the clock after reg_write; other bits do nothing, nor does
+--      a write during reset. Writes to other registers never start one (all
+--      of tests 1 to 8). A read gives capture_ready in bit 0, the rest zero.
 --
 -- v7 (compressor) checked against nine mutations of ctrl_regs, each fails
 -- (2026-12-17): the threshold default's sign flipped, no make-up clamp, a
@@ -123,6 +130,10 @@ architecture sim of ctrl_regs_tb is
     signal comp_makeup       : unsigned(11 downto 0);
     signal comp_attack       : unsigned(3 downto 0);
     signal comp_gain_reduct  : unsigned(15 downto 0)         := (others => '0'); -- driven here: the meter
+    signal tone_cutoff_row   : natural range 0 to 63;
+    signal capture_ready     : std_logic                     := '0';
+    signal capture_start     : std_logic;
+    signal start_clocks      : natural                       := 0;               -- clocks with capture_start '1', so far
 
 begin
 
@@ -174,8 +185,22 @@ begin
             comp_slope          => comp_slope,
             comp_makeup         => comp_makeup,
             comp_attack         => comp_attack,
-            comp_gain_reduction => comp_gain_reduct
+            comp_gain_reduction => comp_gain_reduct,
+            capture_ready       => capture_ready,
+            capture_start       => capture_start,
+            tone_cutoff_row     => tone_cutoff_row
         );
+
+    count_start : process (clk) is
+    begin
+
+        if rising_edge(clk) then
+            if (capture_start /= '0') then
+                start_clocks <= start_clocks + 1;
+            end if;
+        end if;
+
+    end process count_start;
 
     stimulus : process is
 
@@ -219,6 +244,28 @@ begin
                 severity failure;
 
         end procedure check_read;
+
+        -- capture_start has been '1' for this many clocks in all.
+
+        procedure check_starts (
+            constant name  : in string;
+            constant count : in natural
+        ) is
+        begin
+
+            for i in 1 to 5 loop
+
+                wait until rising_edge(clk);
+
+            end loop;
+
+            wait for 1 ns;
+            assert start_clocks = count and capture_start = '0'
+                report name & ": capture_start high for " & integer'image(start_clocks)
+                       & " clocks in all, expected " & integer'image(count)
+                severity failure;
+
+        end procedure check_starts;
 
         -- One write pulse, as the decoder gives it.
 
@@ -414,6 +461,20 @@ begin
 
         end procedure check_comp;
 
+        procedure check_tone (
+            constant name : in string;
+            constant row  : in natural
+        ) is
+        begin
+
+            wait for 1 ns;
+            assert tone_cutoff_row = row
+                report name & ": tone_cutoff_row " & integer'image(tone_cutoff_row)
+                       & ", expected " & integer'image(row)
+                severity failure;
+
+        end procedure check_tone;
+
         -- Checks fx_* and the live-state register for given expected bits.
 
         procedure check_fx (
@@ -495,6 +556,10 @@ begin
         constant c_attack_in  : t_nats := (0, 3, 4, 5, 6, 7, 8, 9, 20, 16#8000#, 16#FFFF#);
         constant c_attack_out : t_nats := (4, 4, 4, 5, 6, 7, 8, 8, 8, 8, 8);
 
+        -- Tone cutoff register values and the row each must give.
+        constant c_tone_in  : t_nats := (0, 1, 40, 62, 63, 64, 65, 104, 127, 256, 16#8000#, 16#FFFF#);
+        constant c_tone_out : t_nats := (0, 1, 40, 62, 63, 63, 63, 63, 63, 63, 63, 63);
+
     begin
 
         for i in 1 to 3 loop
@@ -538,6 +603,8 @@ begin
         check_reverb("defaults", 27525, 6554, 8192);
         check_gate("defaults", 2097, 16);
         check_comp("defaults", -4082, 49152, 1020);
+        check_read(16#1D#, 41);
+        check_tone("defaults", 41);
         report "1 defaults: ok"
             severity note;
 
@@ -558,6 +625,12 @@ begin
 
         check_addr(16#1A#, '1', '1');
         check_addr(16#9A#, '1', '1');
+        check_addr(16#1B#, '1', '1');
+        check_addr(16#9B#, '1', '1');
+        check_addr(16#1C#, '1', '0');
+        check_addr(16#9C#, '1', '0');
+        check_addr(16#1D#, '1', '1');
+        check_addr(16#9D#, '1', '1');
         check_addr(16#10#, '1', '0');
         check_addr(16#19#, '1', '0');
         check_addr(16#99#, '1', '0');                                                                                  -- read of 0x19
@@ -566,7 +639,7 @@ begin
 
         for a in 0 to 127 loop
 
-            if (a > 13 and (a < 16#10# or a > 16#1A#) and a /= 16#7F#) then
+            if (a > 13 and (a < 16#10# or a > 16#1D#) and a /= 16#7F#) then
                 check_addr(a, '0', '0');
             end if;
 
@@ -766,6 +839,16 @@ begin
         write_reg(16#18#, 2000);
         write_reg(16#1A#, 5);
         check_comp("comp -3000, 32768, 2000, 5", -3000, 32768, 2000, 5);
+        -- tone cutoff: never above row 63, the register keeps what was written
+        for i in c_tone_in'range loop
+
+            write_reg(16#1D#, c_tone_in(i));
+            check_read(16#1D#, c_tone_in(i));
+            check_tone("tone cutoff " & integer'image(c_tone_in(i)), c_tone_out(i));
+
+        end loop;
+
+        write_reg(16#1D#, 20);                                                                                         -- known value for section 4
         report "3 writes: ok"
             severity note;
 
@@ -775,7 +858,7 @@ begin
         write_reg(16#0E#, 16#ABCD#);
         write_reg(16#0F#, 16#ABCD#);
         write_reg(16#19#, 16#ABCD#);
-        write_reg(16#1B#, 16#ABCD#);
+        write_reg(16#1C#, 16#ABCD#);
         write_reg(16#55#, 16#ABCD#);
         check_read(0, 0);
         check_read(1, 16#FFFF#);
@@ -805,7 +888,9 @@ begin
         check_read(16#19#, 16#0A5A#);                                                                                  -- still the driven value
         check_read(16#1A#, 5);
         check_comp("after ignored writes", -3000, 32768, 2000, 5);
-        check_read(16#7F#, 9);
+        check_read(16#1D#, 20);
+        check_tone("after ignored writes", 20);
+        check_read(16#7F#, 12);
         report "4 read-only and unknown writes ignored: ok"
             severity note;
 
@@ -913,22 +998,22 @@ begin
             severity note;
 
         -- 6. Version.
-        check_read(16#7F#, 9);
+        check_read(16#7F#, 12);
         report "6 version: ok"
             severity note;
 
         -- 7. Every writable register its own value, then all read back.
-        for a in 0 to 16#1A# loop
+        for a in 0 to 16#1D# loop
 
-            if (a <= 13 or (a >= 16#11# and a /= 16#19#)) then
+            if (a <= 13 or (a >= 16#11# and a <= 16#1A# and a /= 16#19#) or a = 16#1D#) then
                 write_reg(a, 16#1000# + 16#0111# * a);
             end if;
 
         end loop;
 
-        for a in 0 to 16#1A# loop
+        for a in 0 to 16#1D# loop
 
-            if (a <= 13 or (a >= 16#11# and a /= 16#19#)) then
+            if (a <= 13 or (a >= 16#11# and a <= 16#1A# and a /= 16#19#) or a = 16#1D#) then
                 check_read(a, 16#1000# + 16#0111# * a);
             end if;
 
@@ -978,7 +1063,52 @@ begin
         check_reverb("after reset", 27525, 6554, 8192);
         check_gate("after reset", 2097, 16);
         check_comp("after reset", -4082, 49152, 1020);
+        check_read(16#1D#, 41);
+        check_tone("after reset", 41);
         report "8 reset: ok"
+            severity note;
+
+        -- 9. Capture start and ready.
+        check_starts("tests 1 to 8", 0);
+        write_reg(16#1B#, 1);
+        check_starts("write 1", 1);
+        write_reg(16#1B#, 0);
+        write_reg(16#1B#, 16#FFFE#);
+        check_starts("bit 0 clear", 1);
+        write_reg(16#1B#, 16#FFFF#);
+        check_starts("all bits set", 2);
+
+        -- The pulse is the clock right after reg_write.
+        wait until rising_edge(clk);
+        reg_data  <= x"0001";
+        reg_write <= '1';
+        wait for 1 ns;
+        assert capture_start = '0'
+            report "capture_start too early"
+            severity failure;
+        wait until rising_edge(clk);
+        reg_write <= '0';
+        wait for 1 ns;
+        assert capture_start = '1'
+            report "capture_start late or missing"
+            severity failure;
+        check_starts("pulse timing", 3);
+
+        -- Reset wins over a write.
+        wait until rising_edge(clk);
+        reset     <= '1';
+        reg_write <= '1';
+        wait until rising_edge(clk);
+        reset     <= '0';
+        reg_write <= '0';
+        check_starts("write during reset", 3);
+
+        capture_ready <= '1';
+        check_read(16#1B#, 1);
+        capture_ready <= '0';
+        check_read(16#1B#, 0);
+        check_starts("reads", 3);
+        report "9 capture start and ready: ok"
             severity note;
 
         report "ALL TESTS PASSED"

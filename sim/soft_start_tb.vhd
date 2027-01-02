@@ -7,21 +7,33 @@
 -- test doesn't depend on internal timing details):
 --
 --   1. Mute: the first c_mute outputs are exactly 0.
---   2. Ramp: outputs never go down, never exceed x, rise by at most two
+--   2. Ramp: starts straight after the mute (sound by its 3rd sample, so
+--            the mute is not too long). Outputs never go down, never exceed x, rise by at most two
 --            ramp steps at a time, take at least 2**c_ramp_bits - 1
 --            samples, and reach x within the expected number of samples.
 --   3. Run:  output equals the input (gain 1.0), positive and negative.
 --   4. Reset during run: back to mute (output 0 for c_mute samples).
 --
+-- Run it twice: with the default generics (mute longer than the ramp, like the
+-- real pedal), and with g_mute 4, g_ramp_bits 3 (ramp of 8, longer than the
+-- mute: the counter must be big enough for either).
+-- In xsim, give xelab -rangecheck: without it, a counter that goes past its
+-- range is not reported (GHDL always checks).
+--
 -- Run (repo root, PowerShell):
 --   ghdl -a --std=08 -Wall --workdir=$env:TEMP rtl/gain_stage.vhd rtl/soft_start.vhd sim/soft_start_tb.vhd
 --   ghdl -r --std=08 --workdir=$env:TEMP soft_start_tb
+--   ghdl -r --std=08 --workdir=$env:TEMP soft_start_tb -gg_mute=4 -gg_ramp_bits=3
 
 library ieee;
     use ieee.std_logic_1164.all;
     use ieee.numeric_std.all;
 
 entity soft_start_tb is
+    generic (
+        g_mute      : natural := 6; -- g_mute_samples for the test
+        g_ramp_bits : natural := 2  -- ramp = 2**2 = 4 samples
+    );
 end entity soft_start_tb;
 
 architecture sim of soft_start_tb is
@@ -29,8 +41,8 @@ architecture sim of soft_start_tb is
     constant clk_period     : time    := 10 ns; -- 100 MHz
     constant timeout_cycles : natural := 20;    -- max latency accepted
 
-    constant c_mute      : natural := 6; -- g_mute_samples for the test
-    constant c_ramp_bits : natural := 2; -- ramp = 2**2 = 4 samples
+    constant c_mute      : natural := g_mute;
+    constant c_ramp_bits : natural := g_ramp_bits;
     constant c_ramp_len  : natural := 2 ** c_ramp_bits;
 
     constant c_x        : integer := 2 ** 22;              -- test input, 0.5 in Q1.23
@@ -99,7 +111,7 @@ begin
                 report "sample_out_valid longer than one clock"
                 severity failure;
 
-            -- Idle gap between samples (real system: 2083 clocks).
+            -- Idle gap between samples (real system: 2048 clocks).
             for i in 1 to 3 loop
 
                 wait until rising_edge(clk);
@@ -146,7 +158,7 @@ begin
         while n < c_ramp_len + 4 loop
 
             send_sample(c_x, y);
-            n    := n + 1;
+            n := n + 1;
             report "ramp: sample " & integer'image(n) & " output "
                    & integer'image(y)
                 severity note;
@@ -160,6 +172,12 @@ begin
             assert y - prev <= c_max_rise
                 report "ramp: jump too big (" & integer'image(prev) & " -> "
                        & integer'image(y) & ")"
+                severity failure;
+            -- The gain is 0 for the ramp's first sample, and reaches the output
+            -- one sample after it is set: so sound from the 3rd.
+            assert n < 3 or y > 0
+                report "ramp: still silent at sample " & integer'image(n)
+                       & ": the mute is too long"
                 severity failure;
             prev := y;
 

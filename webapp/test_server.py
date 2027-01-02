@@ -165,6 +165,8 @@ def test_page_and_its_files_are_served() -> None:
     page = client.get("/")
     assert page.status_code == 200
     assert "<title>guitar-fx</title>" in page.text
+    assert 'id="side-bar"' in page.text  # app.js fills it with the effects
+    assert 'id="preset-help"' in page.text  # and this with the chosen preset
     assert client.get("/static/app.js").status_code == 200
     assert client.get("/static/pico.min.css").status_code == 200
 
@@ -343,14 +345,14 @@ def test_status_lists_every_setting_in_signal_order() -> None:
     """Every setting is there, in the server's signal order (the page relies on it)."""
     settings = client.get("/api/status").json()["settings"]
     assert list(settings) == server.fx.SETTINGS
-    assert len(settings) == 22
+    assert len(settings) == 23
     assert list(settings)[:2] == ["gate_threshold", "gate_fade"]  # the hum notch has none
     compressor = ["comp_threshold", "comp_ratio", "comp_makeup", "comp_attack"]
     assert list(settings)[2:6] == compressor  # then this
 
 
 def test_status_takes_the_lock_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """All 26 of status's reads (version, live, control, 22 settings, a meter): one lock."""
+    """All 27 of status's reads (version, live, control, 23 settings, a meter): one lock."""
     lock = CountingLock()
     monkeypatch.setattr(server, "port_lock", lock)
     assert client.get("/api/status").status_code == 200
@@ -492,7 +494,7 @@ def test_gate_settings_in_their_units(fake: FakeFpga) -> None:
         "text": "-60.0 dBFS",
         "raw": 2097,
     }
-    assert settings["gate_fade"] == {"value": 42.7, "unit": "ms", "text": "42.7 ms", "raw": 16}
+    assert settings["gate_fade"] == {"value": 48.8, "unit": "ms", "text": "48.8 ms", "raw": 14}
     reply = client.put("/api/registers/gate_threshold", json={"value": "-50"})
     assert reply.status_code == 200
     assert fake.regs[0x14] == 6632  # 10 ** (-50 / 20) x 2**23 / 4 = 6631.8
@@ -527,13 +529,13 @@ def test_compressor_settings_in_their_units(fake: FakeFpga) -> None:
     """The compressor's settings go out in dBFS, a ratio and dB; writes convert as top does."""
     settings = client.get("/api/status").json()["settings"]
     assert settings["comp_threshold"] == {
-        "value": -24.0,
+        "value": -24.5,
         "unit": "dBFS",
-        "text": "-24.0 dBFS",
-        "raw": 0xF00E,  # -4082, two's complement
+        "text": "-24.5 dBFS",
+        "raw": 0xEFB9,  # -4167, two's complement
     }
-    assert settings["comp_ratio"] == {"value": 4.0, "unit": "", "text": "4.0", "raw": 49152}
-    assert settings["comp_makeup"] == {"value": 6.0, "unit": "dB", "text": "6.0 dB", "raw": 1020}
+    assert settings["comp_ratio"] == {"value": 4.1, "unit": "", "text": "4.1", "raw": 49552}
+    assert settings["comp_makeup"] == {"value": 6.9, "unit": "dB", "text": "6.9 dB", "raw": 1174}
     assert client.put("/api/registers/comp_threshold", json={"value": "-40"}).status_code == 200
     assert client.put("/api/registers/comp_ratio", json={"value": "8"}).status_code == 200
     assert client.put("/api/registers/comp_makeup", json={"value": "3"}).status_code == 200
@@ -545,14 +547,46 @@ def test_compressor_settings_in_their_units(fake: FakeFpga) -> None:
 def test_compressor_attack_takes_the_nearest_setting(fake: FakeFpga) -> None:
     """The attack goes out in ms and is stored as a shift 4 .. 8, the nearest one."""
     attack = client.get("/api/status").json()["settings"]["comp_attack"]
-    assert attack == {"value": 5.33, "unit": "ms", "text": "5.33 ms", "raw": 8}
-    reply = client.put("/api/registers/comp_attack", json={"value": "1.2"})
+    assert attack == {"value": 1.33, "unit": "ms", "text": "1.33 ms", "raw": 6}
+    reply = client.put("/api/registers/comp_attack", json={"value": "2.5"})
     assert reply.status_code == 200
-    assert reply.json()["text"] == "1.33 ms"  # what the board holds, not what was typed
-    assert fake.regs[0x1A] == 6
+    assert reply.json()["text"] == "2.67 ms"  # what the board holds, not what was typed
+    assert fake.regs[0x1A] == 7
     for bad in ("0", "0.2", "8"):
         assert client.put("/api/registers/comp_attack", json={"value": bad}).status_code == 400
-    assert fake.regs[0x1A] == 6
+    assert fake.regs[0x1A] == 7
+
+
+def test_tone_cutoff_takes_the_nearest_row(fake: FakeFpga) -> None:
+    """The cutoff goes out in Hz and is stored as a row 0 .. 63, the nearest one."""
+    cutoff = client.get("/api/status").json()["settings"]["tone_cutoff"]
+    assert cutoff == {"value": 3038, "unit": "Hz", "text": "3038 Hz", "raw": 41}
+    reply = client.put("/api/registers/tone_cutoff", json={"value": "1500"})
+    assert reply.status_code == 200
+    assert reply.json()["text"] == "1502 Hz"  # what the board holds, not what was typed
+    assert fake.regs[0x1D] == 25
+    for bad in ("0", "400", "9000"):
+        assert client.put("/api/registers/tone_cutoff", json={"value": bad}).status_code == 400
+    assert fake.regs[0x1D] == 25
+
+
+def test_tone_cutoff_slider_has_a_stop_for_every_row() -> None:
+    """64 stops, and each one's text converts back to its own row."""
+    registers = {r["name"]: r for r in client.get("/api/registers").json()}
+    stops = registers["tone_cutoff"]["slider"]["stops"]
+    assert [server.fx.to_raw("tone_hz", str(stop)) for stop in stops] == list(range(64))
+
+
+def test_version_10_board_has_no_tone_cutoff(fake: FakeFpga) -> None:
+    """A version 10 board (no 0x1D): the cutoff is null, the tone switch still works."""
+    fake.version = 10
+    del fake.regs[0x1D]
+    client.put("/api/control/pc_control", json={"on": True})
+    client.put("/api/control/tone", json={"on": True})
+    status = client.get("/api/status").json()
+    assert status["settings"]["tone_cutoff"] is None
+    assert status["live"]["tone_on"] is True
+    assert status["version_ok"] is False
 
 
 def test_version_7_board_has_no_attack(fake: FakeFpga) -> None:
@@ -561,7 +595,7 @@ def test_version_7_board_has_no_attack(fake: FakeFpga) -> None:
     del fake.regs[0x1A]
     status = client.get("/api/status").json()
     assert status["settings"]["comp_attack"] is None
-    assert status["settings"]["comp_makeup"]["raw"] == 1020
+    assert status["settings"]["comp_makeup"]["raw"] == 1174
     assert status["version_ok"] is False
 
 
@@ -859,9 +893,43 @@ def test_open_port_needs_exactly_one_answer(
 
 
 def test_open_port_named_skips_the_search(monkeypatch: pytest.MonkeyPatch) -> None:
-    """--port opens that port as it is, without asking it anything."""
-    objs = use_ports(monkeypatch, {"COM9": (None, None, SilentPort())})
+    """--port opens that port whatever its USB IDs, and doesn't look at the others."""
+    other = (*FT2232, AnsweringPort())
+    objs = use_ports(monkeypatch, {"COM5": other, "COM9": (None, None, AnsweringPort())})
     assert server.fx.open_port("COM9") is objs["COM9"]
+
+
+def test_open_port_named_but_silent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """--port with no pedal behind it: stop and say so, with the port let go."""
+    objs = use_ports(monkeypatch, {"COM9": (None, None, SilentPort())})
+    with pytest.raises(SystemExit, match="nothing answered as guitar-fx on COM9"):
+        server.fx.open_port("COM9")
+    assert objs["COM9"].closed
+
+
+class OneSpeedPort(AnsweringPort):
+    """A pedal that only answers at its own speed, as a real one does."""
+
+    def __init__(self, speed: int) -> None:
+        """Make a pedal that talks at this speed, in bits a second."""
+        super().__init__()
+        self.speed = speed
+        self.baudrate = 0
+
+    def read(self, size: int) -> bytes:
+        """Answer at the right speed; time out at any other."""
+        reply = super().read(size)
+        return reply if self.baudrate == self.speed else b""
+
+
+@pytest.mark.parametrize("speed", [921600, 115200])
+@pytest.mark.parametrize("name", [None, "COM5"])
+def test_open_port_finds_the_speed(
+    monkeypatch: pytest.MonkeyPatch, name: str | None, speed: int
+) -> None:
+    """Version 12's speed and the older one both work, and the port is left at it."""
+    use_ports(monkeypatch, {"COM5": (*FT2232, OneSpeedPort(speed))})
+    assert server.fx.open_port(name).baudrate == speed
 
 
 def test_page_decimals_match_the_slider_steps() -> None:

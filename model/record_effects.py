@@ -32,6 +32,8 @@ import sounddevice as sd
 from numpy.typing import NDArray
 from scipy.io import wavfile
 
+import fx
+
 FS = 48000
 REPO = Path(__file__).resolve().parent.parent
 FX_PY = REPO / "model" / "fx.py"
@@ -41,22 +43,12 @@ TAIL_S = 3.0  # recorded after the riff, for echoes and reverb tails (as reverb_
 TARGET_RMS = 0.1  # level matching
 PEAK_MAX = 0.95
 
-# Written before every effect, so each starts from the same settings.
-# out_gain 1.0 (reset value 1/32) lifts the recording well above the noise.
-BASE = {
-    "out_gain": "1.0",
-    "mod_rate": "0.25",
-    "mod_base": "1",
-    "mod_depth": "5",
-    "mod_feedback": "0.5",
-    "mod_mix": "0.5",
-    "reverb_feedback": "0.84",
-    "reverb_damp": "0.2",
-    "reverb_mix": "0.25",
-}
+# The pedal's settings at power-on, from fx.py. Written back at the end.
+RESTORE = dict(fx.DEFAULTS)
 
-# The reset values, written back at the end.
-RESTORE = {**BASE, "out_gain": "0.03125"}
+# The settings each effect is recorded with: the same, but out_gain 1.0
+# (power-on value 1/32) lifts the recording well above the noise.
+BASE = {**fx.DEFAULTS, "out_gain": "1.0"}
 
 CHORUS = {"mod_base": "15", "mod_depth": "5", "mod_feedback": "0", "mod_rate": "0.8"}
 
@@ -182,8 +174,9 @@ def main() -> None:
     ap.add_argument("names", nargs="*", help="effects to record (default: all)")
     ap.add_argument("--port", help="the Arty's COM port (default: fx.py finds it)")
     ap.add_argument("--out", type=Path, default=REPO / "sim" / "out" / "effects")
-    ap.add_argument("--play", type=int, default=1, help="output device (adapter out)")
-    ap.add_argument("--rec", type=int, default=4, help="input device (adapter mic)")
+    # The same devices as comp_curve.py. Numbers differ per PC.
+    ap.add_argument("--play", type=int, default=19, help="output device (adapter out, WDM-KS)")
+    ap.add_argument("--rec", type=int, default=20, help="input device (adapter mic, WDM-KS)")
     ap.add_argument("--list", action="store_true", help="list the effects and stop")
     args = ap.parse_args()
 
@@ -205,12 +198,12 @@ def main() -> None:
         )
         return result.returncode == 0
 
-    def fx(reg: str, value: str) -> None:
+    def set_register(reg: str, value: str) -> None:
         """Write a register, or stop: the recordings need every setting in place."""
         if not write(reg, value):
             sys.exit(f"fx.py write {reg} {value} failed: stopped")
 
-    fx("control", "0")  # checks the board answers before anything else
+    set_register("control", "0")  # checks the board answers before anything else
 
     args.out.mkdir(parents=True, exist_ok=True)
     src = riff()
@@ -220,17 +213,21 @@ def main() -> None:
     play[: len(src), 1] = src
 
     try:
+        for reg, value in BASE.items():  # every setting, whatever it was before
+            set_register(reg, value)
         for name, control, extra in EFFECTS:
             if args.names and name not in args.names:
                 continue
-            for reg, value in {**BASE, **extra}.items():
-                fx(reg, value)
-            fx("control", hex(control))
-            rec = sd.playrec(play, FS, channels=1, device=(args.play, args.rec), dtype="float32")
+            for reg, value in extra.items():  # this effect's own settings
+                set_register(reg, value)
+            set_register("control", hex(control))
+            rec = sd.playrec(play, FS, channels=1, device=(args.rec, args.play), dtype="float32")
             sd.wait()
             x = rec[int(TRIM_S * FS) :, 0]
             wavfile.write(args.out / f"{name}.wav", FS, level_match(x))
             rms = np.sqrt(np.mean(x**2))
+            for reg in extra:  # the next effect starts from BASE again
+                set_register(reg, BASE[reg])
             print(f"{name:28s} board peak {np.max(np.abs(x)):.3f}  rms {rms:.4f}")
     finally:  # hand the board back, even after a recording error or Ctrl+C
         # Every write is tried even if one fails, so one bad write doesn't

@@ -1,14 +1,14 @@
 -- Self-checking testbench for tone_stage (biquad low-pass).
 --
 -- A model of the filter runs alongside the DUT, written from the maths
--- (model/biquad_model.py's biquad_q), not from the DUT: Direct Form I, the
--- five products summed at 45 bits, + 2**15, >> 16, clipped to Q1.23, the
--- state holding the clipped outputs. Every output is compared bit for bit.
--- The model's coefficients come from the same generics, so any cutoff / Q
--- can be checked. For the default (3 kHz, Q 0.707) the impulse and step
--- responses are also compared with numbers printed by the Python model
--- itself, so a mistake shared by DUT and TB model (e.g. a wrong formula)
--- still fails.
+-- (model/tone_table_model.py), not from the DUT: Direct Form I, the five
+-- products summed at 45 bits, + 2**15, >> 16, clipped to Q1.23, the state
+-- holding the clipped outputs. Every output is compared bit for bit. The
+-- model works out each row's coefficients itself and walks between rows as
+-- the DUT should: one row nearer every 4th sample. For the default (row 41,
+-- Q 0.707) the impulse and step responses are also compared with numbers
+-- printed by the Python model itself, so a mistake shared by DUT and TB
+-- model (e.g. a wrong formula) still fails.
 --
 -- Checked on every clock: sample_out_valid pulses exactly 3 clocks after
 -- each sample_in_valid (one output per input), and a reset drops samples in
@@ -16,19 +16,23 @@
 --
 -- Tests:
 --   1. Impulse (0.5 full scale): 16 outputs = Python's.
---   2. Full-scale step up: the overshoot clips at +full scale; 30 outputs =
---      Python's. Then a full-scale step down clips at -full scale.
+--   2. Full-scale step up: the overshoot clips at +full scale; 12 outputs =
+--      Python's. Then the same downwards, at -full scale.
 --   3. Reset mid-stream (a sample in flight): the impulse again gives
 --      Python's numbers exactly (state cleared).
 --   4. Sines 1 kHz and 10 kHz (0.5 full scale): gain about 0 dB and
---      -23.5 dB (default generics only).
+--      -23.2 dB (default generics only).
 --   5. 3000 random samples, 4 to 12 clocks apart (4 is the minimum: the
 --      y state is updated 3 clocks after the input).
+--   6. The cutoff moves while random samples play: to the top, to the
+--      bottom, part-way up and then back down before it arrives, and by one
+--      row. After each, the row in use is the one asked for.
+--   7. Reset goes straight to the row asked for.
 --
 -- Run (xsim): xvhdl -2008 rtl/tone_stage.vhd sim/tone_stage_tb.vhd ->
 -- xelab tone_stage_tb -> xsim -R. Other filters: xelab tone_stage_tb
--- -generic_top g_cutoff_hz=1000.0 -generic_top g_q=2.0 (via xelab -f file:
--- the .bat launcher splits "x=y").
+-- -generic_top g_row=10 -generic_top g_q=2.0 (via xelab -f file: the .bat
+-- launcher splits "x=y").
 
 library ieee;
     use ieee.std_logic_1164.all;
@@ -37,8 +41,8 @@ library ieee;
 
 entity tone_stage_tb is
     generic (
-        g_cutoff_hz : real := 3000.0; -- passed to the DUT and the model
-        g_q         : real := 0.707
+        g_row : natural range 0 to 63 := 41;   -- the cutoff for tests 1 to 5
+        g_q   : real                  := 0.707 -- passed to the DUT and the model
     );
 end entity tone_stage_tb;
 
@@ -48,50 +52,73 @@ architecture sim of tone_stage_tb is
     constant c_sample_rate : real    := 48000.0;
     constant c_max         : integer := 2 ** 23 - 1;
     constant c_min         : integer := -(2 ** 23);
-    constant c_default     : boolean := g_cutoff_hz = 3000.0 and g_q = 0.707;
+    constant c_default     : boolean := g_row = 41 and g_q = 0.707;
 
     type t_ints is array (natural range <>) of integer;
 
-    -- Printed by model/biquad_model.py (biquad_q, 3 kHz, Q 0.707).
+    -- Printed by model/tone_table_model.py (filter_with_rows, row 41, Q 0.707).
     constant c_py_impulse : t_ints(0 to 15) :=
     (
-        125632,
-        433957,
-        684576,
-        746412,
-        692477,
-        578551,
-        443840,
-        313338,
-        200888,
-        112272,
-        47954,
-        5290,
-        -19833,
-        -31877,
-        -34971,
-        -32557
+        128448,
+        442884,
+        696292,
+        755417,
+        696558,
+        577661,
+        439111,
+        306335,
+        193119,
+        104924,
+        41797,
+        694,
+        -22819,
+        -33425,
+        -35375,
+        -32152
     );
-    constant c_py_step    : t_ints(0 to 8)  :=
+
+    -- A step to full scale overshoots and clips: once it does, the clipped
+    -- output is fed back, so the next ones come out just below.
+    constant c_py_step_up   : t_ints(0 to 11) :=
     (
-        251264,
-        1119178,
-        2488330,
-        3981154,
-        5366108,
-        6523210,
-        7410889,
-        8037564,
-        8388607
-    ); -- then 8388607 (clipped) for the rest of the 30
+        256896,
+        1142664,
+        2535248,
+        4046083,
+        5439200,
+        6594523,
+        7472746,
+        8085417,
+        8388607,
+        8388607,
+        8388479,
+        8388294
+    );
+    constant c_py_step_down : t_ints(0 to 11) :=
+    (
+        -256896,
+        -1142664,
+        -2535248,
+        -4046083,
+        -5439200,
+        -6594523,
+        -7472746,
+        -8085417,
+        -8388608,
+        -8388608,
+        -8388480,
+        -8388295
+    );
 
     -- The model's coefficients: Cookbook low-pass / a0, Q2.16.
 
     function coeff (
-        name : string
+        name : string;
+        row  : natural
     ) return signed is
 
-        constant w0    : real := 2.0 * MATH_PI * g_cutoff_hz / c_sample_rate;
+        constant hz    : real := 500.0 * 16.0 ** (real(row) / 63.0); -- 500 Hz .. 8 kHz
+        constant w0    : real := 2.0 * MATH_PI * hz / c_sample_rate;
         constant alpha : real := sin(w0) / (2.0 * g_q);
         constant a0    : real := 1.0 + alpha;
         variable v     : real;
@@ -112,16 +139,11 @@ architecture sim of tone_stage_tb is
 
     end function coeff;
 
-    constant m_b0 : signed(17 downto 0) := coeff("b0");
-    constant m_b1 : signed(17 downto 0) := coeff("b1");
-    constant m_b2 : signed(17 downto 0) := coeff("b2");
-    constant m_a1 : signed(17 downto 0) := coeff("a1");
-    constant m_a2 : signed(17 downto 0) := coeff("a2");
-
-    signal clk              : std_logic           := '0';
-    signal reset            : std_logic           := '1';
-    signal sample_in        : signed(23 downto 0) := (others => '0');
-    signal sample_in_valid  : std_logic           := '0';
+    signal clk              : std_logic             := '0';
+    signal reset            : std_logic             := '1';
+    signal cutoff_row       : natural range 0 to 63 := g_row;
+    signal sample_in        : signed(23 downto 0)   := (others => '0');
+    signal sample_in_valid  : std_logic             := '0';
     signal sample_out       : signed(23 downto 0);
     signal sample_out_valid : std_logic;
 
@@ -131,6 +153,7 @@ architecture sim of tone_stage_tb is
     signal out_log : t_ints(0 to 9999) := (others => 0);
     signal n_out   : natural           := 0;
     signal n_fail  : natural           := 0;
+    signal row_now : natural           := g_row; -- the row the model has reached
 
 begin
 
@@ -138,13 +161,13 @@ begin
 
     dut : entity work.tone_stage
         generic map (
-            g_cutoff_hz   => g_cutoff_hz,
             g_q           => g_q,
             g_sample_rate => c_sample_rate
         )
         port map (
             clk              => clk,
             reset            => reset,
+            cutoff_row       => cutoff_row,
             sample_in        => sample_in,
             sample_in_valid  => sample_in_valid,
             sample_out       => sample_out,
@@ -163,6 +186,8 @@ begin
         variable y         : signed(23 downto 0);
         variable expected  : t_ints(0 to 15);                             -- outputs computed, not yet seen
         variable n_exp     : natural                  := 0;
+        variable row       : natural                  := g_row;           -- the row in use
+        variable count     : natural                  := 0;               -- samples since the last step
         variable exp_valid : std_logic_vector(1 to 3) := (others => '0'); -- input valid, delayed 1..3
 
     begin
@@ -199,11 +224,14 @@ begin
             y2        := (others => '0');
             exp_valid := (others => '0');
             n_exp     := 0;
+            row       := cutoff_row;
+            count     := 0;
         else
             exp_valid := sample_in_valid & exp_valid(1 to 2);
             if (sample_in_valid = '1') then
-                acc := resize(m_b0 * sample_in, 45) + resize(m_b1 * x1, 45) + resize(m_b2 * x2, 45)
-                       - resize(m_a1 * y1, 45) - resize(m_a2 * y2, 45);
+                acc := resize(coeff("b0", row) * sample_in, 45) + resize(coeff("b1", row) * x1, 45)
+                       + resize(coeff("b2", row) * x2, 45) - resize(coeff("a1", row) * y1, 45)
+                       - resize(coeff("a2", row) * y2, 45);
                 r   := shift_right(acc + 2 ** 15, 16);
                 if (r > c_max) then
                     y := to_signed(c_max, 24);
@@ -218,8 +246,22 @@ begin
                 y1              := y;
                 expected(n_exp) := to_integer(y);
                 n_exp           := n_exp + 1;
+
+                -- This sample used the row as it was; now one nearer, every
+                -- 4th sample.
+                count := count + 1;
+                if (count = 4) then
+                    count := 0;
+                    if (row < cutoff_row) then
+                        row := row + 1;
+                    elsif (row > cutoff_row) then
+                        row := row - 1;
+                    end if;
+                end if;
             end if;
         end if;
+
+        row_now <= row;
 
     end process checker;
 
@@ -297,6 +339,43 @@ begin
 
         end procedure check_python;
 
+        -- n random samples, 4 to 12 clocks apart.
+
+        procedure noise (
+            constant n : in natural
+        ) is
+        begin
+
+            for i in 1 to n loop
+
+                uniform(seed1, seed2, r);
+                gap := 4 + integer(trunc(r * 9.0));
+                uniform(seed1, seed2, r);
+                send(integer(trunc((r - 0.5) * 2.0 ** 24)), gap);
+
+            end loop;
+
+        end procedure noise;
+
+        -- Moves the cutoff, plays n samples, and checks where it has got to.
+
+        procedure move (
+            constant target  : in natural;
+            constant n       : in natural;
+            constant arrives : in natural
+        ) is
+        begin
+
+            cutoff_row <= target;
+            noise(n);
+            drain;
+            assert row_now = arrives
+                report "asked for row " & integer'image(target) & ": at row " & integer'image(row_now)
+                       & " after " & integer'image(n) & " samples, expected " & integer'image(arrives)
+                severity failure;
+
+        end procedure move;
+
         procedure impulse is
         begin
 
@@ -356,16 +435,7 @@ begin
         end loop;
 
         if (c_default) then
-            check_python("step", first, c_py_step);
-
-            for i in first + 9 to first + 29 loop
-
-                assert out_log(i) = c_max
-                    report "step: output " & integer'image(i - first) & " not clipped at +full scale"
-                    severity failure;
-
-            end loop;
-
+            check_python("step up", first, c_py_step_up);
         end if;
 
         pulse_reset;
@@ -380,9 +450,7 @@ begin
         drain;
 
         if (c_default) then
-            assert out_log(first + 20) = c_min
-                report "step down: not clipped at -full scale"
-                severity failure;
+            check_python("step down", first, c_py_step_down);
         end if;
 
         report "2 full-scale steps: ok (peak " & integer'image(peak) & ")"
@@ -441,7 +509,7 @@ begin
                         severity failure;
                 else
                     assert gain_db > -25.0 and gain_db < -22.0
-                        report "10 kHz gain " & real'image(gain_db) & " dB, expected about -23.5"
+                        report "10 kHz gain " & real'image(gain_db) & " dB, expected about -23.2"
                         severity failure;
                 end if;
             end if;
@@ -454,23 +522,35 @@ begin
         -- 5. Random samples, random spacing 4 .. 12 clocks.
         pulse_reset;
 
-        for i in 1 to 3000 loop
-
-            uniform(seed1, seed2, r);
-            gap := 4 + integer(trunc(r * 9.0));
-            uniform(seed1, seed2, r);
-            send(integer(trunc((r - 0.5) * 2.0 ** 24)), gap);
-
-        end loop;
-
+        noise(3000);
         drain;
         report "5 random: 3000 samples, 4 to 12 clocks apart"
+            severity note;
+
+        -- 6. The cutoff moves: every output is still checked by the model.
+        cutoff_row <= 41;
+        pulse_reset;
+        move(63, 100, 63);                                                                                          -- up to the top
+        move(0, 300, 0);                                                                                            -- down to the bottom
+        move(50, 80, 20);                                                                                           -- 20 steps up, not there yet...
+        move(10, 80, 10);                                                                                           -- ...and back down
+        move(11, 60, 11);                                                                                           -- one row, then staying there
+        report "6 moving cutoff: ok"
+            severity note;
+
+        -- 7. Reset: straight to the row asked for.
+        cutoff_row <= 55;
+        pulse_reset;
+        move(55, 1, 55);
+        noise(40);
+        drain;
+        report "7 reset takes the row asked for: ok"
             severity note;
 
         assert n_fail = 0
             report integer'image(n_fail) & " outputs differ from the model"
             severity failure;
-        report "cutoff " & real'image(g_cutoff_hz) & " Hz, Q " & real'image(g_q) & ": "
+        report "row " & integer'image(g_row) & ", Q " & real'image(g_q) & ": "
                & integer'image(n_out) & " outputs checked bit for bit. ALL TESTS PASSED"
             severity note;
         sim_done <= true;

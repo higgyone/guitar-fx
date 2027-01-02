@@ -1,4 +1,5 @@
 -- System testbench for top: the whole design, driven only through its pins.
+-- It tries the effects one at a time; top_chain_tb has them on together.
 --
 -- Board model:
 --   clk100mhz  100 MHz oscillator; the Clocking Wizard makes the 98.304 MHz
@@ -23,7 +24,7 @@
 --                so the DAC must play the dry sample exactly; the button
 --                resets ctrl_regs, depth goes back to 0.5, and the second
 --                stretch must dip.
---              4 tone filter: SW0 '0' (dry), SW3 '1', 3 kHz, Q 0.707. A
+--              4 tone filter: SW0 '0' (dry), SW3 '1', row 30 (1872 Hz), Q 0.707. A
 --                filter has memory, so expected_out(x) can't say what one
 --                sample becomes. Instead tone_model watches the filter's
 --                real input inside top (s_mod_sample, via VHDL-2008
@@ -162,14 +163,16 @@
 --      So each path is exercised through the real chain.
 --   7. UART commands (g_uart_clks_per_bit 16), through uart, cmd_decoder
 --      and ctrl_regs: soon after lock the PC model sends, back-to-back:
---      read version (0xFF) -> ACK 0x00 0x09; read live state (0x90) -> ACK
+--      read version (0xFF) -> ACK 0x00 0x0C; read live state (0x90) -> ACK
 --      + SW3 in bit 8, the effects and switches in bits 0..6 (effects =
 --      switches, since the PC has not taken control); read an unknown
 --      register (0xC0) -> NAK; read tremolo depth (0x84) -> ACK 0x40 0x00
 --      (top's 0.5 x 2**15); read tremolo rate (0x85) -> ACK 0xCC 0xCD
 --      (top's 150 Hz x 2**32 / 48 kHz / 256 = 52 428.8, rounded); write
 --      tremolo depth 0 (0x04) -> ACK. The depth only matters with the
---      tremolo on (mode 3). Modes 5 and up only: then write control
+--      tremolo on (mode 3). Mode 4 only: then write tone cutoff row 33
+--      (0x1D) -> ACK; the filter walks there from row 30, and the button
+--      puts it back. Modes 5 and up only: then write control
 --      (0x00) -> ACK: 0x0090 turns the delay on (5), 0x00A0 the mod delay
 --      (6), 0x00C0 the reverb (7), 0x0180 the gate (8), 0x0181 the gate
 --      + hard clip (9), 0x0183 the gate + soft clip (10), 0x0280 the
@@ -218,7 +221,8 @@ architecture sim of top_tb is
     constant c_soft_drive    : real    := 3.0;                           -- soft clip k
     constant c_trem_rate     : real    := 150.0;                         -- tremolo LFO, Hz (320 frames per cycle)
     constant c_trem_depth    : real    := 0.5;                           -- tremolo depth
-    constant c_tone_cutoff   : real    := 3000.0;                        -- tone filter cutoff, Hz
+    constant c_tone_row      : natural := 30;                            -- tone filter cutoff at power-up: a row of its table (not top's default, so a missed connection shows)
+    constant c_tone_row_pc   : natural := 33;                            -- mode 4: the row the PC then asks for
     constant c_tone_q        : real    := 0.707;                         -- tone filter Q
     constant c_no_frame      : integer := integer'low;                   -- "no filter input in this frame"
     constant c_uart_clks     : natural := 16;                            -- g_uart_clks_per_bit for the test
@@ -388,10 +392,12 @@ architecture sim of top_tb is
     -- maths, for tone_model.
 
     function tone_coeff (
-        name : string
+        name : string;
+        row  : natural
     ) return signed is
 
-        constant w0    : real := 2.0 * MATH_PI * c_tone_cutoff / 48000.0;
+        constant hz    : real := 500.0 * 16.0 ** (real(row) / 63.0); -- 500 Hz .. 8 kHz
+        constant w0    : real := 2.0 * MATH_PI * hz / 48000.0;
         constant alpha : real := sin(w0) / (2.0 * c_tone_q);
         variable v     : real;
 
@@ -475,33 +481,82 @@ architecture sim of top_tb is
 
     type t_uart_bytes is array (natural range <>) of std_logic_vector(7 downto 0);
 
-    constant c_uart_cmds  : t_uart_bytes(0 to 20) :=
+    constant c_uart_cmds : t_uart_bytes(0 to 17) :=
     (
         x"FF",
         x"00",
-        x"00",                                                     -- read 0x7F version
+        x"00", -- read 0x7F version
         x"90",
         x"00",
-        x"00",                                                     -- read 0x10 live state
+        x"00", -- read 0x10 live state
         x"C0",
         x"00",
-        x"00",                                                     -- read 0x40: unknown
+        x"00", -- read 0x40: unknown
         x"84",
         x"00",
-        x"00",                                                     -- read 0x04 tremolo depth
+        x"00", -- read 0x04 tremolo depth
         x"85",
         x"00",
-        x"00",                                                     -- read 0x05 tremolo rate
+        x"00", -- read 0x05 tremolo rate
         x"04",
         x"00",
-        x"00",                                                     -- write 0x04 tremolo depth = 0
-        x"00",
-        x"00",
-        x"90"                                                      -- modes 5 .. 8: write 0x00 control = PC + delay (6: x"A0", 7: x"C0", 8: x"01" x"80", see uart_pc_tx)
+        x"00"  -- write 0x04 tremolo depth = 0
     );
-    signal   uart_replied : boolean               := false;
-    signal   depth0_frame : integer               := integer'high; -- ADC frame when the depth-0 write was ACKed
-    signal   fx_on_frame  : integer               := integer'high; -- modes 5 .. 8: ADC frame when the effect-on write was ACKed
+
+    -- What the PC writes to register 0x00 (control) to turn a mode's effect on.
+    -- Bit 7 is PC control. The other bits: 0 distortion, 1 soft clip, 4 delay,
+    -- 5 mod delay, 6 reverb, 8 noise gate, 9 compressor, 10 hum notch.
+
+    function control_for_mode (
+        mode : natural
+    ) return std_logic_vector is
+    begin
+
+        case mode is
+
+            when 5 =>
+
+                return x"0090"; -- delay
+
+            when 6 =>
+
+                return x"00A0"; -- mod delay
+
+            when 7 =>
+
+                return x"00C0"; -- reverb
+
+            when 8 =>
+
+                return x"0180"; -- noise gate
+
+            when 9 =>
+
+                return x"0181"; -- noise gate + hard clip
+
+            when 10 =>
+
+                return x"0183"; -- noise gate + soft clip
+
+            when 11 =>
+
+                return x"0280"; -- compressor
+
+            when 12 =>
+
+                return x"0480"; -- hum notch
+
+            when others =>
+
+                return x"0000"; -- modes 0 .. 4 use the switches: nothing is written
+
+        end case;
+
+    end function control_for_mode;
+
+    signal uart_replied : boolean := false;
+    signal depth0_frame : integer := integer'high; -- ADC frame when the depth-0 write was ACKed
+    signal fx_on_frame  : integer := integer'high; -- modes 5 and up: ADC frame when the effect-on write was ACKed
 
     type t_sent is array (0 to c_frames + 2) of integer;
 
@@ -513,7 +568,9 @@ architecture sim of top_tb is
     -- and the model's filtered value (c_no_frame: none entered).
     signal tone_in        : t_sent  := (others => c_no_frame);
     signal tone_out       : t_sent  := (others => c_no_frame);
-    signal n_tone_checked : natural := 0; -- filter outputs checked in place
+    signal n_tone_checked : natural := 0;     -- filter outputs checked in place
+    signal tone_row_moved : boolean := false; -- the filter has reached the row the PC asked for
+    signal tone_row_now   : natural := 0;     -- the row in use now
 
     -- Mode 5: the same for the delay.
     signal delay_in        : t_sent  := (others => c_no_frame);
@@ -575,7 +632,7 @@ begin
             g_soft_drive          => c_soft_drive,
             g_tremolo_rate_hz     => c_trem_rate,
             g_tremolo_depth       => c_trem_depth,
-            g_tone_cutoff_hz      => c_tone_cutoff,
+            g_tone_cutoff_row     => c_tone_row,
             g_tone_q              => c_tone_q,
             g_delay_ms            => c_delay_ms,
             g_delay_feedback      => c_delay_fb,
@@ -616,60 +673,62 @@ begin
             uart_rxd_out  => uart_rxd_out
         );
 
-    -- 7. UART commands: the PC sends five reads and a write (two in modes 5 .. 8)
+    -- 7. UART commands: the PC sends five reads and a write (two in modes 5 and up)
     -- back-to-back on
     -- uart_txd_in soon after lock (well before the button at frame
     -- c_press_at); the replies on uart_rxd_out are checked in uart_pc_rx.
     uart_pc_tx : process is
 
-        variable byte_v : std_logic_vector(7 downto 0);
+        variable control : std_logic_vector(15 downto 0);
 
-    begin
+        -- Send one byte as the PC would: start bit, 8 data bits, stop bit.
 
-        wait until led_locked = '1';
-        wait for 5 us;                                         -- s_reset released after lock
+        procedure send_byte (
+            value : std_logic_vector(7 downto 0)
+        ) is
+        begin
 
-        for n in c_uart_cmds'range loop
-
-            exit when n >= 18 and g_mode < 5;                  -- the control write: modes 5 and up only
-            byte_v := c_uart_cmds(n);
-
-            if (n = 20 and g_mode = 6) then
-                byte_v := x"A0";                               -- control = PC + mod delay
-            elsif (n = 20 and g_mode = 7) then
-                byte_v := x"C0";                               -- control = PC + reverb
-            elsif (n = 19 and g_mode = 11) then
-                byte_v := x"02";                               -- control = PC + compressor (bit 9: the high byte)
-            elsif (n = 20 and g_mode = 11) then
-                byte_v := x"80";
-            elsif (n = 19 and g_mode = 12) then
-                byte_v := x"04";                               -- control = PC + hum notch (bit 10: the high byte)
-            elsif (n = 20 and g_mode = 12) then
-                byte_v := x"80";
-            elsif (n = 19 and g_mode >= 8) then
-                byte_v := x"01";                               -- control = PC + gate (bit 8: the high byte)
-            elsif (n = 20 and g_mode = 8) then
-                byte_v := x"80";
-            elsif (n = 20 and g_mode = 9) then
-                byte_v := x"81";                               -- + hard clip (distortion on, soft off)
-            elsif (n = 20 and g_mode = 10) then
-                byte_v := x"83";                               -- + soft clip
-            end if;
-
-            uart_txd_in <= '0';                                -- start bit
+            uart_txd_in <= '0';  -- start bit
             wait for c_uart_bit;
 
-            for i in 0 to 7 loop                               -- LSB first
+            for i in 0 to 7 loop -- LSB first
 
-                uart_txd_in <= byte_v(i);
+                uart_txd_in <= value(i);
                 wait for c_uart_bit;
 
             end loop;
 
-            uart_txd_in <= '1';                                -- stop bit
+            uart_txd_in <= '1';  -- stop bit
             wait for c_uart_bit;
 
+        end procedure send_byte;
+
+    begin
+
+        wait until led_locked = '1';
+        wait for 5 us;                                                  -- s_reset released after lock
+
+        -- Every mode: the same commands.
+        for n in c_uart_cmds'range loop
+
+            send_byte(c_uart_cmds(n));
+
         end loop;
+
+        -- Mode 4: then move the tone filter's cutoff.
+        if (g_mode = 4) then
+            send_byte(x"1D");                                           -- write register 0x1D
+            send_byte(x"00");
+            send_byte(std_logic_vector(to_unsigned(c_tone_row_pc, 8)));
+        end if;
+
+        -- Modes 5 and up: then turn the mode's effect on.
+        if (g_mode >= 5) then
+            control := control_for_mode(g_mode);
+            send_byte(x"00");                                           -- write register 0x00
+            send_byte(control(15 downto 8));
+            send_byte(control(7 downto 0));
+        end if;
 
         wait;
 
@@ -702,7 +761,7 @@ begin
         (
             x"06",
             x"00",
-            x"09",                                                                                -- version: ACK, 9
+            x"0C",                                                                                -- version: ACK, 12
             x"06",
             "0000000" & tone_sw,
             live,                                                                                 -- live: ACK, value
@@ -719,7 +778,7 @@ begin
 
         for n in expect'range loop
 
-            exit when n = 14 and g_mode < 5;
+            exit when n = 14 and g_mode < 4;
 
             wait until uart_rxd_out = '0';                                                        -- start bit
             wait for c_uart_bit / 2;
@@ -772,12 +831,10 @@ begin
         alias f_in_vld  is << signal .top_tb.dut.s_mod_sample_valid : std_logic >>;
         alias f_out     is << signal .top_tb.dut.s_lowpass_sample : signed(23 downto 0) >>;
         alias f_out_vld is << signal .top_tb.dut.s_lowpass_sample_valid : std_logic >>;
+        alias row_asked is << signal .top_tb.dut.s_tone_cutoff_row : natural range 0 to 63 >>;
 
-        constant b0 : signed(17 downto 0) := tone_coeff("b0");
-        constant b1 : signed(17 downto 0) := tone_coeff("b1");
-        constant b2 : signed(17 downto 0) := tone_coeff("b2");
-        constant a1 : signed(17 downto 0) := tone_coeff("a1");
-        constant a2 : signed(17 downto 0) := tone_coeff("a2");
+        variable row   : natural := c_tone_row;            -- the row in use
+        variable count : natural := 0;                     -- samples since the last step
 
         variable x1        : signed(23 downto 0) := (others => '0');
         variable x2        : signed(23 downto 0) := (others => '0');
@@ -821,9 +878,12 @@ begin
                 y1      := (others => '0');
                 y2      := (others => '0');
                 pending := false;
+                row     := row_asked;
+                count   := 0;
             elsif (f_in_vld = '1') then
-                acc := resize(b0 * f_in, 45) + resize(b1 * x1, 45) + resize(b2 * x2, 45)
-                       - resize(a1 * y1, 45) - resize(a2 * y2, 45);
+                acc := resize(tone_coeff("b0", row) * f_in, 45) + resize(tone_coeff("b1", row) * x1, 45)
+                       + resize(tone_coeff("b2", row) * x2, 45) - resize(tone_coeff("a1", row) * y1, 45)
+                       - resize(tone_coeff("a2", row) * y2, 45);
                 r   := shift_right(acc + 2 ** 15, 16);
                 if (r > 2 ** 23 - 1) then
                     y := to_signed(2 ** 23 - 1, 24);
@@ -842,6 +902,21 @@ begin
                     tone_in(adc_frame)  <= to_integer(f_in);
                     tone_out(adc_frame) <= to_integer(y);
                 end if;
+
+                -- Every 4th sample: one row nearer the one asked for.
+                count := count + 1;
+                if (count = 4) then
+                    count := 0;
+                    if (row < row_asked) then
+                        row := row + 1;
+                    elsif (row > row_asked) then
+                        row := row - 1;
+                    end if;
+                end if;
+                if (row = c_tone_row_pc) then
+                    tone_row_moved <= true;
+                end if;
+                tone_row_now <= row;
             end if;
 
         end loop;
@@ -1182,7 +1257,7 @@ begin
     -- Every mode: the gate settings ctrl_regs sends out are top's dBFS and
     -- ms generics converted (checks top's maths and the wiring).
     -- Mode 8: the gate model, on top's own clock and reset, fed with the
-    -- gate's real input (i2s_rx's output). Per sample, as gate_fixed in
+    -- gate's real input (the notch mux's output). Per sample, as gate_fixed in
     -- model/noise_gate_model.py and noise_gate_tb:
     --   a = |x|; env += (a - env) >> 6 if a > env, else >> 10 (floor)
     --   closed -> open: env > open (= threshold x 4)
@@ -2097,6 +2172,14 @@ begin
                 assert n_filt > c_frames / 2 and n_tone_checked > c_frames - 10
                     report "tone coverage: " & integer'image(n_filt) & " frames changed by the filter, "
                            & integer'image(n_tone_checked) & " filter outputs checked"
+                    severity failure;
+                -- The PC's write moved the cutoff, and the button put it back.
+                assert tone_row_moved
+                    report "tone cutoff: never reached row " & integer'image(c_tone_row_pc) & ", which the PC asked for"
+                    severity failure;
+                assert tone_row_now = c_tone_row
+                    report "tone cutoff: at row " & integer'image(tone_row_now) & " after the button, expected "
+                           & integer'image(c_tone_row)
                     severity failure;
                 report "TONE run: " & integer'image(n_pass) & " frames exact at the DAC, in "
                        & integer'image(runs) & " stretches; " & integer'image(n_filt)

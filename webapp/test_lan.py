@@ -104,6 +104,54 @@ def test_host_name_only(header: str, name: str) -> None:
     assert server.host_name_only(header) == name
 
 
+# --- The Origin check (all the time, --lan or not) -----------------------------
+
+
+FOREIGN_ORIGINS = [
+    "https://evil.example",  # another web site
+    "http://127.0.0.1:9999",  # another program's page on this PC
+    "http://localhost:8000",  # not the address this request was sent to
+    "null",  # a page that hides where it came from (a local file, a sandbox)
+    "",
+]
+
+
+@pytest.mark.parametrize("origin", FOREIGN_ORIGINS)
+@pytest.mark.parametrize("path", ["/api/defaults", "/api/presets/Delay/load"])
+def test_another_sites_page_cannot_change_the_pedal(origin: str, path: str) -> None:
+    """A POST from another site's page is refused, and changes nothing."""
+    client = client_for("127.0.0.1")
+    before = client.get("/api/status").json()
+    writes_before = server.write_count
+    reply = client.post(path, headers={"Origin": origin})
+    assert reply.status_code == 403
+    assert "another site" in reply.json()["detail"]["error"]
+    assert server.write_count == writes_before
+    assert client.get("/api/status").json()["settings"] == before["settings"]
+
+
+@pytest.mark.parametrize("method", ["GET", "PUT", "DELETE"])
+def test_other_methods_from_another_site_are_refused(method: str) -> None:
+    """The check is on every request, not only POST."""
+    reply = client_for("127.0.0.1").request(
+        method, "/api/registers/out_gain", headers={"Origin": "https://evil.example"}
+    )
+    assert reply.status_code == 403
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_the_pedals_own_page_can_change_it(host: str) -> None:
+    """The Origin a browser sends from the pedal's own page is let through."""
+    reply = client_for(host).post("/api/defaults", headers={"Origin": f"http://{host}:8000"})
+    assert reply.status_code == 200
+
+
+def test_the_token_does_not_get_round_the_origin_check(lan: None) -> None:
+    """With --lan: a foreign Origin is refused even with the right token."""
+    headers = {"Origin": "https://evil.example", "Authorization": f"Bearer {TOKEN}"}
+    assert client_for(PC_ADDRESS).post("/api/defaults", headers=headers).status_code == 403
+
+
 # --- The token (--lan only) ----------------------------------------------------
 
 

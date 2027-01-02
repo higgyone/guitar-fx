@@ -62,8 +62,8 @@ Tasks that need Vivado. Tick them off on the Vivado PC and push.
   Then the flash (`program_flash.tcl`, `status` after a power cycle).
 - [ ] Web app tests on the board (branch `webapp-spec`, 2026-12-06): after
   `pip install -r model\requirements.txt`, run
-  `.venv\Scripts\python -m pytest webapp -v --board COMx`. Expect 27 passed,
-  10 skipped (the fake-only tests). Any failure that passes on the fake means
+  `.venv\Scripts\python -m pytest webapp -v --board COMx`. The fake-only tests
+  are skipped (37 tests then, about 245 now). Any failure that passes on the fake means
   `fake_fpga.py` and the FPGA disagree. Repeat after every new bitstream.
 - [x] Compressor attack register (branch `compressor-attack`, 2026-12-26):
   no new files. All 12 `top_tb` modes already pass in CLI xsim. Built
@@ -81,3 +81,10 @@ Tasks that need Vivado. Tick them off on the Vivado PC and push.
 - [x] Compressor attack default 1.33 ms (2026-12-29): no new files. Timing
   met, WNS +0.436 ns; in the flash, power-on settings checked, web app
   tests on the board: 168 passed, 49 skipped.
+- [ ] New testbench `sim/top_chain_tb.vhd` (2027-01-01): re-run
+  `scripts/create_project.tcl` to have it in the Vivado project. It passes in
+  CLI xsim. No new bitstream is needed.
+- [x] Sample capture, version 10 (branch `spectrum`, 2026-12-31): new files
+  `sample_capture.vhd`, its testbench and `top_capture_tb.vhd`, so
+  `scripts/create_project.tcl` re-run. Timing met, WNS +0.340 ns; in the
+  flash, `fx.py status` reads version 10.

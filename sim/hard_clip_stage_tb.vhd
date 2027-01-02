@@ -116,7 +116,7 @@ begin
             report name & ": ok, latency " & integer'image(cycles) & " clock(s)"
                 severity note;
 
-            -- Idle gap between samples (real system: 2083 clocks).
+            -- Idle gap between samples (real system: 2048 clocks).
             for i in 1 to 5 loop
 
                 wait until rising_edge(clk);

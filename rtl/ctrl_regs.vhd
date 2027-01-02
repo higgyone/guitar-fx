@@ -75,10 +75,19 @@
 --            6 = 1.3 ms, 8 = 5.3 ms)
 --            -> comp_attack = value, clamped to 4 .. 8 (the register keeps
 --               what was written)
+--   0x1B R/W sample capture for the spectrum: writing bit 0 = 1 starts one
+--            (capture_start, one clock; nothing is stored here); reading
+--            gives capture_ready in bit 0
+--   0x1C R   the captured samples: cmd_decoder sends them itself; here it is
+--            only marked as a register that can be read
+--   0x1D R/W tone cutoff, a row of tone_stage's table, 0 .. 63: 500 Hz * 16
+--            ** (row / 63), so 0 = 500 Hz, 41 = 3038 Hz, 63 = 8 kHz
+--            -> tone_cutoff_row = value, 64 and above give 63 (the register
+--               keeps what was written)
 --   0x7F R   version (g_version)
 -- Padding with zeros at the bottom adds fraction bits: same value, the sign
 -- bit stays on top. Any other register: not valid (cmd_decoder replies NAK);
--- writing 0x10, 0x19 or 0x7F: not writable (NAK too).
+-- writing 0x10, 0x19, 0x1C or 0x7F: not writable (NAK too).
 --
 -- reg_addr bit 7 is cmd_decoder's read flag; the register number is bits
 -- 6..0. reg_addr_valid, reg_addr_writable and reg_rdata answer straight
@@ -126,7 +135,8 @@ entity ctrl_regs is
         g_default_comp_slope     : natural := 49152; -- Q0.16: 4:1
         g_default_comp_makeup    : natural := 1020;  -- log2 units x 1024: +6 dB
         g_default_comp_attack    : natural := 8;     -- attack shift, 4 .. 8: 5.3 ms
-        g_version                : natural := 9      -- read back at 0x7F (9: the hum notch, control bit 10)
+        g_default_tone_cutoff    : natural := 41;    -- table row, 0 .. 63: 3038 Hz
+        g_version                : natural := 12     -- read back at 0x7F (12: UART at 921 600 baud)
     );
     port (
         clk   : in    std_logic; -- s_clk, 98.305 MHz
@@ -180,14 +190,55 @@ entity ctrl_regs is
         comp_slope          : out   unsigned(15 downto 0); -- Q0.16, to compressor
         comp_makeup         : out   unsigned(11 downto 0); -- log2 units x 1024, to compressor
         comp_attack         : out   unsigned(3 downto 0);  -- attack shift, 4 .. 8, to compressor
-        comp_gain_reduction : in    unsigned(15 downto 0)  -- from compressor: read at 0x19
+        comp_gain_reduction : in    unsigned(15 downto 0); -- from compressor: read at 0x19
+
+        capture_ready : in    std_logic; -- from sample_capture: '1' when the whole block is stored
+        capture_start : out   std_logic; -- to sample_capture: one-clock pulse, capture a block now
+
+        tone_cutoff_row : out   natural range 0 to 63 -- to tone_stage: which cutoff, 0 = 500 Hz, 63 = 8 kHz
     );
 end entity ctrl_regs;
 
 architecture rtl of ctrl_regs is
 
-    -- Stored registers 0x00 .. 0x0D, 0x11 .. 0x18 and 0x1A (16 bits each, as the
-    -- PC sends them), starting at the defaults (power-up; reset sets them
+    -- Register numbers, in hex as in the register map above.
+    -- A stored register's number and value have matching names: c_reg_delay is
+    -- the number, s_reg_delay the value.
+    constant c_reg_ctrl            : natural := 16#00#;
+    constant c_reg_out_gain        : natural := 16#01#;
+    constant c_reg_drive           : natural := 16#02#;
+    constant c_reg_threshold       : natural := 16#03#;
+    constant c_reg_tremolo_depth   : natural := 16#04#;
+    constant c_reg_tremolo_rate    : natural := 16#05#;
+    constant c_reg_delay           : natural := 16#06#;
+    constant c_reg_delay_feedback  : natural := 16#07#;
+    constant c_reg_delay_mix       : natural := 16#08#;
+    constant c_reg_mod_rate        : natural := 16#09#;
+    constant c_reg_mod_base        : natural := 16#0A#;
+    constant c_reg_mod_depth       : natural := 16#0B#;
+    constant c_reg_mod_feedback    : natural := 16#0C#;
+    constant c_reg_mod_mix         : natural := 16#0D#;
+    constant c_reg_live            : natural := 16#10#; -- read only: what is really on
+    constant c_reg_reverb_feedback : natural := 16#11#;
+    constant c_reg_reverb_damp     : natural := 16#12#;
+    constant c_reg_reverb_mix      : natural := 16#13#;
+    constant c_reg_gate_threshold  : natural := 16#14#;
+    constant c_reg_gate_fade       : natural := 16#15#;
+    constant c_reg_comp_threshold  : natural := 16#16#;
+    constant c_reg_comp_slope      : natural := 16#17#;
+    constant c_reg_comp_makeup     : natural := 16#18#;
+    constant c_reg_comp_reduction  : natural := 16#19#; -- read only: the compressor's meter
+    constant c_reg_comp_attack     : natural := 16#1A#;
+    constant c_reg_capture         : natural := 16#1B#; -- write: start a capture; read: is it ready
+    constant c_reg_samples         : natural := 16#1C#; -- read only: sent by cmd_decoder
+    constant c_reg_tone_cutoff     : natural := 16#1D#;
+    constant c_reg_version         : natural := 16#7F#; -- read only
+
+    -- The last row of tone_stage's table of cutoffs (its c_rows - 1).
+    constant c_last_tone_row : natural := 63;
+
+    -- Stored registers 0x00 .. 0x0D, 0x11 .. 0x18, 0x1A and 0x1D (16 bits each,
+    -- as the PC sends them), starting at the defaults (power-up; reset sets them
     -- again).
     signal s_reg_ctrl            : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_ctrl, 16));
     signal s_reg_out_gain        : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_out_gain, 16));
@@ -213,10 +264,13 @@ architecture rtl of ctrl_regs is
     signal s_reg_comp_slope     : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_comp_slope, 16));
     signal s_reg_comp_makeup    : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_comp_makeup, 16));
     signal s_reg_comp_attack    : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_comp_attack, 16));
+    signal s_reg_tone_cutoff    : std_logic_vector(15 downto 0) := std_logic_vector(to_unsigned(g_default_tone_cutoff, 16));
 
     signal s_addr       : natural range 0 to 127;        -- register number: reg_addr bits 6..0
     signal s_pc_control : std_logic;                     -- register 0x00 bit 7
     signal s_live       : std_logic_vector(15 downto 0); -- register 0x10: the live state
+
+    signal s_capture_start : std_logic := '0'; -- one-clock pulse: capture a block now
 
 begin
 
@@ -229,6 +283,9 @@ begin
     begin
 
         if rising_edge(clk) then
+            -- Default: no start, so a start lasts one clock.
+            s_capture_start <= '0';
+
             if (reset = '1') then
                 s_reg_ctrl            <= std_logic_vector(to_unsigned(g_default_ctrl, 16));
                 s_reg_out_gain        <= std_logic_vector(to_unsigned(g_default_out_gain, 16));
@@ -253,101 +310,110 @@ begin
                 s_reg_comp_slope      <= std_logic_vector(to_unsigned(g_default_comp_slope, 16));
                 s_reg_comp_makeup     <= std_logic_vector(to_unsigned(g_default_comp_makeup, 16));
                 s_reg_comp_attack     <= std_logic_vector(to_unsigned(g_default_comp_attack, 16));
+                s_reg_tone_cutoff     <= std_logic_vector(to_unsigned(g_default_tone_cutoff, 16));
             elsif (reg_write = '1') then
 
                 case s_addr is
 
-                    when 0 =>
+                    when c_reg_ctrl =>
 
                         s_reg_ctrl <= reg_data;
 
-                    when 1 =>
+                    when c_reg_out_gain =>
 
                         s_reg_out_gain <= reg_data;
 
-                    when 2 =>
+                    when c_reg_drive =>
 
                         s_reg_drive <= reg_data;
 
-                    when 3 =>
+                    when c_reg_threshold =>
 
                         s_reg_threshold <= reg_data;
 
-                    when 4 =>
+                    when c_reg_tremolo_depth =>
 
                         s_reg_tremolo_depth <= reg_data;
 
-                    when 5 =>
+                    when c_reg_tremolo_rate =>
 
                         s_reg_tremolo_rate <= reg_data;
 
-                    when 6 =>
+                    when c_reg_delay =>
 
                         s_reg_delay <= reg_data;
 
-                    when 7 =>
+                    when c_reg_delay_feedback =>
 
                         s_reg_delay_feedback <= reg_data;
 
-                    when 8 =>
+                    when c_reg_delay_mix =>
 
                         s_reg_delay_mix <= reg_data;
 
-                    when 9 =>
+                    when c_reg_mod_rate =>
 
                         s_reg_mod_rate <= reg_data;
 
-                    when 10 =>
+                    when c_reg_mod_base =>
 
                         s_reg_mod_base <= reg_data;
 
-                    when 11 =>
+                    when c_reg_mod_depth =>
 
                         s_reg_mod_depth <= reg_data;
 
-                    when 12 =>
+                    when c_reg_mod_feedback =>
 
                         s_reg_mod_feedback <= reg_data;
 
-                    when 13 =>
+                    when c_reg_mod_mix =>
 
                         s_reg_mod_mix <= reg_data;
 
-                    when 16#11# =>
+                    when c_reg_reverb_feedback =>
 
                         s_reg_reverb_feedback <= reg_data;
 
-                    when 16#12# =>
+                    when c_reg_reverb_damp =>
 
                         s_reg_reverb_damp <= reg_data;
 
-                    when 16#13# =>
+                    when c_reg_reverb_mix =>
 
                         s_reg_reverb_mix <= reg_data;
 
-                    when 16#14# =>
+                    when c_reg_gate_threshold =>
 
                         s_reg_gate_threshold <= reg_data;
 
-                    when 16#15# =>
+                    when c_reg_gate_fade =>
 
                         s_reg_gate_fade <= reg_data;
 
-                    when 16#16# =>
+                    when c_reg_comp_threshold =>
 
                         s_reg_comp_threshold <= reg_data;
 
-                    when 16#17# =>
+                    when c_reg_comp_slope =>
 
                         s_reg_comp_slope <= reg_data;
 
-                    when 16#18# =>
+                    when c_reg_comp_makeup =>
 
                         s_reg_comp_makeup <= reg_data;
 
-                    when 16#1A# =>
+                    when c_reg_comp_attack =>
 
                         s_reg_comp_attack <= reg_data;
+
+                    when c_reg_capture =>
+
+                        s_capture_start <= reg_data(0);
+
+                    when c_reg_tone_cutoff =>
+
+                        s_reg_tone_cutoff <= reg_data;
 
                     when others =>
 
@@ -372,162 +438,178 @@ begin
 
         case s_addr is
 
-            when 0 =>
+            when c_reg_ctrl =>
 
                 reg_rdata         <= s_reg_ctrl;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 1 =>
+            when c_reg_out_gain =>
 
                 reg_rdata         <= s_reg_out_gain;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 2 =>
+            when c_reg_drive =>
 
                 reg_rdata         <= s_reg_drive;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 3 =>
+            when c_reg_threshold =>
 
                 reg_rdata         <= s_reg_threshold;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 4 =>
+            when c_reg_tremolo_depth =>
 
                 reg_rdata         <= s_reg_tremolo_depth;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 5 =>
+            when c_reg_tremolo_rate =>
 
                 reg_rdata         <= s_reg_tremolo_rate;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 6 =>
+            when c_reg_delay =>
 
                 reg_rdata         <= s_reg_delay;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 7 =>
+            when c_reg_delay_feedback =>
 
                 reg_rdata         <= s_reg_delay_feedback;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 8 =>
+            when c_reg_delay_mix =>
 
                 reg_rdata         <= s_reg_delay_mix;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 9 =>
+            when c_reg_mod_rate =>
 
                 reg_rdata         <= s_reg_mod_rate;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 10 =>
+            when c_reg_mod_base =>
 
                 reg_rdata         <= s_reg_mod_base;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 11 =>
+            when c_reg_mod_depth =>
 
                 reg_rdata         <= s_reg_mod_depth;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 12 =>
+            when c_reg_mod_feedback =>
 
                 reg_rdata         <= s_reg_mod_feedback;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 13 =>
+            when c_reg_mod_mix =>
 
                 reg_rdata         <= s_reg_mod_mix;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#10# =>                                                      -- live state: read only
+            when c_reg_live =>                                                                -- live state: read only
 
                 reg_rdata      <= s_live;
                 reg_addr_valid <= '1';
 
-            when 16#11# =>
+            when c_reg_reverb_feedback =>
 
                 reg_rdata         <= s_reg_reverb_feedback;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#12# =>
+            when c_reg_reverb_damp =>
 
                 reg_rdata         <= s_reg_reverb_damp;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#13# =>
+            when c_reg_reverb_mix =>
 
                 reg_rdata         <= s_reg_reverb_mix;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#14# =>
+            when c_reg_gate_threshold =>
 
                 reg_rdata         <= s_reg_gate_threshold;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#15# =>
+            when c_reg_gate_fade =>
 
                 reg_rdata         <= s_reg_gate_fade;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#16# =>
+            when c_reg_comp_threshold =>
 
                 reg_rdata         <= s_reg_comp_threshold;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#17# =>
+            when c_reg_comp_slope =>
 
                 reg_rdata         <= s_reg_comp_slope;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#18# =>
+            when c_reg_comp_makeup =>
 
                 reg_rdata         <= s_reg_comp_makeup;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#19# =>                                                      -- gain reduction: read only
+            when c_reg_comp_reduction =>                                                      -- gain reduction: read only
 
                 reg_rdata      <= std_logic_vector(comp_gain_reduction);
                 reg_addr_valid <= '1';
 
-            when 16#1A# =>
+            when c_reg_comp_attack =>
 
                 reg_rdata         <= s_reg_comp_attack;
                 reg_addr_valid    <= '1';
                 reg_addr_writable <= '1';
 
-            when 16#7F# =>                                                      -- version: read only
+            when c_reg_capture =>
+
+                reg_rdata(0)      <= capture_ready;                                           -- '1': the whole block is stored
+                reg_addr_valid    <= '1';
+                reg_addr_writable <= '1';
+
+            when c_reg_samples =>                                                             -- the samples: read only, sent by cmd_decoder
+
+                reg_addr_valid <= '1';
+
+            when c_reg_tone_cutoff =>
+
+                reg_rdata         <= s_reg_tone_cutoff;
+                reg_addr_valid    <= '1';
+                reg_addr_writable <= '1';
+
+            when c_reg_version =>                                                             -- version: read only
 
                 reg_rdata      <= std_logic_vector(to_unsigned(g_version, 16));
                 reg_addr_valid <= '1';
 
             when others =>
 
-                null;                                                           -- unknown: stays not valid
+                null;                                                                         -- unknown: stays not valid
 
         end case;
 
@@ -598,6 +680,14 @@ begin
     -- than drop the bit and wrap to a short delay.
     delay_samples <= (others => '1') when s_reg_delay(15) = '1' else
                      unsigned(s_reg_delay(14 downto 0));
+
+    -- Row limit: the register is 16 bits, but the table stops at
+    -- c_last_tone_row. Compares all 16 bits: 64 (low 6 bits = 0) must give the
+    -- last row, not row 0.
+    tone_cutoff_row <= to_integer(unsigned(s_reg_tone_cutoff(5 downto 0))) when unsigned(s_reg_tone_cutoff) <= c_last_tone_row else
+                       c_last_tone_row;
+
+    capture_start <= s_capture_start;
 
     -- Register 0x10: what the effects are really doing, and the switches.
     s_live <=

@@ -83,6 +83,11 @@ def setting(name: str) -> float:
     return client.get(f"/api/registers/{name}").json()["value"]
 
 
+def preset_names() -> list[str]:
+    """The names in the preset list, in its order."""
+    return [preset["name"] for preset in client.get("/api/presets").json()]
+
+
 def write_file(path: Path, presets: list[dict]) -> None:
     """Write a presets file by hand (as a hand edit, or an older file, would be).
 
@@ -120,7 +125,7 @@ def test_save_holds_what_the_board_holds() -> None:
     assert preset["effects"]["reverb"] is False
     assert preset["settings"]["delay_time"] == "300.0"
     assert float(preset["settings"]["tremolo_rate"]) == pytest.approx(6, abs=0.001)
-    assert client.get("/api/presets").json() == ["Slow echo"]
+    assert preset_names() == ["Slow echo"]
     assert client.get("/api/presets/Slow echo").json() == preset
 
 
@@ -147,7 +152,65 @@ def test_save_keeps_the_order_new_ones_at_the_end() -> None:
     for name in ["One", "Two", "Three"]:
         client.put(f"/api/presets/{name}")
     client.put("/api/presets/Two")
-    assert client.get("/api/presets").json() == ["One", "Two", "Three"]
+    assert preset_names() == ["One", "Two", "Three"]
+
+
+def test_list_gives_group_about_and_untested(presets_file: Path) -> None:
+    """The list carries what the drop-down shows; a plain preset has none of it."""
+    warm = {"name": "Warm", "group": "Clean", "about": "jazz", "untested": True}
+    write_file(presets_file, [{**warm, "effects": {}, "settings": {}}])
+    client.put("/api/presets/Mine")
+    plain = {"name": "Mine", "group": None, "about": None, "untested": False}
+    assert client.get("/api/presets").json() == [warm, plain]
+
+
+def test_saving_over_an_untested_preset(presets_file: Path) -> None:
+    """It stays in its group, and the untested mark goes: it has been tried now."""
+    warm = {"name": "Warm", "group": "Clean", "about": "jazz", "untested": True}
+    write_file(presets_file, [{**warm, "effects": {}, "settings": {}}])
+    client.put("/api/presets/Warm")
+    assert client.get("/api/presets").json() == [{**warm, "untested": False}]
+
+
+def save_in_group(name: str, group: str | None) -> dict:
+    """Save a preset in a group (None: in no group), and check it worked."""
+    reply = client.put(f"/api/presets/{name}", json={"group": group})
+    assert reply.status_code == 200, reply.text
+    return reply.json()
+
+
+def test_save_into_a_new_group_then_join_it() -> None:
+    """A new group is made by using it; "my songs" joins "My songs"."""
+    assert save_in_group("One", "My songs")["group"] == "My songs"
+    assert save_in_group("Two", "my songs")["group"] == "My songs"
+    groups = [preset["group"] for preset in client.get("/api/presets").json()]
+    assert groups == ["My songs", "My songs"]
+
+
+def test_saving_over_a_preset_can_move_it() -> None:
+    """Its group is kept unless the save gives another, or null for none."""
+    save_in_group("One", "Clean")
+    assert client.put("/api/presets/One").json()["group"] == "Clean"
+    assert client.put("/api/presets/One", json={}).json()["group"] == "Clean"
+    assert save_in_group("One", "Heavy")["group"] == "Heavy"
+    assert "group" not in save_in_group("One", None)
+
+
+def test_deleting_the_last_in_a_group_removes_the_group() -> None:
+    """A group is only its presets: nothing of it is left behind."""
+    save_in_group("One", "Clean")
+    save_in_group("Two", "Heavy")
+    assert client.delete("/api/presets/One").json() == {"deleted": "One"}
+    assert [preset["group"] for preset in client.get("/api/presets").json()] == ["Heavy"]
+
+
+@pytest.mark.parametrize("group", ["", " Clean", "Clean ", "Lead!", "a" * 31])
+def test_bad_group_names_refused(group: str) -> None:
+    """400, and nothing is saved."""
+    reply = client.put("/api/presets/One", json={"group": group})
+    assert reply.status_code == 400
+    assert "group name" in reply.json()["detail"]["error"]
+    assert preset_names() == []
 
 
 def test_names_ignore_case() -> None:
@@ -158,7 +221,7 @@ def test_names_ignore_case() -> None:
     switch("reverb", False)
     reply = client.put("/api/presets/hall")
     assert reply.status_code == 200
-    assert client.get("/api/presets").json() == ["hall"]  # one preset, the new spelling
+    assert preset_names() == ["hall"]  # one preset, the new spelling
     assert client.get("/api/presets/HALL").json()["effects"]["reverb"] is False
 
 
@@ -171,7 +234,7 @@ def test_bad_names_refused(name: str) -> None:
     reply = client.put(f"/api/presets/{name}")
     assert reply.status_code == 400
     assert "1 .. 30 letters" in reply.json()["detail"]["hint"]
-    assert client.get("/api/presets").json() == []
+    assert preset_names() == []
 
 
 @pytest.mark.parametrize("name", ["a", "a" * 30, "Clean verse", "lead-2_b"])
@@ -179,7 +242,7 @@ def test_good_names_kept_as_typed(name: str) -> None:
     """Names at the limits, with spaces, digits, - and _ are fine, and kept exactly."""
     reply = client.put(f"/api/presets/{name}")
     assert reply.status_code == 200, reply.text
-    assert client.get("/api/presets").json() == [name]
+    assert preset_names() == [name]
 
 
 def test_unknown_preset_is_404() -> None:
@@ -350,7 +413,7 @@ def test_delete() -> None:
     reply = client.delete("/api/presets/two")
     assert reply.status_code == 200
     assert reply.json() == {"deleted": "Two"}
-    assert client.get("/api/presets").json() == ["One", "Three"]
+    assert preset_names() == ["One", "Three"]
     assert client.get("/api/presets/Two").status_code == 404
 
 
@@ -405,9 +468,18 @@ def test_defaults_match_top() -> None:
     expected["drive_gain"] = round(top_generic(text, "g_drive_gain")) >> 2
     expected["threshold"] = round(top_generic(text, "g_threshold")) >> 7  # Q0.23 -> Q0.16
     expected["comp_attack"] = round(top_generic(text, "g_comp_attack_shift"))
+    expected["tone_cutoff"] = round(top_generic(text, "g_tone_cutoff_row"))
     assert set(fx.DEFAULTS) == set(fx.SETTINGS)
     raws = {name: fx.to_raw(fx.REGISTERS[name].fmt, text) for name, text in fx.DEFAULTS.items()}
     assert raws == expected
+
+
+def test_the_fake_powers_up_with_the_defaults() -> None:
+    """A new fake FPGA holds the same settings as the real pedal at power-on."""
+    fake = FakeFpga()
+    for name, text in server.fx.DEFAULTS.items():
+        register = server.fx.REGISTERS[name]
+        assert fake.regs[register.addr] == server.fx.to_raw(register.fmt, text), name
 
 
 def test_defaults_put_everything_back() -> None:
@@ -426,7 +498,7 @@ def test_defaults_put_everything_back() -> None:
         raw = server.fx.to_raw(server.fx.REGISTERS[name].fmt, text)
         assert body["settings"][name]["raw"] == raw, name
     assert [bit for bit, on in body["control"].items() if on] == ["pc_control"]
-    assert client.get("/api/presets").json() == []  # not a preset: nothing saved
+    assert preset_names() == []  # not a preset: nothing saved
 
 
 def test_defaults_on_an_older_board(fake: FakeFpga) -> None:
@@ -448,7 +520,7 @@ def test_committed_presets_all_load(monkeypatch: pytest.MonkeyPatch) -> None:
     fx.py's ranges. Only loads, so the committed file is never written.
     """
     monkeypatch.setattr(server, "PRESETS_FILE", COMMITTED_FILE)
-    names = client.get("/api/presets").json()
+    names = preset_names()
     assert len(names) >= 5
     assert len({name.casefold() for name in names}) == len(names)  # no two the same
     for name in names:
@@ -456,3 +528,16 @@ def test_committed_presets_all_load(monkeypatch: pytest.MonkeyPatch) -> None:
         reply = client.post(f"/api/presets/{name}/load")
         assert reply.status_code == 200, (name, reply.text)
         assert reply.json()["not_on_board"] == [], name
+
+
+def test_committed_groups_are_whole() -> None:
+    """A preset in a group has every setting and every effect but the hum notch.
+
+    The hum notch is for the room, not the sound, so these leave it as it is.
+    """
+    presets = json.loads(COMMITTED_FILE.read_text(encoding="utf-8"))["presets"]
+    grouped = [preset for preset in presets if "group" in preset]
+    assert {preset["group"] for preset in grouped} == {"Clean", "Crunch", "Heavy", "Space"}
+    for preset in grouped:
+        assert list(preset["settings"]) == server.PRESET_SETTINGS, preset["name"]
+        assert set(server.PRESET_BITS) - set(preset["effects"]) <= {"hum_notch"}, preset["name"]

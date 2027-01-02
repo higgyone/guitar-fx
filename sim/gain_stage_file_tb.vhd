@@ -5,7 +5,7 @@
 -- g_out_file, one per line. No checking here: the Python run script compares
 -- the output with the bit-exact model (model/gain_stage_model.py).
 --
--- Samples are 8 clocks apart (not the real 2083) so a 5 s file simulates in
+-- Samples are 8 clocks apart (not the real 2048) so a 5 s file simulates in
 -- seconds; gain_stage only needs sample_in_valid pulses, not real timing.
 --
 -- File paths are relative to the directory the simulator runs in. GHDL from

@@ -1,5 +1,5 @@
--- uart: the whole UART as one block, 8N1 at 115 200 baud (g_clks_per_bit
--- 853 at 98.305 MHz): uart_rx, uart_fifo and uart_tx.
+-- uart: the whole UART as one block, 8N1 at 115 200 baud by default
+-- (g_clks_per_bit 853 at 98.305 MHz; top sets 107, 921 600 baud): uart_rx, uart_fifo and uart_tx.
 --
 --   rx ──→ [uart_rx] ──→ rx_data, rx_valid, rx_frame_error
 --
@@ -23,7 +23,7 @@
 -- (So a burst gets one byte more out than the FIFO holds: the first is taken
 -- by uart_tx at once, before the queue fills.)
 --
--- Echo test in top.vhd: rx_data -> tx_data, rx_valid -> tx_valid.
+-- In top.vhd, cmd_decoder takes the received bytes and sends the replies.
 -- Pins: rx <- uart_txd_in (A9), tx -> uart_rxd_out (D10).
 -- Testbench: sim/uart_tb.vhd (end to end, with PC transmitter and receiver
 -- models). Design notes: docs/uart.md.

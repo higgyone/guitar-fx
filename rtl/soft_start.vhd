@@ -1,3 +1,15 @@
+-- soft_start: silence after reset, then a fade-in, so the speakers do not pop
+-- while the audio input settles. A gain_stage whose gain this block controls.
+--
+--   st_mute : gain 0 for g_mute_samples samples
+--   st_ramp : gain rises evenly from 0 to 1.0 over 2**g_ramp_bits samples
+--   st_run  : gain 1.0 from then on, until the next reset
+--
+-- g_ramp_bits must be 15 or less: the gain has 15 fraction bits, so a longer
+-- ramp would need steps smaller than one bit.
+--
+-- Testbench: sim/soft_start_tb.vhd.
+
 library ieee;
     use ieee.std_logic_1164.all;
     use ieee.numeric_std.all;
@@ -19,11 +31,17 @@ end entity soft_start;
 
 architecture rtl of soft_start is
 
+    constant c_ramp_samples : natural := 2 ** g_ramp_bits; -- samples in the ramp
+
+    -- One counter counts the mute, then the ramp, so it must have room for
+    -- whichever is longer. Each state still stops at its own length.
+    constant c_longest_count : natural := maximum(g_mute_samples, c_ramp_samples);
+
     type t_state is (st_mute, st_ramp, st_run); -- the list of states
 
     signal s_state : t_state := st_mute; -- the current state
 
-    signal s_counter : natural range 0 to g_mute_samples - 1 := 0; -- samples counted in the current state
+    signal s_counter : natural range 0 to c_longest_count - 1 := 0; -- samples counted in the current state
 
     signal s_gain : signed(17 downto 0) := (others => '0'); -- gain for the gain_stage, Q3.15
 
@@ -66,7 +84,7 @@ begin
                     when st_ramp =>
 
                         -- last ramp sample reached
-                        if (s_counter = 2 ** g_ramp_bits - 1) then
+                        if (s_counter = c_ramp_samples - 1) then
                             s_counter <= 0;
                             s_gain    <= to_signed(2 ** 15, 18);                               -- increment gain to 1.0
                             s_state   <= st_run;

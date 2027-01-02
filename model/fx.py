@@ -21,6 +21,8 @@ Usage (repo root):
     .venv\Scripts\python model\fx.py write comp_threshold -30
     .venv\Scripts\python model\fx.py write comp_ratio 6
     .venv\Scripts\python model\fx.py write comp_attack 1.3
+    .venv\Scripts\python model\fx.py write tone_cutoff 1500
+    .venv\Scripts\python model\fx.py write control 0x88   (PC control, tone filter on)
     .venv\Scripts\python model\fx.py write control 0x280  (PC control, compressor on)
     .venv\Scripts\python model\fx.py write control 0x480  (PC control, hum notch on)
     .venv\Scripts\python model\fx.py read comp_reduction   (the gain reduction now, dB)
@@ -35,8 +37,8 @@ registers): conversions user-written, the rest by Claude. Stage 3 (delay
 registers) and stage 4 (mod delay registers): the same split. Stage 5
 (reverb registers): all by Claude (the user asked). Stage 6 (noise gate
 registers): conversions user-written, the rest by Claude. Stage 7
-(compressor registers), stage 8 (compressor attack) and stage 9 (hum notch
-bits): all by Claude (the user asked). No arguments: self-test.
+(compressor registers), stage 8 (compressor attack), stage 9 (hum notch
+bits) and stage 10 (tone cutoff): all by Claude (the user asked). No arguments: self-test.
 """
 
 import argparse
@@ -52,7 +54,9 @@ NAK = 0x15  # unknown register / read-only: don't resend
 CAN = 0x18  # command broken: resend
 READ_FLAG = 0x80  # byte 1 bit 7: this command is a read
 
-BAUD = 115200
+FAST_BAUD = 921600  # bits a second, from version 12
+SLOW_BAUD = 115200  # version 11 and before
+BAUDS = (FAST_BAUD, SLOW_BAUD)  # open_port tries them in this order
 REPLY_TIMEOUT_S = 0.1  # wait this long for a reply before resending
 TRIES = 3  # attempts per command
 SAMPLE_RATE = 48000  # Hz: the LFO phase steps and the delay times are worked out for this
@@ -68,7 +72,17 @@ COMP_MAKEUP_MAX = 0xFFF  # make-up is 12 bits (+24.07 dB); ctrl_regs clamps abov
 COMP_SLOPE_ONE = 2**16  # the compressor's slope is Q0.16: 1 - 1/ratio, x 65536
 COMP_ATTACK_MIN = 4  # fastest attack shift: 2**4 samples, 0.33 ms; ctrl_regs clamps below
 COMP_ATTACK_MAX = 8  # slowest attack shift: 2**8 samples, 5.3 ms; ctrl_regs clamps above
-EXPECTED_VERSION = 9  # ctrl_regs version (register 0x7F) this map is for: bump together
+TONE_LOWEST_HZ = 500  # row 0 of tone_stage's table of cutoffs
+TONE_HIGHEST_HZ = 8000  # its last row
+TONE_LAST_ROW = 63  # ctrl_regs clamps above
+# Sample capture, for the spectrum (docs/uart.md section 5, v10). A
+# board older than version 10 answers NAK. Not in REGISTERS: these aren't
+# settings.
+CAPTURE_REG = 0x1B  # write 1: capture a block now; read: bit 0 = the block is ready
+SAMPLES_REG = 0x1C  # read, with a chunk number as the value: that chunk's samples
+CAPTURE_SAMPLES = 4096  # samples in a block
+CHUNK_SAMPLES = 256  # samples in one reply: 513 bytes, 5.6 ms at 921600 baud (45 at 115200)
+EXPECTED_VERSION = 12  # ctrl_regs version (register 0x7F) this map is for: bump together
 
 # --- Register map (docs/uart.md, ctrl_regs) ---------------------------------
 # name: Register(register number, format, read_only).
@@ -121,6 +135,7 @@ REGISTERS = {
     "comp_makeup": Register(0x18, "comp_makeup"),  # dB added after; register = log2 x 1024
     "comp_reduction": Register(0x19, "comp_red", read_only=True),  # dB taken off now: the meter
     "comp_attack": Register(0x1A, "comp_ms"),  # ms; register = shift n, 4 .. 8: 2**n samples
+    "tone_cutoff": Register(0x1D, "tone_hz"),  # Hz; register = a row of the table, 0 .. 63
     "version": Register(0x7F, "raw", read_only=True),  # ctrl_regs version, fixed in the bitstream
 }
 
@@ -166,8 +181,8 @@ CONTROL_BITS = {
     "hum_notch": 10,  # PC only: no switch; no settings either
 }
 
-# The settings, in signal order (gate, compressor, gain, tremolo, mod delay,
-# delay, reverb): the order fx.py status and the web page show them in. A
+# The settings, in signal order (gate, compressor, gain, tremolo, tone, mod
+# delay, delay, reverb): the order fx.py status and the web page show them in. A
 # list, not a tuple: a test compares it with == to a list.
 SETTINGS = [
     "gate_threshold",
@@ -181,6 +196,7 @@ SETTINGS = [
     "threshold",
     "tremolo_depth",
     "tremolo_rate",
+    "tone_cutoff",
     "mod_rate",
     "mod_base",
     "mod_depth",
@@ -210,6 +226,7 @@ DEFAULTS = {
     "threshold": "0.125",
     "tremolo_depth": "0.5",
     "tremolo_rate": "5.0",
+    "tone_cutoff": "3038",  # row 41
     "mod_rate": "0.25",
     "mod_base": "1.0",
     "mod_depth": "5.0",
@@ -255,7 +272,7 @@ class Format:
 # the register's full precision (Q4.3: 8.00 Hz, not 7.9994 Hz); the raw
 # value is still there for debugging.
 FORMATS = {
-    "bits": Format("", 0),  # printed in binary, 12 digits: decimals unused
+    "bits": Format("", 0),  # printed in binary, 15 digits: decimals unused
     "q3_13": Format("", 4),  # out_gain, drive_gain: 0.0312 (out_gain is small: -60 dB is 0.0010)
     "q0_16": Format("", 4),  # threshold: 0.1250 (low thresholds go below 0.001)
     "q1_15": Format("", 2),  # tremolo_depth, delay_mix, mod_mix: 0.50
@@ -269,12 +286,13 @@ FORMATS = {
     "reverb_fb": Format("", 2),  # reverb_feedback: 0.84
     "reverb_damp": Format("", 2),  # reverb_damp: 0.20
     "gate_db": Format("dBFS", 1),  # gate_threshold: -60.0 dBFS
-    "gate_ms": Format("ms", 1),  # gate_fade: 42.7 ms (16 reads back as 42.67)
+    "gate_ms": Format("ms", 1),  # gate_fade: 48.8 ms (14 reads back as 48.76)
     "comp_dbfs": Format("dBFS", 1),  # comp_threshold: -24.0 dBFS (a step is 0.006 dB)
     "comp_ratio": Format("", 1),  # comp_ratio: 4.0 (4:1); no unit, it reads "4.0"
     "comp_makeup": Format("dB", 1),  # comp_makeup: 6.0 dB
     "comp_red": Format("dB", 1),  # comp_reduction: 3.5 dB
     "comp_ms": Format("ms", 2),  # comp_attack: 0.33, 0.67, 1.33, 2.67 or 5.33 ms, nothing between
+    "tone_hz": Format("Hz", 0),  # tone_cutoff: 3038 Hz (64 settings, each 4.5 % above the last)
     "raw": Format("", 0),  # printed as an integer: decimals unused
 }
 
@@ -559,20 +577,21 @@ def reg_to_mod_ms(value: int) -> float:
 # --- Step 2: one command, with retries ---------------------------------------
 
 
-def send_command(port: Port, byte1: int, value: int) -> bytes:
+def send_command(port: Port, byte1: int, value: int, data_bytes: int = 2) -> bytes:
     r"""Send one 3-byte command and return the reply, resending if needed.
 
     Sends byte1, value high byte, value low byte. Reads one reply byte:
-    ACK -> done (for a read, read 2 more bytes: the value); NAK -> give up;
+    ACK -> done (for a read, read data_bytes more: the value); NAK -> give up;
     CAN or nothing within the timeout -> send again, up to TRIES times.
 
     Args:
         port: where to send (a pyserial Serial, or the fake FPGA).
         byte1: register number, with READ_FLAG added for a read.
-        value: 16-bit value to write (0 for a read).
+        value: 16-bit value to write (0 for a read; read_samples sends the chunk number).
+        data_bytes: how many bytes follow the ACK of a read.
 
     Returns:
-        The reply: b"\x06" for a write, b"\x06" + 2 value bytes for a read.
+        The reply: b"\x06" for a write, b"\x06" + data_bytes bytes for a read.
 
     Raises:
         RuntimeError: NAK, or no good reply after TRIES attempts.
@@ -599,9 +618,9 @@ def send_command(port: Port, byte1: int, value: int) -> bytes:
             continue  # the FPGA says "broken, resend"
         if code == ACK:
             if byte1 & READ_FLAG:  # a read: the value follows
-                data = port.read(2)
-                if len(data) == 2:
-                    return reply + data  # ACK + high + low
+                data = port.read(data_bytes)
+                if len(data) == data_bytes:
+                    return reply + data  # ACK + high + low (+ high + low ...)
                 continue  # value cut short: try again
             return reply  # a write: ACK is everything
         # anything else is a byte we don't understand: try again.
@@ -645,6 +664,46 @@ def read_reg(port: Port, reg: int) -> int:
     return (reply[1] << 8) | reply[2]  # rebuild the 16-bit value (ACK not part of it)
 
 
+# --- Sample capture, for the spectrum (docs/uart.md section 5, v10) ---
+
+
+def start_capture(port: Port) -> None:
+    """Tell the FPGA to store the next CAPTURE_SAMPLES output samples.
+
+    Args:
+        port: where to send.
+    """
+    write_reg(port, CAPTURE_REG, 1)
+
+
+def capture_ready(port: Port) -> bool:
+    """Ask whether the block is complete (it takes 4096 / 48000 = 85 ms).
+
+    Args:
+        port: where to send.
+
+    Returns:
+        True once every sample is stored.
+    """
+    return bool(read_reg(port, CAPTURE_REG) & 1)
+
+
+def read_samples(port: Port, chunk: int) -> list[int]:
+    """Read one chunk of the captured block.
+
+    Args:
+        port: where to send.
+        chunk: 0 .. CAPTURE_SAMPLES / CHUNK_SAMPLES - 1; chunk 1 starts at sample 256.
+
+    Returns:
+        CHUNK_SAMPLES samples, -32768 .. 32767 (the output's top 16 bits).
+    """
+    reply = send_command(port, SAMPLES_REG | READ_FLAG, chunk, 2 * CHUNK_SAMPLES)
+    data = reply[1:]  # without the ACK
+    pairs = range(0, len(data), 2)  # high byte first, two's complement
+    return [int.from_bytes(data[i : i + 2], "big", signed=True) for i in pairs]
+
+
 # --- Stage 5 conversions: the reverb (Claude) --------------------------------
 # The mix is Q1.15 0.0 .. 1.0 like the depth. Feedback and damping are
 # Q1.15 too, but reverb_stage clamps them (0.98, 0.4), so they get their
@@ -673,7 +732,7 @@ def limited_q1_15(x: float, top: float, what: str) -> int:
 
 # --- Stage 6 conversions: the noise gate (user to write) --------------------
 # The same maths as top's generics (g_gate_threshold_dbfs, g_gate_fade_ms),
-# in Python, plus the way back. Check against top: -60 dBFS -> 2097,
+# in Python, plus the way back. Check: -60 dBFS -> 2097,
 # 42.7 ms -> 16 (and top_tb's -40 dBFS -> 20972, 10 ms -> 68).
 # 0 is refused both ways in (a threshold of 0 never shuts, a step of 0
 # never fades: turn the gate off with control bit 8 instead), and a 0 read
@@ -770,7 +829,7 @@ def reg_to_fade_ms(value: int) -> float:
 # g_comp_makeup_db), in Python, plus the way back. The compressor works in
 # log2 units x 1024 (COMP_UNIT): one octave (a doubling) is 6.0206 dB
 # (DB_PER_OCTAVE), so dB -> register is dB / 6.0206 x 1024, rounded.
-# Check against top: -24 dBFS -> -4082, 4:1 -> 49152, +6 dB -> 1020 (and
+# Check: -24 dBFS -> -4082, 4:1 -> 49152, +6 dB -> 1020 (and
 # top_tb's -40 dBFS -> -6803, 8:1 -> 57344, +3 dB -> 510).
 
 
@@ -945,6 +1004,54 @@ def comp_attack_to_ms(value: int) -> float:
     return samples / SAMPLE_RATE * 1000  # -> 1.333 ms
 
 
+# --- Stage 10 conversions: the tone cutoff (Claude, the user asked) ---------
+# The register is a row of tone_stage's table, 0 .. 63. Each row's cutoff is
+# the same ratio above the one before, as we hear pitch:
+#   cutoff = 500 Hz x (8000 / 500) ** (row / 63)
+# So Hz -> row is a log. model/tone_table_model.py has the same table.
+
+
+def hz_to_tone_row(hz: float) -> int:
+    """Convert a tone cutoff in Hz to the table row for register 0x1D.
+
+    Picks the nearest of the 64 rows, nearest as a ratio (the rounding is on
+    the log).
+
+    Args:
+        hz: the cutoff (-3 dB point), in Hz, e.g. 3000.
+
+    Returns:
+        The row to send, 0 .. TONE_LAST_ROW (3000 -> 41).
+
+    Raises:
+        ValueError: hz is 0 or negative, or the nearest row is outside the
+            table: below about 489 Hz or above about 8178 Hz.
+    """
+    if hz <= 0:  # first: log of 0 or less has no answer
+        raise ValueError(f"tone cutoff {hz} Hz is not above 0")
+    whole_range = math.log(TONE_HIGHEST_HZ / TONE_LOWEST_HZ)  # row 0 to the last row
+    how_far_up = math.log(hz / TONE_LOWEST_HZ) / whole_range  # 0.0 = row 0, 1.0 = the last
+    row = round(how_far_up * TONE_LAST_ROW)
+    if row < 0 or row > TONE_LAST_ROW:  # checked after rounding
+        raise ValueError(f"tone cutoff {hz} Hz is outside {TONE_LOWEST_HZ} .. {TONE_HIGHEST_HZ} Hz")
+    return row
+
+
+def tone_row_to_hz(value: int) -> float:
+    """Convert a tone cutoff row read back from the FPGA to Hz.
+
+    Args:
+        value: the 16-bit value. Above the last row (fx.py never writes that)
+            ctrl_regs sends the filter the last row, so that is what is shown.
+
+    Returns:
+        The cutoff in Hz (41 -> about 3038).
+    """
+    row = min(value, TONE_LAST_ROW)  # as ctrl_regs clamps
+    how_far_up = row / TONE_LAST_ROW
+    return TONE_LOWEST_HZ * (TONE_HIGHEST_HZ / TONE_LOWEST_HZ) ** how_far_up
+
+
 # --- Step 4: the command line (written by Claude: plumbing, not DSP) ---------
 
 
@@ -998,6 +1105,8 @@ def to_raw(fmt: str, text: str) -> int:
         return db_to_comp_makeup(float(text))
     if fmt == "comp_ms":
         return ms_to_comp_attack(float(text))
+    if fmt == "tone_hz":
+        return hz_to_tone_row(float(text))
     value = int(text, 0)  # base from the prefix: 0x.. hex, 0b.. binary, else decimal
     if not 0 <= value <= 0xFFFF:
         raise ValueError(f"{text} is not a 16-bit value")
@@ -1048,6 +1157,8 @@ def raw_to_number(fmt: str, value: int) -> float:
         return comp_reduction_to_db(value)
     if fmt == "comp_ms":
         return comp_attack_to_ms(value)
+    if fmt == "tone_hz":
+        return tone_row_to_hz(value)
     raise ValueError(f"no number for format {fmt!r}")  # bits, raw, or a typo
 
 
@@ -1067,13 +1178,13 @@ def from_raw(fmt: str, value: int) -> str:
     """
     # Not decimal numbers: FORMATS' decimals don't apply.
     if fmt == "bits":
-        return f"0b{value:014b}"  # 14 binary digits (bits 0..13): easy to see which are on
+        return f"0b{value:015b}"  # 15 binary digits (bits 0..14): easy to see which are on
     if fmt == "raw":
         return str(value)
 
     number = raw_to_number(fmt, value)  # the scaling, e.g. 7.9994 (Hz)
     shown = FORMATS[fmt]
-    text = f"{number:.{shown.decimals}f}"  # e.g. .4f for "rate"
+    text = f"{number:.{shown.decimals}f}"  # e.g. .2f for "rate"
     return f"{text} {shown.unit}" if shown.unit else text
 
 
@@ -1129,22 +1240,46 @@ ARTY_VID = 0x0403
 ARTY_PID = 0x6010
 
 
+def find_speed(port: "serial.Serial") -> bool:  # noqa: F821 (imported in open_port)
+    """Find the speed the pedal behind a port talks at, by asking for its version.
+
+    At the wrong speed the question reaches the pedal as a glitch or a broken
+    byte, never as a command that changes something.
+
+    Args:
+        port: an open port. It is left at the speed that worked.
+
+    Returns:
+        True if guitar-fx answered at one of BAUDS.
+    """
+    for baud in BAUDS:
+        try:
+            port.baudrate = baud
+            read_reg(port, REGISTERS["version"].addr)
+            return True
+        except (RuntimeError, OSError):  # no reply, NAK, or the port failed
+            continue
+    return False
+
+
 def open_port(name: str | None) -> "serial.Serial":  # noqa: F821 (imported inside)
     """Open the pedal's COM port: the one named, or the one that answers as guitar-fx.
 
     With no name: every port with the FT2232's USB IDs is opened in turn and
     asked for register 0x7F (version). The one port that answers is kept
-    open and returned; the others are closed.
+    open and returned; the others are closed. Each port is asked at the fast
+    speed, then the slow one (find_speed), so an older bitstream still works.
 
     Args:
         name: a port such as "COM15", or None to look for the pedal.
 
     Returns:
-        The open pyserial port, at BAUD with the reply timeout.
+        The open pyserial port, at the pedal's speed, with the reply timeout.
 
     Raises:
         SystemExit: no port answered (or several did), or the named port
-            won't open. The message lists the ports on this PC.
+            won't open or has no guitar-fx behind it. The message lists the
+            ports on this PC.
     """
     import serial
     from serial.tools import list_ports
@@ -1154,21 +1289,24 @@ def open_port(name: str | None) -> "serial.Serial":  # noqa: F821 (imported insi
     hint = f"Ports on this PC: {listed}. Pick one with --port, or use --fake."
     if name is not None:
         try:
-            return serial.Serial(name, BAUD, timeout=REPLY_TIMEOUT_S)
+            named = serial.Serial(name, FAST_BAUD, timeout=REPLY_TIMEOUT_S)
         except serial.SerialException as err:
             raise SystemExit(f"error: can't open {name}. {hint}") from err
+        if find_speed(named):
+            return named
+        named.close()
+        raise SystemExit(f"error: nothing answered as guitar-fx on {name}. {hint}")
 
     candidates = [p.device for p in ports if (p.vid, p.pid) == (ARTY_VID, ARTY_PID)]
     answered = []  # (device, open port) for each one that read back a version
     for device in candidates:
         try:
-            candidate = serial.Serial(device, BAUD, timeout=REPLY_TIMEOUT_S)
+            candidate = serial.Serial(device, FAST_BAUD, timeout=REPLY_TIMEOUT_S)
         except serial.SerialException:
             continue  # in use by another program, or gone: not ours to take
-        try:
-            read_reg(candidate, REGISTERS["version"].addr)
+        if find_speed(candidate):
             answered.append((device, candidate))
-        except (RuntimeError, OSError):  # no reply, NAK, or the port failed: not guitar-fx
+        else:
             candidate.close()
     if len(answered) == 1:
         return answered[0][1]
@@ -1262,7 +1400,7 @@ def self_test() -> None:
     write_reg(fake, 0x03, 0x1234)
     assert read_reg(fake, 0x03) == 0x1234
     assert read_reg(fake, 0x01) == 0x1000  # out_gain written above
-    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # version (9: the hum notch)
+    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # version (12: faster UART)
     print("write_reg / read_reg ok")
 
     # Step 4: helpers.
@@ -1397,18 +1535,19 @@ def self_test() -> None:
 
     # Stage 6: the noise gate. The plumbing first (no conversions needed).
     fake = FakeFpga()
-    assert [read_reg(fake, r) for r in (0x14, 0x15)] == [2097, 16]  # top's defaults
+    assert [read_reg(fake, r) for r in (0x14, 0x15)] == [2097, 14]  # top's defaults
     write_reg(fake, 0x00, 0x100)  # gate bit without PC control: still off
     assert read_reg(fake, 0x10) & 0x1000 == 0
     write_reg(fake, 0x00, 0x180)  # PC control + gate
     assert read_reg(fake, 0x10) == 0x1080  # gate on (bit 12), PC (bit 7)
-    assert from_raw("bits", 0x1080) == "0b01000010000000"  # 14 digits: bits 12 and 13 show
+    assert from_raw("bits", 0x1080) == "0b001000010000000"  # 15 digits: bits 12 to 14 show
     print("noise gate registers / bits ok")
     # The conversions (user's): top's numbers both ways.
     assert db_to_gate_reg(-60.0) == 2097  # top's default
     assert db_to_gate_reg(-40.0) == 20972  # top_tb's
     assert abs(gate_reg_to_db(2097) - -60.0) < 0.01
-    assert fade_ms_to_reg(42.7) == 16  # top's default
+    assert fade_ms_to_reg(48.8) == 14  # top's default
+    assert fade_ms_to_reg(42.7) == 16
     assert fade_ms_to_reg(10.0) == 68  # top_tb's
     assert abs(reg_to_fade_ms(16) - 42.667) < 0.001
     assert from_raw("gate_db", 2097) == "-60.0 dBFS"
@@ -1440,10 +1579,10 @@ def self_test() -> None:
 
     # Stage 7: the compressor. Registers and bits first, then the conversions.
     fake = FakeFpga()
-    assert [read_reg(fake, r) for r in (0x16, 0x17, 0x18, 0x19)] == [0xF00E, 49152, 1020, 0]
+    assert [read_reg(fake, r) for r in (0x16, 0x17, 0x18, 0x19)] == [0xEFB9, 49552, 1174, 0]
     try:
-        read_reg(fake, 0x1B)  # the first unused register after the compressor's
-        raise AssertionError("register 0x1B did not NAK")
+        read_reg(fake, 0x1E)  # the first unused register
+        raise AssertionError("register 0x1E did not NAK")
     except RuntimeError:
         pass
     try:
@@ -1455,9 +1594,9 @@ def self_test() -> None:
     assert read_reg(fake, 0x10) & 0x2000 == 0
     write_reg(fake, 0x00, 0x280)  # PC control + compressor
     assert read_reg(fake, 0x10) == 0x2080  # compressor on (bit 13), PC (bit 7)
-    assert from_raw("bits", 0x2080) == "0b10000010000000"
+    assert from_raw("bits", 0x2080) == "0b010000010000000"
     print("compressor registers / bits ok")
-    # top's defaults and top_tb's numbers, both ways.
+    # Round numbers and top_tb's, both ways.
     assert dbfs_to_comp_threshold(-24.0) == 0xF00E  # -4082
     assert dbfs_to_comp_threshold(-40.0) == (-6803) & 0xFFFF  # top_tb's
     assert dbfs_to_comp_threshold(0.0) == 0
@@ -1498,7 +1637,7 @@ def self_test() -> None:
 
     # Stage 8: the compressor's attack.
     fake = FakeFpga()
-    assert read_reg(fake, 0x1A) == 8  # the default, 5.33 ms
+    assert read_reg(fake, 0x1A) == 6  # the default, 1.33 ms
     for shift, text in ((4, "0.33"), (5, "0.67"), (6, "1.33"), (7, "2.67"), (8, "5.33")):
         assert from_raw("comp_ms", shift) == f"{text} ms"
         assert to_raw("comp_ms", text) == shift  # what is shown loads back (presets)
@@ -1519,13 +1658,32 @@ def self_test() -> None:
 
     # Stage 9: the hum notch: two bits, no registers of its own.
     fake = FakeFpga()
-    assert read_reg(fake, 0x7F) == 9  # ctrl_regs version 9
+    assert read_reg(fake, 0x7F) == EXPECTED_VERSION  # ctrl_regs version
     write_reg(fake, 0x00, 0x400)  # hum notch bit without PC control: still off
     assert read_reg(fake, 0x10) == 0
     write_reg(fake, 0x00, 0x480)  # PC control + hum notch
     assert read_reg(fake, 0x10) == 0x4080  # hum notch on (bit 14), PC (bit 7)
     assert (CONTROL_BITS["hum_notch"], LIVE_BITS["hum_notch_on"]) == (10, 14)
     print("hum notch bits ok")
+
+    # Stage 10: the tone cutoff.
+    fake = FakeFpga()
+    assert from_raw("tone_hz", read_reg(fake, 0x1D)) == "3038 Hz"  # the default, row 41
+    for hz, row in ((500, 0), (3000, 41), (8000, 63), (490, 0), (8170, 63)):
+        assert hz_to_tone_row(hz) == row  # the nearest row
+    for row in range(TONE_LAST_ROW + 1):
+        shown = from_raw("tone_hz", row).removesuffix(" Hz")
+        assert to_raw("tone_hz", shown) == row  # what is shown loads back (presets)
+    assert tone_row_to_hz(64) == tone_row_to_hz(0xFFFF) == TONE_HIGHEST_HZ  # ctrl_regs clamps
+    for bad in ("0", "-500", "480", "8200", "nan"):
+        try:
+            to_raw("tone_hz", bad)
+            raise AssertionError(f"tone cutoff {bad} Hz did not raise")
+        except ValueError:
+            pass
+    write_reg(fake, 0x1D, to_raw("tone_hz", "1500"))
+    assert from_raw("tone_hz", read_reg(fake, 0x1D)) == "1502 Hz"  # row 25
+    print("tone cutoff ok")
 
 
 if __name__ == "__main__":

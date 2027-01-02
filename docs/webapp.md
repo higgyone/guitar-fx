@@ -106,6 +106,7 @@ Q4.2 Errors: which HTTP status for "value out of range" (fx.py raises),
 |--------|------|--------------|
 | 200 OK | it worked | our code |
 | 400 Bad Request | value refused by fx.py's conversion (out of range, not a number) | our code |
+| 403 Forbidden | the request came from another site's page (its `Origin` isn't this server's own address; since 2026-12-31) | our code |
 | 404 Not Found | register name not in `REGISTERS` (checked before the board) | our code |
 | 405 Method Not Allowed | PUT on a read-only register (`live`, `version`): it exists, but can't be written (checked before the board) | our code |
 | 422 Unprocessable Content | body has the wrong shape (`{"valu": 400}`) | FastAPI, by itself |
@@ -227,7 +228,8 @@ libraries widening the door, so don't open doors that aren't needed.
   to the allowed hosts, makes a 10-character token (new every start) and
   prints the addresses and a QR code of `http://<PC>:8000/#token=...`
   (the iPhone camera opens it). One middleware, `check_request`, does both
-  checks for every request: Host (400, all the time) then the token
+  checks for every request: Host (400, all the time), Origin (403, all
+  the time, added 2026-12-31: not another site's page) then the token
   (`Authorization: Bearer`, 401, with `--lan` only; the page and
   `/static/` go without it). The page takes the token from the address's
   `#` part into `sessionStorage`, asks for it on a 401, and gives every
@@ -238,7 +240,7 @@ libraries widening the door, so don't open doors that aren't needed.
   169.254.x.x left out; request log off with `--lan` (it scrolled the
   token away); `qrcode` imported at the top; the QR drawn into text then
   printed whole; the timeout an `AbortController` (all Safaris), and a
-  timed-out PUT says it may still have been applied; "bearer" in any case;
+  timed-out change says it may still have been done; "bearer" in any case;
   `/docs` needs the token with `--lan` (noted); tests for `open_to_lan`,
   methods, path tricks, address order. 143 tests on the fake.
 
@@ -292,6 +294,19 @@ reply only updates the label beside its slider ("8.00 Hz"); the sliders
 themselves move only from the status refresh (e.g. a change made from the
 command line).
 
+**Side bar (user's request, 2027-01-01).** Every card by name, in the page's
+order, with a light and "on" / "off"; a click scrolls to the card and puts the
+keyboard's place on its title. The light follows the live bits, so it shows
+what is really running (the board's switches too), not what the page asked
+for. "?" when the connection is lost. The output has no light: always in the
+chain. Under 600 px wide (a phone) it is one row along the top that slides
+sideways. "Top" comes first (2027-01-02, user's request): back to PC control
+and the presets. Code: `buildSideBar` in `app.js`, `.side-bar` in `index.html`.
+
+**Setting names (user's request, 2027-01-01).** On its own card a setting
+drops the effect's name: "Mix", not "reverb mix" (`shortName` in `app.js`).
+The "Last change" line, errors and screen readers keep the full name.
+
 ## 7. Testing
 
 - The fake FPGA makes the server testable with no board.
@@ -313,7 +328,7 @@ webapp -v`.
 **Keeping the fake honest (2026-12-06).** The tests only prove the server
 agrees with `fake_fpga.py`; a change to `ctrl_regs` not copied into the
 fake would pass every test. Two guards:
-- `fx.EXPECTED_VERSION` (9 since the hum notch): the ctrl_regs version fx.py is written for.
+- `fx.EXPECTED_VERSION` (10 since the sample capture): the ctrl_regs version fx.py is written for.
   The server checks the board's register 0x7F at start-up and prints a
   loud warning if they differ; `/api/status` returns `version_ok` and the
   page shows the warning. `test_version_matches_fx` fails on the fake if
@@ -604,6 +619,34 @@ POST   /api/defaults              every setting to its default, reply with the s
   iPhone 2026-12-15** (`--fake --lan`): presets load and save, with
   Safari's own name and "are you sure" boxes.
 
+**Groups (2027-01-01, user's request, branch `style-presets`)**
+
+Nine presets by style, named for the sound and not the genre (one genre uses
+several sounds), under headings in the drop-down: Clean, Crunch, Heavy, Space.
+Three optional extras per preset in `presets.json`, which `GET /api/presets`
+now gives with each name:
+
+- `group`: its heading. Without one: "Other presets", at the end.
+- `about`: who uses it, e.g. "jazz".
+- `untested`: true until it has been tried with a guitar. The list shows
+  "(untested)". **Saving over the preset clears it** and keeps the group.
+
+They don't hold the hum notch (for the room, not the sound): it is left as it
+is. Saving from the page does store it, as for every preset.
+
+**Save as...** opens a small form (`openSaveForm` in `app.js`): the name, and
+the group to put the preset in, which can be one in use, none, or a new one.
+It starts with the loaded preset's name and group, and says when a preset
+will be replaced. The server takes the group as the optional body of
+`PUT /api/presets/{name}`: `{"group": "Clean"}`, or `{"group": null}` for
+none; left out, a replaced preset stays where it is. Group names follow the
+preset names' rule, and "clean" joins "Clean". A group is only its presets:
+deleting or moving the last one removes the heading.
+
+The "i" button under the list shows what the chosen preset sets, before it is
+loaded: the effects it turns on with their settings, those it turns off, and
+what it leaves alone (`showPresetHelp` in `app.js`).
+
 **Later, not now**
 
 - Next / previous preset from a board button or the rotary encoder (the
@@ -750,3 +793,64 @@ page. Then the browser, two tabs side by side, and the phone. **Decided 2026-12-
   server stopped: "lost the server ... trying again in 4 s" and "?";
   restarted: both tabs reconnected by themselves. Not yet on the phone
   or the board.
+
+## 12. Spectrum (started 2026-12-31, branch `spectrum`)
+
+A live graph of level against frequency, on its own card with a switch (off
+at first). The FPGA stores 4096 output samples in a row, the server reads
+them over the UART and does the maths (`model/spectrum.py`), and the page
+draws it. **Works on the real pedal since version 10 (2026-12-31);** an older
+pedal answers NAK, and the page says it can't send its samples yet. The
+fake's sound is made up, and the page says so.
+
+**The UART commands, agreed 2026-12-31** (0x1B starts a capture and says when
+it is ready, 0x1C reads one chunk of 256 samples): uart.md section 5, "v10".
+The user wrote the VHDL.
+
+- The server lets other commands in between chunks, so a command waits for
+  one chunk (48 ms measured), not for all 16.
+- **Version 12 (2027-01-02, 921 600 baud, the USB chip's latency timer at
+  1 ms): a graph every 0.29 s,** 0.10 s of it reading the samples. The two
+  timings below are version 11's.
+- Measured on the board: 0.10 s to fill, 0.77 s to read; about 1.5 s from
+  one graph to the next with the page open (its live state is read too).
+- Setting a value takes 0.43 s, or 0.47 s with the graph on: almost all of
+  it was there before (the server reads every register back after a write).
+
+**Line or bars** (2027-01-01): a choice above the graph, remembered by the
+browser. 30 bars, a third of an octave each, 20 Hz to 20 kHz. A bar shows the
+loudest level in its part, not the total, so it agrees with the line's peaks.
+The levels are 11.7 Hz apart, so the lowest bars can have none of their own
+and take the nearest: neighbours there can be the same height.
+
+**Peak markers** (bars only): the mark above each bar is its loudest level in
+the last 5 s (`SPECTRUM_PEAK_MS`), from the graphs that arrived in that time.
+A new graph takes about 0.3 s on the real pedal, so that is about 17 graphs.
+Each is a short snapshot (85 ms): a peak between two of them isn't seen.
+
+`GET /api/spectrum`: one capture and its spectrum (`step_hz`, `levels` in
+dBFS, `loudest`, `hum`, `made_up`). 501: the board has no capture block; 503:
+it didn't answer or finish. The page asks again 50 ms after each reply, not
+while it is hidden, and stops at an error.
+
+Tests: `test_spectrum.py` (9, always on the fake): a tone's frequency and
+level, sample order, the notch, NAK, never ready, a lost reply, a write
+getting in between chunks.
+
+## 13. Accessibility (2026-12-31)
+
+Audited by an agent against WCAG 2.2 AA; the main findings are fixed:
+
+- An error shows beside its own switch or setting, not only at the top.
+- Errors, preset results and connection changes are read out (`announce`, a
+  `role="status"` line). Not slider moves, meters or the graph: too chatty.
+- A control waiting for a reply is `aria-disabled`, not `disabled`, so it
+  keeps the keyboard's focus; after a lost connection the focus is put back.
+- A half-typed number isn't sent when the connection drops.
+- Every card's title is a heading; every slider says its value and unit.
+- Clearer sliders, box borders and focus outline; the "i" buttons are 28 px
+  and take a finger 8 px past the edge.
+
+Not done: very large text on a phone overflows; the page shifts when the first
+message appears; Windows high contrast. Not tried with a real screen reader or
+on the iPhone.

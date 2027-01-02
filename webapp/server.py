@@ -29,12 +29,14 @@ Endpoints (docs/webapp.md section 4):
     PUT /api/registers/{name}   set one register: {"value": "8"}; replies with the read-back
     GET /api/status             what the pedal is doing: version, live bits, settings, meters
     PUT /api/control/{bit}      turn one effect (or PC control) on / off: {"on": true}
-    GET    /api/presets              the presets' names (section 10)
+    GET    /api/presets              the presets: names and groups (section 10)
     GET    /api/presets/{name}       one preset's contents
     PUT    /api/presets/{name}       save what the board holds now under this name
+                                    (body, optional: {"group": "Clean"} or null)
     POST   /api/presets/{name}/load  write a preset to the board; replies as /api/status
     DELETE /api/presets/{name}       delete one
     POST   /api/defaults             every setting to its power-on value, every effect off
+    GET    /api/spectrum             the output's level at each frequency (section 12)
     WebSocket /ws                    the status, pushed as it changes (section 11)
 
 Values go out as a number + unit, rounded to fx.FORMATS' decimal places
@@ -63,6 +65,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import numpy as np
 import qrcode
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
@@ -77,6 +80,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "model"))
 
 import fx  # noqa: E402 (must come after the sys.path line above)
+import spectrum  # noqa: E402
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -96,7 +100,7 @@ SLIDERS = {
     # ms: the step is 32768 / (ms x 48), so long fades are coarse (step 2 =
     # 341 ms, step 1 = 683 ms): the slider stops at 340, where it still reads
     # back close to what it shows
-    "gate_fade": (2.0, 340.0, 0.1),  # 0.1 ms: fx.FORMATS' 1 place (42.7 ms default)
+    "gate_fade": (2.0, 340.0, 0.1),  # 0.1 ms: fx.FORMATS' 1 place (48.8 ms default)
     # dBFS: the compressor's level tops out about -6 dBFS (its envelope
     # never quite reaches full scale), so above that it never compresses
     "comp_threshold": (-60.0, -6.0, 0.5),
@@ -108,6 +112,7 @@ SLIDERS = {
     "threshold": (0.0, 0.99, 0.001),  # just under 1.0
     "tremolo_depth": (0.0, 1.0, 0.01),
     "tremolo_rate": (0.1, 20.0, 0.05),  # Hz; the register goes to ~187 Hz, past any tremolo
+    "tone_cutoff": (500.0, 8000.0, 1.0),  # Hz; 64 settings: see SLIDER_STOPS
     "mod_rate": (0.05, 5.0, 0.01),  # Hz: chorus sweeps are slow
     "mod_base": (0.0, 30.0, 0.05),  # ms: flanger under ~5, chorus ~10 .. 30
     "mod_depth": (0.0, 10.0, 0.05),  # ms of sweep above the base
@@ -121,7 +126,7 @@ SLIDERS = {
     "reverb_mix": (0.0, 1.0, 0.01),
 }
 
-# Settings that can only take a few values: the page's slider moves from one
+# Settings that can only take certain values: the page's slider moves from one
 # stop to the next, evenly spaced, instead of through min .. max in steps.
 # In the setting's unit, as shown, lowest first; the first and last are the
 # SLIDERS ends (a test checks it).
@@ -130,6 +135,12 @@ SLIDER_STOPS = {
     "comp_attack": [
         round(fx.comp_attack_to_ms(shift), fx.FORMATS["comp_ms"].decimals)
         for shift in range(fx.COMP_ATTACK_MIN, fx.COMP_ATTACK_MAX + 1)
+    ],
+    # 500, 522, 546 .. 7656, 8000 Hz: one stop for each row of the FPGA's
+    # table, so each step of the slider sounds the same size
+    "tone_cutoff": [
+        round(fx.tone_row_to_hz(row), fx.FORMATS["tone_hz"].decimals)
+        for row in range(fx.TONE_LAST_ROW + 1)
     ],
 }
 
@@ -287,6 +298,25 @@ def host_name_only(host_header: str) -> str:
     return host.split(":")[0]
 
 
+def is_own_page(origin: str, host_header: str) -> bool:
+    """Tell whether an Origin header names this server's own page.
+
+    A browser adds the Origin header itself, and a web page can't change it:
+    it is the address of the site whose page is asking.
+
+    Args:
+        origin: the Origin header, e.g. "http://127.0.0.1:8000", or "null".
+        host_header: the Host header (where the request was sent), e.g.
+            "127.0.0.1:8000".
+
+    Returns:
+        True if the page came from the same address and port as the request
+        was sent to.
+    """
+    page_address = urlsplit(origin).netloc.lower()  # without the "http://"
+    return page_address == host_header.lower()
+
+
 def refuse(status_code: int, error: str, hint: str, headers: dict | None = None) -> JSONResponse:
     """A verbose error reply from the request checks, the same shape as the endpoints' errors.
 
@@ -312,10 +342,15 @@ async def check_request(request: Request, call_next) -> Response:  # noqa: ANN00
     """Check every request before it reaches an endpoint (docs/webapp.md Q5.1).
 
     A "middleware": FastAPI runs it for every request, the page and the
-    static files too, before the endpoint. Two checks, in order:
+    static files too, before the endpoint. Three checks, in order:
     1. the Host header (who the request was addressed to) must be in
        allowed_hosts, else 400;
-    2. with --lan, the token must be there and right, else 401. The page
+    2. the Origin header (which site's page is asking), if there is one, must
+       be this server's own page, else 403. Without this, any web site open
+       in a browser on this PC could load a preset or the defaults. A request
+       without an Origin passes: a page's address typed in, a script, or a
+       test, not another site changing something;
+    3. with --lan, the token must be there and right, else 401. The page
        and its files are let through without it (needs_token).
     async def (FastAPI's rule for middleware); it only compares strings, so
     it never waits on the board.
@@ -325,14 +360,23 @@ async def check_request(request: Request, call_next) -> Response:  # noqa: ANN00
         call_next: hands the request on to the endpoint and gives its reply.
 
     Returns:
-        The endpoint's reply, or a 400 / 401 refusal.
+        The endpoint's reply, or a 400 / 401 / 403 refusal.
     """
-    host = host_name_only(request.headers.get("host", ""))
+    host_header = request.headers.get("host", "")
+    host = host_name_only(host_header)
     if host not in allowed_hosts:
         return refuse(
             400,
             f"this server doesn't answer requests addressed to {host!r}",
             "open the page at the address the server printed when it started",
+        )
+
+    origin = request.headers.get("origin")
+    if origin is not None and not is_own_page(origin, host_header):
+        return refuse(
+            403,
+            f"this request came from another site's page ({origin!r})",
+            "use the pedal's own page, at the address the server printed when it started",
         )
 
     if lan_token is not None and needs_token(request.url.path):
@@ -532,6 +576,23 @@ def page_decimals(name: str) -> int:
         e.g. 2 for drive_gain.
     """
     return PAGE_DECIMALS.get(name, fx.FORMATS[fx.REGISTERS[name].fmt].decimals)
+
+
+def with_control_bit(control: int, name: str, on: bool) -> int:
+    """Set or clear one bit of a control register value; the others stay as they are.
+
+    Args:
+        control: the 16-bit control value to start from.
+        name: the bit's name in fx.CONTROL_BITS, e.g. "tremolo" (bit 2).
+        on: True sets the bit, False clears it.
+
+    Returns:
+        The new 16-bit control value.
+    """
+    mask = 1 << fx.CONTROL_BITS[name]  # a 1 at that bit only, e.g. 0b100 for bit 2
+    if on:
+        return control | mask
+    return control & ~mask
 
 
 def decode_bits(value: int, bits: dict[str, int]) -> dict[str, bool]:
@@ -765,10 +826,9 @@ def put_control_bit(bit: str, body: SwitchBody) -> dict:
             },
         )
     reg = fx.REGISTERS["control"].addr
-    mask = 1 << fx.CONTROL_BITS[bit]  # e.g. tremolo, bit 2: 0b100
     with board() as p:
         old = fx.read_reg(p, reg)
-        new = old | mask if body.on else old & ~mask  # set or clear just this bit
+        new = with_control_bit(old, bit, body.on)
         write_register(p, reg, new)
         after = fx.read_reg(p, reg)  # read back (Q4.3): what the board really holds
         writes = write_count
@@ -819,11 +879,50 @@ def check_preset_name(name: str) -> None:
         )
 
 
+def check_group_name(group: str) -> None:
+    """Refuse a group name that breaks the presets' own naming rule.
+
+    Args:
+        group: the group from the request, e.g. "Clean".
+
+    Raises:
+        HTTPException: 400, saying what is allowed.
+    """
+    if not PRESET_NAME.fullmatch(group):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "group": group,
+                "error": f"{group!r} can't be a group name",
+                "hint": "1 .. 30 letters, digits, spaces, - and _, "
+                "not starting or ending with a space",
+            },
+        )
+
+
+def spell_group(presets: list[dict], group: str) -> str:
+    """Spell a group as the file already does, so "clean" joins "Clean".
+
+    Args:
+        presets: the list from read_presets.
+        group: the group asked for.
+
+    Returns:
+        The spelling in use, or the group as typed if it is a new one.
+    """
+    for preset in presets:
+        used = preset.get("group")
+        if used is not None and used.casefold() == group.casefold():
+            return used
+    return group
+
+
 def read_presets() -> list[dict]:
     """Read every preset from the file (call it holding presets_lock).
 
     Returns:
-        The presets in the file's order: [{"name", "effects", "settings"}].
+        The presets in the file's order: [{"name", "effects", "settings"}],
+        some with "group", "about" and "untested" too (list_presets).
         No file yet: an empty list.
 
     Raises:
@@ -931,14 +1030,26 @@ def setting_text(name: str, raw: int) -> str:
 
 
 @app.get("/api/presets")
-def list_presets() -> list[str]:
-    """List the presets' names, in the file's order.
+def list_presets() -> list[dict]:
+    """List the presets for the page's drop-down, in the file's order.
 
     Returns:
-        e.g. ["Clean", "Crunch", "Hall"].
+        One entry per preset, e.g. {"name": "Warm", "group": "Clean",
+        "about": "jazz", "untested": True}. group and about are None for a
+        preset without them (every one saved under a new name on the page).
+        untested: its values haven't been tried with a guitar yet.
     """
     with presets_lock:
-        return [preset["name"] for preset in read_presets()]
+        presets = read_presets()
+    return [
+        {
+            "name": preset["name"],
+            "group": preset.get("group"),
+            "about": preset.get("about"),
+            "untested": preset.get("untested", False),
+        }
+        for preset in presets
+    ]
 
 
 @app.get("/api/presets/{name}")
@@ -959,22 +1070,42 @@ def get_preset(name: str) -> dict:
     return presets[index]
 
 
+class SaveBody(BaseModel):
+    """The body of PUT /api/presets/{name}, which may be left out.
+
+    {"group": "Clean"} puts the preset in that group, making the group if it
+    is new. {"group": null} puts it in none. Left out: a replaced preset stays
+    in its group, and a new one has none.
+    """
+
+    group: StrictStr | None = None
+
+
 @app.put("/api/presets/{name}")
-def save_preset(name: str) -> dict:
+def save_preset(name: str, body: SaveBody | None = None) -> dict:
     """Save what the board holds now under this name (Q10.8: from the board).
 
     A preset with the same name in another case is replaced, in its place
     in the list, and takes the name as typed now; a new one goes at the
     end. The page asks before replacing one (Q10.9); the server doesn't.
-    A setting the board doesn't have (an older bitstream) isn't saved.
+    A replaced preset keeps its about, and its group unless the body gives
+    one, but is no longer untested: saving over it means someone has tried it
+    and adjusted it. A setting the board doesn't have (an older bitstream)
+    isn't saved.
 
     Args:
         name: the name, 1 .. 30 letters, digits, spaces, - and _.
+        body: the group to put it in (SaveBody), or None.
 
     Returns:
-        The saved preset: {"name", "effects", "settings"}.
+        The saved preset: {"name", "effects", "settings"}, and "group" and
+        "about" if it has them.
     """
     check_preset_name(name)
+    # Was a group given at all? {"group": null} was: it means "no group".
+    group_given = body is not None and "group" in body.model_fields_set
+    if group_given and body.group is not None:
+        check_group_name(body.group)
     values = read_registers(["control", *PRESET_SETTINGS], frozenset(PRESET_SETTINGS))
     control = decode_bits(values["control"], fx.CONTROL_BITS)
     preset = {
@@ -992,7 +1123,15 @@ def save_preset(name: str) -> dict:
         if index is None:
             presets.append(preset)
         else:
+            for key in ("group", "about"):
+                if key in presets[index]:
+                    preset[key] = presets[index][key]
             presets[index] = preset
+        if group_given:
+            if body.group is None:
+                preset.pop("group", None)
+            else:
+                preset["group"] = spell_group(presets, body.group)
         write_presets(presets)
     return preset
 
@@ -1023,9 +1162,9 @@ def write_sound(raws: dict[str, int], effects: dict[str, bool]) -> list[str]:
         control = fx.read_reg(p, reg)
         for bit in PRESET_BITS:
             if bit in effects:
-                mask = 1 << fx.CONTROL_BITS[bit]
-                control = control | mask if effects[bit] else control & ~mask
-        write_register(p, reg, control | 1 << fx.CONTROL_BITS["pc_control"])
+                control = with_control_bit(control, bit, effects[bit])
+        control = with_control_bit(control, "pc_control", True)
+        write_register(p, reg, control)
     return skipped
 
 
@@ -1126,6 +1265,98 @@ def delete_preset(name: str) -> dict:
         deleted = presets.pop(index)
         write_presets(presets)
     return {"deleted": deleted["name"]}
+
+
+# --- Spectrum (docs/webapp.md section 12) ------------------------------------
+# The FPGA stores 4096 samples in a row, the server reads them over the UART
+# and works out the level of each frequency (model/spectrum.py). The page asks
+# for one spectrum after another while its switch is on.
+
+CAPTURE_WAIT_S = 0.09  # 4096 samples take 85 ms
+CAPTURE_TRIES = 10  # then ask this often, 10 ms apart, before giving up
+CHUNK_GAP_S = 0.002  # let go of the port between chunks, so a slider's write gets in
+HUM_HZ = (50, 100, 150)  # what the hum notch cuts
+
+# One capture at a time: a second page's start would overwrite the block the
+# first is still reading.
+spectrum_lock = threading.Lock()
+
+
+def capture_samples() -> list[int]:
+    """Have the FPGA capture a block, and read it.
+
+    The port is locked for one command at a time, not the whole 0.8 s, so the
+    sliders and switches still work in between.
+
+    Returns:
+        fx.CAPTURE_SAMPLES samples, -32768 .. 32767.
+
+    Raises:
+        HTTPException: 501 if the board has no capture block (NAK), 503 if it
+            never says the block is ready, or doesn't answer.
+    """
+    with board() as p:
+        try:
+            fx.start_capture(p)
+        except fx.NakError as err:
+            raise HTTPException(
+                status_code=501,
+                detail={
+                    "error": "this pedal can't send its samples yet",
+                    "hint": "the capture block isn't in its bitstream",
+                },
+            ) from err
+    time.sleep(CAPTURE_WAIT_S)
+    for _try in range(CAPTURE_TRIES):
+        with board() as p:
+            ready = fx.capture_ready(p)
+        if ready:
+            break
+        time.sleep(0.01)
+    else:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "the pedal didn't finish capturing its samples",
+                "hint": "is audio running (the codec's clocks)?",
+            },
+        )
+    samples: list[int] = []
+    for chunk in range(fx.CAPTURE_SAMPLES // fx.CHUNK_SAMPLES):
+        with board() as p:
+            samples += fx.read_samples(p, chunk)
+        time.sleep(CHUNK_GAP_S)
+    return samples
+
+
+@app.get("/api/spectrum")
+def get_spectrum() -> dict:
+    """Capture a block and return its spectrum.
+
+    Returns:
+        {"step_hz": Hz from one level to the next, "levels": dBFS from 0 Hz
+        up, "loudest": {"hz", "level"} above 20 Hz, "hum": [{"hz", "level"}]
+        at HUM_HZ, "made_up": True from the fake FPGA (not real sound)}.
+    """
+    with spectrum_lock:
+        samples = capture_samples()
+    levels = spectrum.to_dbfs(spectrum.amplitudes(np.array(samples) / 32768))
+    step = spectrum.FS / len(samples)
+
+    def near(hz: float) -> float:
+        """The level at a frequency: the higher of the two bins it lies between."""
+        low = int(hz / step)
+        return round(float(levels[low : low + 2].max()), 1)
+
+    first = int(20 / step) + 1  # below 20 Hz can't be heard
+    loudest = first + int(levels[first:].argmax())
+    return {
+        "step_hz": step,
+        "levels": levels.round(1).tolist(),
+        "loudest": {"hz": round(loudest * step), "level": round(float(levels[loudest]), 1)},
+        "hum": [{"hz": hz, "level": near(hz)} for hz in HUM_HZ],
+        "made_up": type(port).__name__ == "FakeFpga",
+    }
 
 
 # --- Live state over a WebSocket (docs/webapp.md section 11) ----------------
@@ -1293,7 +1524,7 @@ def websocket_refusal(websocket: WebSocket) -> str | None:
     if host_name_only(host_header) not in allowed_hosts:
         return f"not addressed to this server ({host_header!r})"
     origin = websocket.headers.get("origin", "")
-    if urlsplit(origin).netloc.lower() != host_header.lower():
+    if not is_own_page(origin, host_header):
         return f"opened by another site ({origin!r}), not this server's page"
     return None
 
@@ -1409,12 +1640,12 @@ def take_pc_control() -> None:
     try:
         with port_lock:
             old = fx.read_reg(port, reg)
-            write_register(port, reg, old | 1 << fx.CONTROL_BITS["pc_control"])
+            write_register(port, reg, with_control_bit(old, "pc_control", True))
             after = fx.read_reg(port, reg)  # read back: what the board really holds
     except (RuntimeError, OSError) as err:
         print(f"WARNING: couldn't turn PC control on: {err}")
         return
-    if after >> fx.CONTROL_BITS["pc_control"] & 1:
+    if decode_bits(after, fx.CONTROL_BITS)["pc_control"]:
         print("PC control on: the page's switches decide (--switches keeps the board's)")
     else:
         print(f"WARNING: PC control didn't stick (control reads 0x{after:04X})")
@@ -1508,8 +1739,8 @@ def main() -> None:
         # 127.0.0.1: only this PC can open the page (docs/webapp.md Q1.2).
         host = "127.0.0.1"
     # access_log: uvicorn prints one line per request. With --lan it is
-    # off: the page asks for the status every second, which would scroll the
-    # token and QR code off the screen within seconds.
+    # off: dragging a slider sends many requests a second, which would
+    # scroll the token and QR code off the screen.
     uvicorn.run(app, host=host, port=8000, access_log=not args.lan)
 
 

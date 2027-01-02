@@ -1,18 +1,24 @@
 -- tone_stage: tone control, a biquad low-pass filter (effect #4). Cuts the
--- treble above g_cutoff_hz, 12 dB per octave: darker, less fizz (most
--- useful after the distortion).
+-- treble above the cutoff, 12 dB per octave: darker, less fizz (most
+-- useful after the distortion). cutoff_row moves the cutoff while it plays.
 --
 --   y[n] = b0*x[n] + b1*x[n-1] + b2*x[n-2] - a1*y[n-1] - a2*y[n-2]
 --
 -- An IIR filter: the last two outputs feed back, so one biquad does the
 -- work of a long average. Coefficients from the Audio EQ Cookbook
--- (low-pass), divided by a0, worked out when the design is built and
--- rounded to Q2.16 (18 bits, -2 .. just under +2: a1 approaches -2 at low
--- cutoffs). model/biquad_model.py is the reference: the same coefficients,
--- the response plot (exact vs Q2.16) and a bit-exact sample model.
+-- (low-pass), divided by a0 and rounded to Q2.16 (18 bits, -2 .. just under
+-- +2: a1 approaches -2 at low cutoffs).
+--
+-- The cutoff: the coefficients of 64 cutoffs are worked out when the design is
+-- built and stored in a table (a ROM, in LUTs). The filter walks to the row
+-- asked for, one row every 4 samples, because a jump clicks.
+-- model/tone_table_model.py is the reference: the same table, its checks, and
+-- a bit-exact sample model.
 --
 --   sample_in     : Q1.23
---   g_cutoff_hz   : real, the -3 dB point (3000 = gentle treble cut)
+--   cutoff_row    : 0 .. 63, the -3 dB point: 500 Hz * 16 ** (row / 63), so 0
+--                   = 500 Hz (dark), 41 = 3038 Hz (gentle treble cut, the
+--                   default), 63 = 8 kHz (bright)
 --   g_q           : real, the corner: 0.707 smooth (Butterworth), higher
 --                   gives a peak at the cutoff (Q 2 = +6 dB)
 --   g_sample_rate : real, the real sample rate (the coefficients depend
@@ -44,45 +50,78 @@ library ieee;
 
 entity tone_stage is
     generic (
-        g_cutoff_hz   : real := 3000.0; -- -3 dB point, Hz
         g_q           : real := 0.707;  -- resonance: 0.707 = smooth (Butterworth)
         g_sample_rate : real := 48000.0 -- samples per second (sample_in_valid pulses)
     );
     port (
         clk              : in    std_logic;
         reset            : in    std_logic;
-        sample_in        : in    signed(23 downto 0); -- Q1.23
+        cutoff_row       : in    natural range 0 to 63 := 41; -- which cutoff: 0 = 500 Hz, 63 = 8 kHz
+        sample_in        : in    signed(23 downto 0);         -- Q1.23
         sample_in_valid  : in    std_logic;
-        sample_out       : out   signed(23 downto 0); -- Q1.23
+        sample_out       : out   signed(23 downto 0);         -- Q1.23
         sample_out_valid : out   std_logic
     );
 end entity tone_stage;
 
 architecture rtl of tone_stage is
 
-    -- Coefficients, worked out when the design is built (Audio EQ Cookbook
-    -- low-pass, divided by a0), then rounded to Q2.16 (18 bits, 1.0 = 2**16).
+    -- The coefficients for 64 cutoffs, one row each. Each row's cutoff is the
+    -- same ratio above the one before, as we hear pitch.
+    -- model/tone_table_model.py has the same table.
+    constant c_rows       : positive := 64;
+    constant c_lowest_hz  : real     := 500.0;  -- cutoff of row 0
+    constant c_highest_hz : real     := 8000.0; -- cutoff of the last row
 
-    -- The angle and the bandwidth term (real: they exist at build time only).
-    constant c_w0    : real := 2.0 * MATH_PI * g_cutoff_hz / g_sample_rate; -- cutoff as an angle per sample, radians
-    constant c_alpha : real := sin(c_w0) / (2.0 * g_q);                     -- sets the width of the corner (Q)
+    -- One row. b2 isn't stored: it always equals b0.
 
-    -- The six raw Cookbook values (before dividing by a0).
-    constant c_a0_real : real := 1.0 + c_alpha;
-    constant c_b0_real : real := (1.0 - cos(c_w0)) / 2.0;
-    constant c_b1_real : real := 1.0 - cos(c_w0);
-    constant c_b2_real : real := (1.0 - cos(c_w0)) / 2.0;
-    constant c_a1_real : real := -2.0 * cos(c_w0);
-    constant c_a2_real : real := 1.0 - c_alpha;
+    type t_coeffs is record
+        b0 : signed(17 downto 0); -- Q2.16, also used as b2
+        b1 : signed(17 downto 0);
+        a1 : signed(17 downto 0);
+        a2 : signed(17 downto 0);
+    end record t_coeffs;
 
-    -- Divided by a0, scaled to Q2.16, rounded: the bits the hardware uses
-    -- (3 kHz, Q 0.707: 1963, 3926, 1963, -95302, 37618, as in
-    -- model/biquad_model.py). to_signed stops the build if one doesn't fit.
-    constant c_b0 : signed(17 downto 0) := to_signed(integer(round(c_b0_real / c_a0_real * 2.0 ** 16)), 18);
-    constant c_b1 : signed(17 downto 0) := to_signed(integer(round(c_b1_real / c_a0_real * 2.0 ** 16)), 18);
-    constant c_b2 : signed(17 downto 0) := to_signed(integer(round(c_b2_real / c_a0_real * 2.0 ** 16)), 18);
-    constant c_a1 : signed(17 downto 0) := to_signed(integer(round(c_a1_real / c_a0_real * 2.0 ** 16)), 18);
-    constant c_a2 : signed(17 downto 0) := to_signed(integer(round(c_a2_real / c_a0_real * 2.0 ** 16)), 18);
+    type t_table is array (0 to c_rows - 1) of t_coeffs;
+
+    -- Works out every row when the design is built (the real numbers exist only
+    -- then): the Audio EQ Cookbook low-pass, divided by a0, scaled to Q2.16 (18
+    -- bits, 1.0 = 2**16) and rounded. to_signed stops the build if one doesn't
+    -- fit.
+
+    function make_table return t_table is
+
+        variable v_table  : t_table;
+        variable v_cutoff : real; -- this row's cutoff, Hz
+        variable v_w0     : real; -- this row's cutoff as an angle per sample, radians
+        variable v_alpha  : real; -- this row's bandwidth term, sets the width of the corner (Q)
+        variable v_a0     : real; -- this row's a0
+
+    begin
+
+        for row in 0 to c_rows - 1 loop
+
+            v_cutoff := c_lowest_hz * (c_highest_hz / c_lowest_hz) ** (real(row) / real(c_rows - 1));
+            v_w0     := 2.0 * MATH_PI * v_cutoff / g_sample_rate;
+            v_alpha  := sin(v_w0) / (2.0 * g_q);
+            v_a0     := 1.0 + v_alpha;
+
+            v_table(row).b0 := to_signed(integer(round(((1.0 - cos(v_w0)) / 2.0) / v_a0 * 2.0 ** 16)), 18);
+            v_table(row).b1 := to_signed(integer(round((1.0 - cos(v_w0)) / v_a0 * 2.0 ** 16)), 18);
+            v_table(row).a1 := to_signed(integer(round((-2.0 * cos(v_w0)) / v_a0 * 2.0 ** 16)), 18);
+            v_table(row).a2 := to_signed(integer(round((1.0 - v_alpha) / v_a0 * 2.0 ** 16)), 18);
+
+        end loop;
+
+        return v_table;
+
+    end function make_table;
+
+    constant c_table : t_table := make_table;
+
+    signal s_row    : natural range 0 to c_rows - 1 := 41;          -- the row in use now
+    signal s_count  : natural range 0 to 3          := 0;           -- samples since the last step
+    signal s_coeffs : t_coeffs                      := c_table(41); -- that row's numbers
 
     -- The state: the last two inputs and outputs, Q1.23. Start at 0, so
     -- the filter starts from silence.
@@ -139,11 +178,11 @@ begin
                 -- Stage 1: the five products, from the state BEFORE this
                 -- edge; then move the inputs along (x2 <- x1, x1 <- x).
                 if (sample_in_valid = '1') then
-                    s_p0 <= c_b0 * sample_in;
-                    s_p1 <= c_b1 * s_x1;
-                    s_p2 <= c_b2 * s_x2;
-                    s_p3 <= c_a1 * s_y1;
-                    s_p4 <= c_a2 * s_y2;
+                    s_p0 <= s_coeffs.b0 * sample_in;
+                    s_p1 <= s_coeffs.b1 * s_x1;
+                    s_p2 <= s_coeffs.b0 * s_x2;
+                    s_p3 <= s_coeffs.a1 * s_y1;
+                    s_p4 <= s_coeffs.a2 * s_y2;
 
                     s_x2 <= s_x1;
                     s_x1 <= sample_in;
@@ -178,6 +217,36 @@ begin
         end if;
 
     end process tone_proc;
+
+    -- The row in use walks to the row asked for, one step every 4 samples (5 ms
+    -- from end to end). A jump clicks: 12 dB below the note at worst, against
+    -- 62 dB below for the walk (model/tone_table_model.py).
+    row_proc : process (clk) is
+    begin
+
+        if rising_edge(clk) then
+            s_coeffs <= c_table(s_row);             -- every clock: keeps the table's delay out of the multiplies
+
+            if (reset = '1') then
+                s_row   <= cutoff_row;              -- no sound yet, so no need to walk
+                s_count <= 0;
+            elsif (sample_in_valid = '1') then
+                -- Every 4th sample: one row nearer. Already there: neither case,
+                -- so s_row stays.
+                if (s_count = 3) then
+                    s_count <= 0;
+                    if (s_row < cutoff_row) then
+                        s_row <= s_row + 1;
+                    elsif (s_row > cutoff_row) then
+                        s_row <= s_row - 1;
+                    end if;
+                else
+                    s_count <= s_count + 1;
+                end if;
+            end if;
+        end if;
+
+    end process row_proc;
 
     -- Round to nearest: add half of what the slice drops (16 bits).
     s_rounded <= s_sum_2 + to_signed(2 ** 15, 45);

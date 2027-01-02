@@ -76,15 +76,11 @@ def board_port(request: pytest.FixtureRequest) -> Iterator[object | None]:
     if name is None:
         yield None
         return
-    import serial
-    from serial.tools import list_ports
-
     try:
-        port = serial.Serial(name, server.fx.BAUD, timeout=server.fx.REPLY_TIMEOUT_S)
-    except serial.SerialException as err:
-        found = [p.device for p in list_ports.comports()]
+        port = server.fx.open_port(name)
+    except SystemExit as err:
         # Stop the whole run with one clear message, not one error per test.
-        pytest.exit(f"can't open {name}: {err}. Ports on this PC: {', '.join(found) or 'none'}")
+        pytest.exit(str(err))
     yield port
     port.close()
 

@@ -18,6 +18,55 @@
     <link rel="icon" href="data:,">
     <link rel="stylesheet" href="/static/pico.min.css">
     <style>
+        /* Pico's dark theme draws these too faintly: WCAG asks for 3:1 against
+           the card (#181c25). The thumb is now 6.3:1, the lines 3.7:1. */
+        [data-theme="dark"] {
+            --pico-range-thumb-color: #969eaf;
+            --pico-range-border-color: #6b7589;
+            --pico-range-active-border-color: #6b7589;
+            --pico-form-element-border-color: #6b7589;
+        }
+        /* The keyboard's place on the page: one clear outline on the control
+           itself, not Pico's faint glow (round the whole row in a group). */
+        :is(button, input, select):focus-visible {
+            outline: 3px solid #79c0ff;
+            outline-offset: 2px;
+            z-index: 3; /* above its neighbours in a group */
+        }
+        [role="group"] {
+            --pico-group-box-shadow-focus-with-button: none !important;
+            --pico-group-box-shadow-focus-with-input: none !important;
+        }
+        /* For screen readers only (app.js announce). */
+        .visually-hidden {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+            white-space: nowrap;
+        }
+        /* Why a switch or a setting was refused, right beside it (app.js showError). */
+        .control-error {
+            display: block;
+            margin-bottom: 1rem;
+            color: #ff9b94;
+        }
+        .control-error:empty {
+            display: none;
+        }
+        /* Waiting for the server's reply: looks greyed out, but keeps the focus. */
+        button[aria-disabled="true"], input[aria-disabled="true"] {
+            opacity: 0.5;
+        }
+        /* A card's title: a heading (screen readers jump from one to the next)
+           at the size of the text round it. */
+        .card-title {
+            margin: 0;
+            font-size: 1rem;
+            font-weight: inherit;
+            color: inherit;
+        }
         /* A setting's slider and number box share a row (Pico's role="group",
            a flex row). The slider is shorter than the box, so centre it
            vertically rather than leaving it at the top. */
@@ -33,6 +82,7 @@
         [role="group"] .value-box input[type="number"] {
             padding-left: 0.75rem;
             border-radius: var(--pico-border-radius); /* Pico squares off joined edges */
+            background-image: none; /* no Pico "refused" icon: the unit is there */
             appearance: textfield; /* no up / down arrows: they'd take the number's room */
         }
         .value-box input::-webkit-inner-spin-button {
@@ -45,7 +95,7 @@
             top: 50%;
             right: 0.75rem;
             transform: translateY(-50%);
-            color: var(--pico-muted-color);
+            color: #969eaf; /* Pico's muted grey is just under 4.5:1 */
             pointer-events: none; /* a click on the unit goes to the box */
         }
         /* A small gap between a slider's line and its number box. */
@@ -89,6 +139,16 @@
             margin-bottom: 0.2rem;
             background-color: var(--pico-muted-color);
         }
+        /* The Save as... form. */
+        #save-dialog article { width: 100%; max-width: 28rem; }
+        #save-title { font-size: 1.25rem; }
+        #save-note:empty { display: none; }
+        .save-buttons {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 1rem;
+        }
+        .save-buttons button { margin-bottom: 0; }
         /* The PC control switch with its round "i" button beside it. */
         .switch-row {
             display: flex;
@@ -97,6 +157,9 @@
         }
         .switch-row label {
             margin-bottom: 0;
+        }
+        header > .switch-row:has(#page-pc-switch) {
+            margin-bottom: 0.75rem; /* room for the "i" button's touch area */
         }
         /* A card's help (its "i" button): a little gap below the title. */
         .card-help:not([hidden]) {
@@ -107,8 +170,10 @@
             margin-bottom: 0;
         }
         .info-button {
-            width: 1.7em;
-            height: 1.7em;
+            position: relative;
+            flex: none;
+            width: 1.75rem;
+            height: 1.75rem;
             padding: 0;
             margin: 0;
             border-radius: 50%;
@@ -116,12 +181,190 @@
             font-weight: bold;
             line-height: 1;
         }
+        /* A finger needs about 44 px: the button takes presses 0.5rem past its edge. */
+        .info-button::after {
+            content: "";
+            position: absolute;
+            inset: -0.5rem;
+        }
+        /* The spectrum graph (app.js drawSpectrum). */
+        #spectrum-graph {
+            display: block;
+            width: 100%;
+            height: 16rem;
+            font-size: 0.75rem;
+            touch-action: pan-y; /* a finger sideways reads the graph, up and down scrolls */
+        }
+        #spectrum-graph text { fill: #969eaf; }
+        #spectrum-graph .grid { stroke: #2f3747; stroke-width: 1; }
+        #spectrum-graph .line {
+            fill: none;
+            stroke: #58a6ff;
+            stroke-width: 2;
+            stroke-linejoin: round;
+        }
+        #spectrum-graph .bar { fill: #58a6ff; }
+        #spectrum-graph .pointed-at { fill: #a5d0ff; }
+        #spectrum-graph .peak { stroke: #ffb454; stroke-width: 2; }
+        /* A dark edge, so the words can be read on top of the line or a bar. */
+        #spectrum-graph .reading {
+            fill: #e6edf3;
+            stroke: #181c25;
+            stroke-width: 4;
+            paint-order: stroke;
+        }
+        #spectrum-view { display: flex; gap: 1.5rem; margin-bottom: 0.5rem; }
+        #spectrum-view label { margin-bottom: 0; }
+        #spectrum-graph .cursor { stroke: #969eaf; stroke-width: 1; }
+        /* The title with the logo beside it. */
+        .title-row { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+        .title-row h1 { margin-bottom: 0; }
+        .logo { height: 4.5rem; width: auto; flex: none; }
+        /* The side bar (app.js buildSideBar): every effect, its on / off light,
+           and a click to its card. Beside the cards on a wide screen. */
+        .side-bar button {
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+            width: 100%;
+            margin: 0;
+            padding: 0.55rem 0.75rem;
+            border: 0;
+            background: none;
+            color: #c2c7d0;
+            text-align: left;
+            white-space: nowrap;
+        }
+        .side-bar button:hover { background-color: #2f3747; }
+        /* The light: an empty ring when off, filled and glowing when on, so it
+           doesn't rely on the colour alone. */
+        .side-bar .light {
+            flex: none;
+            width: 0.8rem;
+            height: 0.8rem;
+            border: 2px solid #969eaf;
+            border-radius: 50%;
+        }
+        .side-bar [data-state="on"] { color: #ffffff; }
+        .side-bar [data-state="on"] .light {
+            border-color: #4ade80;
+            background-color: #4ade80;
+            box-shadow: 0 0 0.5rem #4ade80;
+        }
+        .side-bar [data-state="none"] .light { visibility: hidden; } /* always in the chain */
+        .side-bar .state {
+            margin-left: auto; /* at the right-hand edge */
+            font-size: 0.8em;
+        }
+        h1:focus-visible, .card-title:focus-visible {
+            outline: 3px solid #79c0ff;
+            outline-offset: 4px;
+        }
+        article { scroll-margin-top: 1rem; } /* a little air above a card jumped to */
+        @media (prefers-reduced-motion: no-preference) {
+            html { scroll-behavior: smooth; }
+        }
+        @media (min-width: 600px) {
+            body { display: flex; }
+            main.container { flex: 1; min-width: 0; padding-right: 1.5rem; padding-left: 1.5rem; }
+            .side-bar {
+                display: block;
+                flex: none;
+                width: 13.5rem;
+                height: 100vh;
+                position: sticky; /* stays put while the cards scroll */
+                top: 0;
+                overflow-y: auto;
+                padding: 1.5rem 0.5rem;
+                background-color: #181c25;
+            }
+        }
+        /* A phone has no room at the side: one row along the top instead, which
+           stays there and slides sideways. */
+        @media (max-width: 599.98px) {
+            .side-bar {
+                display: flex;
+                justify-content: flex-start;
+                position: sticky;
+                top: 0;
+                z-index: 5; /* over the cards */
+                overflow-x: auto;
+                scrollbar-width: thin;
+                padding: 0.25rem;
+                background-color: #181c25;
+            }
+            .side-bar button { width: auto; min-height: 2.75rem; }
+            /* No room for the words: the light says it, and screen readers still get them. */
+            .side-bar .state {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                overflow: hidden;
+                clip-path: inset(50%);
+            }
+            article { scroll-margin-top: 4.5rem; } /* clear of the row */
+        }
     </style>
 </head>
 <body>
+    <!-- What changed, for screen readers: they read out whatever is put here (app.js announce). -->
+    <div id="page-announce" class="visually-hidden" role="status"></div>
+    <!-- Every effect with its on / off light; app.js fills it (buildSideBar). -->
+    <nav id="side-bar" class="side-bar" aria-label="Effects"></nav>
     <main class="container">
         <header>
-            <h1>guitar-fx</h1>
+            <!-- The logo: hardware/preamp/art/guitar_amp_bolt.svg, written into the
+                 page so currentColor draws it in the text colour. aria-hidden:
+                 decoration, the title says the name. -->
+            <div class="title-row">
+                <h1>guitar-fx</h1>
+                <svg class="logo" viewBox="0 0 260 160" aria-hidden="true">
+                  <defs>
+                    <path id="logo-bolt" d="M140,4 L160,4 L140,66 L156,66 L112,156 L124,84 L108,84 Z"/>
+                    <!-- Everything except the bolt and a 0.5 mm gap round it -->
+                    <mask id="logo-gap" maskUnits="userSpaceOnUse" x="0" y="0" width="260" height="160">
+                      <rect width="260" height="160" fill="white"/>
+                      <use href="#logo-bolt" fill="black" stroke="black" stroke-width="10" stroke-linejoin="round"/>
+                    </mask>
+                  </defs>
+                  <g mask="url(#logo-gap)" fill="none" stroke="currentColor" stroke-width="2.5"
+                     stroke-linecap="round" stroke-linejoin="round">
+                    <!-- Guitar: drawn upright about its body centre, then leaned over -->
+                    <g transform="translate(66,94) rotate(-30) scale(0.9)">
+                      <!-- body (double cutaway) -->
+                      <path d="M-8,-30 C-14,-38 -28,-36 -28,-24 C-28,-14 -20,-10 -24,0
+                               C-30,14 -34,30 -20,38 C-8,45 8,45 20,38 C34,30 30,14 24,2
+                               C20,-6 26,-16 26,-26 C26,-34 16,-38 10,-30 C6,-25 -4,-25 -8,-30 Z"/>
+                      <!-- neck and headstock -->
+                      <path d="M-4,-27 L-4,-90 M4,-27 L4,-90"/>
+                      <path d="M-5,-90 L-8,-108 Q0,-114 8,-108 L5,-90 Z"/>
+                      <!-- pickups and bridge -->
+                      <rect x="-10" y="-10" width="20" height="5" rx="1"/>
+                      <rect x="-10" y="3" width="20" height="5" rx="1"/>
+                      <path d="M-9,18 L9,18"/>
+                      <!-- control knobs -->
+                      <circle cx="16" cy="22" r="3.5"/>
+                      <circle cx="11" cy="31" r="3.5"/>
+                    </g>
+                    <!-- Cable from the guitar's jack to the amp's input -->
+                    <path d="M99,104 C122,124 140,58 171,52"/>
+                    <!-- Amp: cabinet, handle, control panel, speaker -->
+                    <g transform="translate(35,0)">
+                      <rect x="128" y="36" width="88" height="106" rx="5"/>
+                      <path d="M156,36 L156,29 Q156,25 160,25 L184,25 Q188,25 188,29 L188,36"/>
+                      <path d="M128,64 L216,64"/>
+                      <circle cx="138" cy="50" r="2.5"/>
+                      <circle cx="164" cy="50" r="4"/>
+                      <circle cx="180" cy="50" r="4"/>
+                      <circle cx="196" cy="50" r="4"/>
+                      <circle cx="172" cy="103" r="28"/>
+                      <circle cx="172" cy="103" r="10"/>
+                    </g>
+                  </g>
+                  <!-- The bolt, solid -->
+                  <use href="#logo-bolt" fill="currentColor"/>
+                </svg>
+            </div>
             <p>
                 Version <strong id="page-version">?</strong> ·
                 Control: <strong id="page-control">?</strong> ·
@@ -136,6 +379,7 @@
                 <button id="pc-info" type="button" class="info-button secondary outline"
                     aria-expanded="false" aria-controls="pc-help" title="What is PC control?">i</button>
             </div>
+            <small id="error-pc_control" class="control-error"></small>
             <small id="pc-help" hidden>
                 On: this page picks the effects. Off: the board's switches do, and the
                 hum notch, gate, compressor, chorus, delay and reverb can't run (no switch).
@@ -150,7 +394,14 @@
                 <button id="preset-save" type="button" class="secondary" disabled>Save as…</button>
                 <button id="preset-delete" type="button" class="secondary outline" disabled>Delete</button>
             </div>
-            <small id="preset-state">Preset: none loaded</small>
+            <div class="switch-row">
+                <small id="preset-state">Preset: none loaded</small>
+                <!-- What the preset chosen in the list sets; app.js fills preset-help. -->
+                <button id="preset-info" type="button" class="info-button secondary outline"
+                    aria-expanded="false" aria-controls="preset-help"
+                    aria-label="What does the chosen preset set?" title="What does the chosen preset set?">i</button>
+            </div>
+            <small id="preset-help" class="card-help" hidden></small>
             <!-- Only shown when the server asks for a token (started with --lan,
                  and the page was opened without the QR code's address). -->
             <form id="page-token-form" hidden>
@@ -170,6 +421,32 @@
         <!-- One card per effect, in signal order (Q6.1). app.js fills them. -->
         <div id="cards"></div>
     </main>
+    <!-- Save as... (app.js setUpSaveForm): a name, and the group to put it in. -->
+    <dialog id="save-dialog" aria-labelledby="save-title">
+        <article>
+            <h2 id="save-title">Save the sound on the board now</h2>
+            <form id="save-form">
+                <label>
+                    Name
+                    <input id="save-name" type="text" maxlength="30" autocomplete="off" required>
+                </label>
+                <label>
+                    Group
+                    <select id="save-group"></select>
+                </label>
+                <label id="save-new-group-row" hidden>
+                    New group's name
+                    <input id="save-new-group" type="text" maxlength="30" autocomplete="off">
+                </label>
+                <p id="save-note" role="status"></p>
+                <small id="save-error" class="control-error" role="alert"></small>
+                <div class="save-buttons">
+                    <button id="save-cancel" type="button" class="secondary outline">Cancel</button>
+                    <button id="save-confirm" type="submit">Save</button>
+                </div>
+            </form>
+        </article>
+    </dialog>
     <script src="/static/app.js"></script>
 </body>
 </html>

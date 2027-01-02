@@ -39,11 +39,11 @@ end entity hum_notch;
 
 architecture rtl of hum_notch is
 
-    -- The state machine: s_prepare .. s_store run once per notch.
+    -- The state machine: st_prepare .. st_store run once per notch.
 
-    type t_state is (s_idle, s_prepare, s_mult_b0, s_mult_a1, s_wait, s_sum_b0, s_sum_a1, s_store, s_done);
+    type t_state is (st_idle, st_prepare, st_mult_b0, st_mult_a1, st_wait, st_sum_b0, st_sum_a1, st_store, st_done);
 
-    signal s_state : t_state := s_idle;
+    signal s_state : t_state := st_idle;
 
     -- Which notch is running: 0 = 50 Hz, 1 = 100 Hz, 2 = 150 Hz.
     signal s_notch : natural range 0 to 2 := 0;
@@ -152,7 +152,7 @@ begin
             sample_out_valid <= '0'; -- a one-clock pulse unless set below
 
             if (reset = '1') then
-                s_state    <= s_idle;
+                s_state    <= st_idle;
                 s_notch    <= 0;
                 s_x1       <= (others => (others => '0'));
                 s_x2       <= (others => (others => '0'));
@@ -164,59 +164,59 @@ begin
                 case s_state is
 
                     -- Wait for a sample. Q1.23 -> Q3.35: 12 zero bits underneath.
-                    when s_idle =>
+                    when st_idle =>
 
                         if (sample_in_valid = '1') then
                             s_x     <= shift_left(resize(sample_in, 38), 12);
                             s_notch <= 0;
-                            s_state <= s_prepare;
+                            s_state <= st_prepare;
                         end if;
 
                     -- Work out both brackets for the current notch.
-                    when s_prepare =>
+                    when st_prepare =>
 
                         s_p     <= resize(s_x, 40) + s_x2(s_notch) - shift_left(resize(s_y2(s_notch), 40), 1);
                         s_q     <= resize(s_x1(s_notch), 39) - s_y1(s_notch);
-                        s_state <= s_mult_b0;
+                        s_state <= st_mult_b0;
 
                     -- Into the multiplier: p * b0.
-                    when s_mult_b0 =>
+                    when st_mult_b0 =>
 
                         s_mult_x <= s_p;
                         s_mult_c <= c_b0(s_notch);
-                        s_state  <= s_mult_a1;
+                        s_state  <= st_mult_a1;
 
                     -- Then q * a1, one clock behind it.
-                    when s_mult_a1 =>
+                    when st_mult_a1 =>
 
                         s_mult_x   <= resize(s_q, 40);
                         s_mult_c   <= c_a1(s_notch);
                         s_wait_cnt <= 0;
-                        s_state    <= s_wait;
+                        s_state    <= st_wait;
 
                     -- Two clocks, until p * b0 reaches s_prod_3.
-                    when s_wait =>
+                    when st_wait =>
 
                         if (s_wait_cnt = 1) then
-                            s_state <= s_sum_b0;
+                            s_state <= st_sum_b0;
                         else
                             s_wait_cnt <= s_wait_cnt + 1;
                         end if;
 
                     -- p * b0, plus y[n-2] lined up with it, plus the rounding half.
-                    when s_sum_b0 =>
+                    when st_sum_b0 =>
 
                         s_acc   <= s_prod_3 + shift_left(resize(s_y2(s_notch), 65), 23) + c_half;
-                        s_state <= s_sum_a1;
+                        s_state <= st_sum_a1;
 
                     -- Plus q * a1.
-                    when s_sum_a1 =>
+                    when st_sum_a1 =>
 
                         s_acc   <= s_acc + s_prod_3;
-                        s_state <= s_store;
+                        s_state <= st_store;
 
                     -- Move this notch's history along; y is the next notch's input.
-                    when s_store =>
+                    when st_store =>
 
                         s_x2(s_notch) <= s_x1(s_notch);
                         s_x1(s_notch) <= s_x;
@@ -225,14 +225,14 @@ begin
                         s_x           <= s_y;
 
                         if (s_notch = 2) then
-                            s_state <= s_done;
+                            s_state <= st_done;
                         else
                             s_notch <= s_notch + 1;
-                            s_state <= s_prepare;
+                            s_state <= st_prepare;
                         end if;
 
                     -- Q3.35 -> Q1.23: drop 12 bits, or full scale if it doesn't fit.
-                    when s_done =>
+                    when st_done =>
 
                         if (s_rounded(37 downto 35) = "000" or s_rounded(37 downto 35) = "111") then
                             sample_out <= s_rounded(35 downto 12);
@@ -243,7 +243,7 @@ begin
                         end if;
 
                         sample_out_valid <= '1';
-                        s_state          <= s_idle;
+                        s_state          <= st_idle;
 
                 end case;
 

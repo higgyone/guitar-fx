@@ -55,7 +55,7 @@
 --   straight through. Off at power-up and while the switches are in charge.
 --   Runs all the time; adds 26 clocks when on.
 --
--- Noise gate (effect #9): noise_gate shuts the signal off between notes,
+-- Noise gate (effect #8): noise_gate shuts the signal off between notes,
 -- so the hiss (made much louder by the distortion) goes quiet when you stop
 -- playing. A peak follower tracks the level (attack 1.33 ms, release 21.3
 -- ms); above the open threshold the gain rises to 1 in 1.33 ms; below half
@@ -69,8 +69,8 @@
 --   adds 4 clocks to every path, which the blocks after don't notice (they
 --   act on valid).
 --
--- Compressor (effect #10): evens out the level. Loud notes are turned down
--- above a threshold by a ratio (4:1: 4 dB more in, 1 dB more out), then
+-- Compressor (effect #8 too): evens out the level. Loud notes are turned down
+-- above a threshold by a ratio (e.g. 4:1: 4 dB more in, 1 dB more out), then
 -- everything is turned back up by the make-up gain, so quiet picking comes
 -- up and a dying note seems to ring longer (sustain). Its own peak follower
 -- (attack 0.33 .. 5.3 ms, register 0x1A; release 171 ms, fixed); the gain
@@ -81,10 +81,10 @@
 -- model/compressor_model.py.
 --   compressor (PC only: no switch left) on -> compressed, off -> passed
 --   straight through. Off at power-up and while the switches are in
---   charge. Runs all the time; adds 10 clocks when on. Its gain-reduction
+--   charge. Runs all the time; adds 11 clocks when on. Its gain-reduction
 --   meter goes to ctrl_regs (register 0x19) for the web app.
 --
--- Distortion (effects #2 hard, #3 soft), two kinds:
+-- Distortion (effect #2), two kinds:
 --   hard: drive_gain_stage (a gain_stage, g_drive_gain) pushes the signal
 --         into clip_stage (hard_clip_stage, g_threshold).
 --   soft: soft_clip (soft_clip_stage, a tanh lookup table, drive
@@ -96,20 +96,20 @@
 --   distortion on, soft (SW1) on        -> soft clip
 --   distortion on, soft (SW1) off       -> hard clip
 --
--- Tremolo (effect #4): tremolo (tremolo_stage) turns the volume up and down
+-- Tremolo (effect #3): tremolo (tremolo_stage) turns the volume up and down
 -- g_tremolo_rate_hz times a second (power-up default; the PC can change it),
 -- dipping to 1 - g_tremolo_depth. It
 -- comes after the distortion: a clipper squashes level changes, so a
 -- tremolo in front of it would be mostly flattened out.
 --   tremolo (SW2, or the PC) on -> tremolo, off -> passed straight through
 --
--- Tone (effect #5): tone_filter (tone_stage, a biquad low-pass) cuts the
--- treble above g_tone_cutoff_hz, 12 dB per octave. After the distortion,
+-- Tone (effect #4): tone_filter (tone_stage, a biquad low-pass) cuts the
+-- treble above its cutoff, 12 dB per octave. After the distortion,
 -- so it tames the fizz of whichever distortion is on, like a guitar's tone
 -- knob after a pedal.
 --   tone (SW3, or the PC) on -> filtered, off -> passed straight through
 --
--- Chorus / flanger (effect #7): mod_delay (mod_delay_stage, a short delay in
+-- Chorus / flanger (effect #6): mod_delay (mod_delay_stage, a short delay in
 -- block RAM) swept up and down by a triangle LFO, g_mod_rate_hz times a
 -- second, between g_mod_base_ms and g_mod_base_ms + g_mod_depth_ms. The
 -- delay is fractional (linear interpolation between two samples), so the
@@ -119,7 +119,7 @@
 --   mod delay (PC only: no switch left) on -> swept, off -> passed straight
 --   through. Off at power-up and while the switches are in charge.
 --
--- Delay (effect #6): delay (delay_stage, a circular buffer in block RAM)
+-- Delay (effect #5): delay (delay_stage, a circular buffer in block RAM)
 -- adds an echo g_delay_ms later, repeating and fading by g_delay_feedback
 -- each time, mixed in at g_delay_mix. After the other effects, so the
 -- echoes repeat the finished sound (distortion, tremolo, tone and chorus
@@ -127,7 +127,7 @@
 --   delay (PC only: no switch left) on -> echo, off -> passed straight
 --   through. Off at power-up and while the switches are in charge.
 --
--- Reverb (effect #8): reverb (reverb_stage, Freeverb: 8 damped comb filters
+-- Reverb (effect #7): reverb (reverb_stage, Freeverb: 8 damped comb filters
 -- in parallel, then 4 all-passes in series, all in block RAM) adds the
 -- sound of a room. g_reverb_feedback is the room size (0.70 small .. 0.98
 -- huge: how long the tail lasts), g_reverb_damp how fast the treble dies
@@ -144,6 +144,10 @@
 -- output_gain_stage sets the output level for whatever the DAC feeds. It
 -- is last in the chain, so effects see the guitar's real level whatever the
 -- output is plugged into.
+--
+-- Sample capture: sample_capture stores 4096 samples of what goes into the
+-- output gain when the PC asks, and the PC reads them over the UART and draws
+-- their spectrum (docs/webapp.md section 12).
 --
 -- Signal names: each sample / valid pair is named after the block that
 -- drives it (s_rx_sample is i2s_rx's output, s_gain_sample is
@@ -183,9 +187,11 @@
 -- 0x04 (defaults 5 Hz and 0.5, -6 dB dips). The real maths runs here, at
 -- build time: depth x 2**15 (Q1.15), and rate x 2**32 / 48 kHz / 256 (the
 -- phase step / 256).
--- g_tone_cutoff_hz (real, the -3 dB point) and g_tone_q (real, 0.707 =
--- smooth, higher = a peak at the cutoff) set the tone filter: defaults
--- 3 kHz and 0.707.
+-- g_tone_cutoff_row (natural, 0 .. 63) is the power-up tone cutoff, register
+-- 0x1D, passed on as it is: a row of tone_stage's table, 500 Hz * 16 **
+-- (row / 63), so 0 = 500 Hz, 41 = 3038 Hz (the default), 63 = 8 kHz.
+-- g_tone_q (real, 0.707 = smooth, higher = a peak at the cutoff) is fixed
+-- when the design is built: default 0.707.
 -- g_delay_ms (real, ms, 1 .. 682), g_delay_feedback (real, 0.0 one echo ..
 -- below 1.0) and g_delay_mix (real, 0.0 dry only .. 1.0 echo only) are the
 -- power-up delay settings, registers 0x06 .. 0x08 (defaults 250 ms, 0.5,
@@ -225,16 +231,18 @@
 -- out with nothing plugged into the line in. Leave it false for normal use.
 --
 -- PC control over the UART: the Arty's USB-UART, uart_txd_in (A9, PC ->
--- FPGA) and uart_rxd_out (D10, FPGA -> PC), 115 200 baud 8N1.
+-- FPGA) and uart_rxd_out (D10, FPGA -> PC), 921 600 baud 8N1.
 --   uart (uart_rx + transmit FIFO + uart_tx) -> cmd_decoder (3-byte
---   commands, replies ACK / NAK / CAN, reads reply ACK + 2 bytes) ->
+--   commands, replies ACK / NAK / CAN, reads reply ACK + 2 bytes,
+--   or ACK + 512 bytes for the captured samples) ->
 --   ctrl_regs (registers: 0x00 control, 0x01 output gain, 0x02 drive,
 --   0x03 threshold, 0x04 tremolo depth, 0x05 tremolo rate, 0x06 delay
 --   time, 0x07 delay feedback, 0x08 delay mix, 0x09 .. 0x0D mod delay
 --   rate, base, depth, feedback and mix, 0x10 live state, 0x11 .. 0x13
 --   reverb feedback, damp and mix, 0x14 gate threshold, 0x15 gate fade,
 --   0x16 .. 0x18 compressor threshold, slope and make-up, 0x19 gain
---   reduction, 0x1A compressor attack shift, 0x7F version).
+--   reduction, 0x1A compressor attack shift, 0x1B sample capture start and
+--   ready, 0x1C the captured samples, 0x1D tone cutoff, 0x7F version).
 -- ctrl_regs gives the effects their on/off bits (the switches while
 -- register 0x00 bit 7 is '0', which is how it starts; the PC's bits once
 -- it sets bit 7; the mod delay, the delay, the reverb, the gate, the
@@ -243,10 +251,12 @@
 -- compressor). With no PC commands the pedal
 -- behaves exactly as with the switches and generics alone.
 -- PC side: model/fx.py (write / read / status). Protocol and register map:
--- docs/uart.md section 5. g_uart_clks_per_bit = s_clk / baud rate: 853 for
--- 115 200 at 98.305 MHz (+0.04 %); top_tb makes it small.
+-- docs/uart.md section 5. g_uart_clks_per_bit = s_clk / baud rate: 107 for
+-- 921 600 at 98.305 MHz (-0.3 %; 853 was 115 200, up to version 11);
+-- top_tb makes it small.
 --
--- Pins: constraints/Arty-A7-35-Master.xdc. Testbench: sim/top_tb.vhd.
+-- Pins: constraints/Arty-A7-35-Master.xdc. Testbenches: sim/top_tb.vhd, and
+-- sim/top_capture_tb.vhd for the sample capture.
 
 library ieee;
     use ieee.std_logic_1164.all;
@@ -264,12 +274,12 @@ entity top is
         g_soft_drive          : real                                  := 3.0;     -- soft clip drive k (tanh), 3.0 = overdrive
         g_tremolo_rate_hz     : real                                  := 5.0;     -- tremolo speed, Hz
         g_tremolo_depth       : real                                  := 0.5;     -- how far the tremolo dips: 0.0 none .. 1.0 to silence
-        g_tone_cutoff_hz      : real                                  := 3000.0;  -- tone filter cutoff (-3 dB), Hz
+        g_tone_cutoff_row     : natural range 0 to 63                 := 41;      -- power-up tone cutoff: 0 = 500 Hz, 41 = 3038 Hz, 63 = 8 kHz
         g_tone_q              : real                                  := 0.707;   -- tone filter Q: 0.707 = smooth (Butterworth)
         g_delay_ms            : real                                  := 250.0;   -- echo time, ms (1 .. 682)
         g_delay_feedback      : real                                  := 0.5;     -- echo repeats: 0.0 one echo .. below 1.0
         g_delay_mix           : real                                  := 0.5;     -- echo level: 0.0 dry only .. 1.0 echo only
-        g_uart_clks_per_bit   : natural                               := 853;     -- clocks per UART bit (115 200 baud)
+        g_uart_clks_per_bit   : natural                               := 107;     -- clocks per UART bit (921 600 baud)
         g_mod_rate_hz         : real                                  := 0.25;    -- chorus / flanger sweep speed, Hz
         g_mod_base_ms         : real                                  := 1.0;     -- shortest delay, ms (base + depth below 42.6 ms)
         g_mod_depth_ms        : real                                  := 5.0;     -- sweep size above the base, ms
@@ -281,7 +291,7 @@ entity top is
         g_gate_threshold_dbfs : real                                  := -60.0;   -- gate open level, dBFS (-126 .. -30)
         g_gate_fade_ms        : real                                  := 48.8;    -- gate fade from 1 to 0 once shut, ms
         g_comp_threshold_dbfs : real                                  := -24.5;   -- compress above this, dBFS (-192 .. 0)
-        g_comp_ratio          : real                                  := 4.1;     -- 4:1; 1.0 = none, 1000.0 = limiter
+        g_comp_ratio          : real                                  := 4.1;     -- 4.1:1; 1.0 = none, 1000.0 = limiter
         g_comp_makeup_db      : real                                  := 6.9;     -- turn back up after, dB (0 .. +24)
         g_comp_attack_shift   : natural range 4 to 8                  := 6        -- compressor attack: 4 = 0.33 ms, 8 = 5.3 ms
     );
@@ -481,6 +491,8 @@ architecture rtl of top is
     signal s_comp_makeup         : unsigned(11 downto 0); -- log2 units x 1024, 0 .. +24 dB
     signal s_comp_attack         : unsigned(3 downto 0);  -- attack shift, 4 .. 8
     signal s_comp_gain_reduction : unsigned(15 downto 0); -- the meter, to ctrl_regs (0x19)
+    -- ctrl_regs -> the tone filter.
+    signal s_tone_cutoff_row : natural range 0 to 63; -- which cutoff: 0 = 500 Hz, 63 = 8 kHz
     -- compressor -> the comp mux.
     signal s_comp_sample       : signed(23 downto 0);
     signal s_comp_sample_valid : std_logic;
@@ -488,6 +500,15 @@ architecture rtl of top is
     -- get in).
     signal s_in_sample       : signed(23 downto 0);
     signal s_in_sample_valid : std_logic;
+
+    -- The sample capture, for the spectrum: ctrl_regs starts it and reads
+    -- "ready"; cmd_decoder reads the samples.
+    signal s_capture_start : std_logic;                     -- one-clock pulse: capture the next 4096 samples
+    signal s_capture_ready : std_logic;                     -- '1' once all 4096 are stored, until the next start
+    signal s_capture_addr  : unsigned(11 downto 0);         -- which sample to read (0 .. 4095)
+    signal s_capture_data  : std_logic_vector(15 downto 0); -- that sample, one clock later
+    -- uart -> cmd_decoder.
+    signal s_uart_tx_full : std_logic; -- '1' while the transmit queue has no room
 
 begin
 
@@ -622,7 +643,7 @@ begin
 
     -- Tremolo: an LFO-driven gain on whatever the distortion mux sends.
     -- Rate and depth come from ctrl_regs. The step is worked out for 48 kHz
-    -- (the real rate is 48.0025 kHz: 0.005 % slow, inaudible).
+    -- (the real rate is 48 000.5 Hz: 0.001 % fast, inaudible).
     tremolo : entity work.tremolo_stage
         port map (
             clk              => s_clk,
@@ -636,15 +657,15 @@ begin
         );
 
     -- Tone: a biquad low-pass on whatever the tremolo mux sends. Its
-    -- g_sample_rate is left at 48 kHz, as for the tremolo (0.005 % off).
+    -- g_sample_rate is left at 48 kHz, as for the tremolo (0.001 % off).
     tone_filter : entity work.tone_stage
         generic map (
-            g_cutoff_hz => g_tone_cutoff_hz,
-            g_q         => g_tone_q
+            g_q => g_tone_q
         )
         port map (
             clk              => s_clk,
             reset            => s_reset,
+            cutoff_row       => s_tone_cutoff_row,
             sample_in        => s_mod_sample,
             sample_in_valid  => s_mod_sample_valid,
             sample_out       => s_lowpass_sample,
@@ -728,6 +749,20 @@ begin
             sample_out_valid => s_gain_sample_valid
         );
 
+    -- Sample capture: records what goes into the output gain, so the volume
+    -- does not change the PC's spectrum. It only listens.
+    sample_capture : entity work.sample_capture
+        port map (
+            clk             => s_clk,
+            reset           => s_reset,
+            start           => s_capture_start,
+            sample_in       => s_soft_sample,
+            sample_in_valid => s_soft_sample_valid,
+            rd_addr         => s_capture_addr,
+            rd_data         => s_capture_data,
+            ready           => s_capture_ready
+        );
+
     -- Test tone: a 1 kHz sine, one sample per frame.
     test_tone : entity work.tone_gen
         port map (
@@ -755,7 +790,7 @@ begin
             rx_data        => s_uart_rx_data,
             rx_valid       => s_uart_rx_valid,
             rx_frame_error => s_uart_rx_frame_error,
-            tx_full        => open,
+            tx_full        => s_uart_tx_full,
             tx_overflow    => open
         );
 
@@ -779,12 +814,15 @@ begin
             rx_frame_error    => s_uart_rx_frame_error,
             tx_data           => s_cmd_tx_data,
             tx_valid          => s_cmd_tx_valid,
+            tx_full           => s_uart_tx_full,
             reg_addr          => s_cmd_reg_addr,
             reg_data          => s_cmd_reg_data,
             reg_write         => s_cmd_reg_write,
             reg_addr_valid    => s_ctrl_addr_valid,
             reg_addr_writable => s_ctrl_addr_writable,
-            reg_rdata         => s_ctrl_rdata
+            reg_rdata         => s_ctrl_rdata,
+            sample_data       => s_capture_data,
+            sample_addr       => s_capture_addr
         );
 
     -- Control registers: the power-up defaults are top's generics, converted
@@ -818,7 +856,8 @@ begin
             g_default_comp_threshold  => integer(round(g_comp_threshold_dbfs / (20.0 * log10(2.0)) * 1024.0)),
             g_default_comp_slope      => minimum(65535, integer(round((1.0 - 1.0 / g_comp_ratio) * 65536.0))),
             g_default_comp_makeup     => integer(round(g_comp_makeup_db / (20.0 * log10(2.0)) * 1024.0)),
-            g_default_comp_attack     => g_comp_attack_shift
+            g_default_comp_attack     => g_comp_attack_shift,
+            g_default_tone_cutoff     => g_tone_cutoff_row
         )
         port map (
             clk                 => s_clk,
@@ -865,7 +904,10 @@ begin
             comp_slope          => s_comp_slope,
             comp_makeup         => s_comp_makeup,
             comp_attack         => s_comp_attack,
-            comp_gain_reduction => s_comp_gain_reduction
+            comp_gain_reduction => s_comp_gain_reduction,
+            capture_ready       => s_capture_ready,
+            capture_start       => s_capture_start,
+            tone_cutoff_row     => s_tone_cutoff_row
         );
 
     -- Reset synchroniser: two flip-flops on s_clk.
@@ -934,7 +976,7 @@ begin
     -- Distortion mux, from ctrl_regs' bits (switch or PC): distortion off ->
     -- dry, straight from the comp mux (soft ignored); distortion on -> soft picks
     -- soft clip ('1') or hard clip ('0'). Sample and valid switch together.
-    -- The paths have different delays (hard 2 clocks, soft 3, dry 0); that's
+    -- The paths have different delays (hard 2 clocks, soft 4, dry 0); that's
     -- fine, the blocks after only act on valid.
     -- The last branch has no condition, so every setting has an answer (no
     -- latch).

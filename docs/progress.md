@@ -3,6 +3,21 @@
 Where the project stands and what comes next. **Read this at the start of
 every session (either PC); update it at the end.**
 
+## Where it stopped (2027-01-01, Vivado PC)
+
+**Next: `rtl/eq_stage.vhd`, the three-band EQ, on branch `three-band-eq`.**
+The Python model is done and the formats settled (see "Three-band EQ" below).
+Claude walks through the ports, the order of the steps and what each clock
+does; the user writes it; Claude writes the testbench. The pieces are ones the
+user has built: `hum_notch`'s state machine and shared multiplier, and
+`tone_stage`'s table and walk.
+
+- Everything up to version 12 is in `main` (merged 2027-01-02) and the older
+  branches are deleted. Only `three-band-eq` goes on, for the EQ.
+- By ear, 2027-01-02: the cutoff slider and the spectrum pass. The nine
+  presets are set. The faster UART is in (version 12).
+- The board has version 12 in its flash.
+
 ## Priorities (set 2026-11-07)
 
 **Now:**
@@ -21,6 +36,62 @@ every session (either PC); update it at the end.**
   the maths in C, overkill for this alone. The audio path stays in
   hardware either way; only the coefficients change. Also: change
   coefficients without a click (swap between samples, or ramp).
+  **Started 2027-01-01: option 1, branch `tone-cutoff`** (from `spectrum`,
+  so merge `spectrum` into main first). 64 rows, 500 Hz .. 8 kHz, each x 1.045
+  the last; row 41 (3038 Hz) the default. `model/tone_table_model.py`
+  (Claude) checks every row: within 0.036 dB of the exact filter, stable,
+  rounding noise -117 dBFS. Store b0, b1, a1, a2 (b2 = b0 in every row; b1
+  isn't always 2 x b0). **Walk to a new row, one every 4 samples:** end to
+  end in one jump clicks 12 dB below the note, walking 62 dB below.
+  ![tone table](img/tone_table.png)
+  - [x] Python model (Claude).
+  - [x] Table, walk and `cutoff_row` input in `tone_stage` (user,
+    2027-01-01); `tone_stage_tb` updated (Claude): moving cutoff, rows 0, 41
+    and 63, six broken copies caught. The old fixed
+    constants and `g_cutoff_hz` are gone; top's `g_tone_cutoff_row` (41)
+    is the power-up row.
+  - [x] Register 0x1D (the row, 64 and above give 63) and the wiring in top
+    (user; the repetitive lines Claude), version 11. Simulated only:
+    `top_tb` mode 4 moves the cutoff over the UART.
+  - [x] `fx.py` (`tone_cutoff`, in Hz), the fake pedal and the web page's
+    slider, one stop per row (Claude). Tried on the fake pedal only.
+  - [x] Version 11 built (2027-01-01, Vivado PC): timing met, **WNS +0.336
+    ns** (version 10: +0.340), WHS +0.024. Worst path: noise gate output
+    gain to the delay's dry mix gain. The worst through `tone_filter` has
+    2.824 ns. 4256 LUTs, 52 DSPs, block RAM unchanged.
+  - [x] **Version 11 is in the flash** (2027-01-01): the board answers as 11,
+    and 0x1D takes 500, 1502, 8000 and 3038 Hz and reads each one back.
+  - [x] Measured on the board (2027-01-01): a test sound in, captured before
+    the output gain, at five cutoffs. Within 0.22 dB of the table down to
+    -30 dB.
+    ![measured](img/tone_real.png)
+  - [x] No clicks measured (2027-01-01): a 211 Hz note, the cutoff thrown end
+    to end. Loudest above 2 kHz: 50 dB below the note, the same as the
+    background with the cutoff still (49). A jump would be about 12.
+  - [x] By ear: the cutoff slider with the guitar (2027-01-02, user): fine.
+- [x] **A guide to the settings (done 2027-01-01, user's request;
+  Claude):** [settings.md](settings.md), its graphs drawn by
+  `model/settings_graphs.py`. Re-run that if a default or a model changes.
+- **Three-band EQ (started 2027-01-01, branch `three-band-eq`, from
+  `style-presets`).** After the tone control. Bass: low shelf, 120 Hz.
+  Middle: peak, 650 Hz, Q 0.7. Treble: high shelf, 3000 Hz. Each -12 .. +12
+  dB in 1 dB steps (25 rows, row 12 = 0 dB, the default). Three biquads in a
+  chain, sharing one multiplier as `hum_notch` does, each with a table as
+  `tone_stage` has. Settled by `model/eq_model.py`:
+  - Coefficients **Q4.21** (25 bits): treble at +12 dB needs -5.29, and with
+    16 fraction bits the bass curve is up to 0.84 dB out (21: 0.025).
+  - Samples inside the filters **Q5.30** (35 bits): with Q1.23's 23 fraction
+    bits the noise is -94 dBFS at worst (30: -137). The worst possible input
+    reaches 10.2, so 5 whole bits. 25 x 35 should fit 2 DSPs.
+  - Only the end rounds and saturates to Q1.23. All at 0 dB: the output is
+    exactly the input.
+  - **Walk a row every 16 samples** (8 ms end to end): clicks 53 dB or more
+    below the note; one jump, 27 below.
+  ![EQ curves](img/eq_curves.png)
+  - [x] Python model (Claude).
+  - [ ] `rtl/eq_stage.vhd` (user) and its testbench (Claude).
+  - [ ] Registers (three rows), control and live bits, top, version 13.
+  - [ ] `fx.py`, the fake pedal, the web page, `settings.md`, the presets.
 - **Looper (decided 2026-11-25; the user wants one).** Record a riff,
   play it back on a loop and play over it (overdub). Needs the Arty's
   256 MB DDR3L (block RAM tops out at ~1 s on the 35T; DDR3 holds ~30 min
@@ -41,8 +112,50 @@ every session (either PC); update it at the end.**
   Hz per bin, ~2 of the 5.5 free RAMB36, ~0.7 s a block at 16 bits, so a
   faster baud rate would help); (3) the FFT in the FPGA, sending only the
   levels: the most to learn (butterflies, twiddle ROM, windowing, block
-  scaling), and it needs Block RAM and DSPs. To decide: which option, and
-  whether to show the input too (before / after).
+  scaling), and it needs Block RAM and DSPs.
+  **Decided 2026-12-29: option 2** (the user's idea: samples over the
+  UART, the maths in Python). Exact samples, no adapter hiss or ground
+  loop. Tap just before the output gain; an input tap maybe later.
+  Branch `spectrum`:
+  - [x] `model/spectrum.py` (Claude, at the user's request): Hann window,
+    FFT, dBFS; checks itself and plots a test signal.
+  - [x] Capture block (user, 2026-12-31): `rtl/sample_capture.vhd`, right
+    first time; `sample_capture_tb` (Claude) passes with 16 and 4096
+    samples and catches six broken versions.
+  - [x] A block-read command (user): one command sends back many samples,
+    in short chunks so the sliders still answer. 0x1B (start, ready) is in
+    `ctrl_regs`, 0x1C (512 bytes, waiting for `tx_full`) in `cmd_decoder`;
+    connected in top, version 10, on the board (2026-12-31).
+  - [x] The live graph on the web page (Claude, 2026-12-31): works on the
+    fake FPGA's made-up sound; the UART commands (0x1B, 0x1C) are agreed:
+    uart.md section 5, v10.
+  - [x] By ear / eye with the guitar (2027-01-02, user): works, but updates
+    too slowly (about 1.5 s a graph, 0.77 s of it the UART).
+  - [x] **Faster UART, version 12 (2027-01-02):** `g_uart_clks_per_bit` 853
+    -> 107 (921 600 baud, 0.3 % slow; Claude made the edit, user's request).
+    `fx.py` tries both speeds, the page's pause went from 150 to 50 ms. Every
+    testbench that touches it passes, the UART ones at 107 as well. Built:
+    WNS +0.240 ns, WHS +0.034, 4254 LUTs, 52 DSPs. In the flash and verified;
+    the board answers as 12.
+  - Measured: 4096 samples 0.78 -> 0.34 s, a graph 1.5 .. 1.9 -> 1.0 s.
+  - [x] **The USB chip's latency timer, 16 -> 1 ms** (a Windows setting, user,
+    2027-01-02, this PC). Every reply waited for it. Device Manager, Ports,
+    USB Serial Port, Port Settings, Advanced, Latency Timer. Windows asked for
+    a restart, but opening the port again was enough. Now: one register 1.0 ms
+    (was 16), 4096 samples 0.10 s, **a graph every 0.29 s**, a whole status
+    0.03 s (was 0.5 .. 0.9).
+  - [ ] The same setting on the laptop.
+- [x] **Agent review of the code (user's request; run 2026-12-31).**
+  Findings, being worked through: [code_review.md](code_review.md). An agent reads the code (VHDL, testbenches,
+  Python, web app) and lists issues: bugs, wrong or stale comments, and code
+  that is hard to follow. The user prefers clear, wordier code to short,
+  clever code, so it should flag clever one-liners, and not suggest making
+  code shorter for its own sake. Findings first, no edits; `rtl/` fixes are
+  the user's.
+- [x] **The PCB logo in the web app (added 2026-12-29, user's request).**
+  The guitar / amp / lightning bolt from the preamp's silkscreen,
+  `hardware/preamp/art/guitar_amp_bolt.svg`, beside the page's title
+  (Claude, 2026-12-29).
 - **Pmod rotary encoder (added 2026-11-29; the user has one).** Turn a
   knob to change effect settings on the board, without the PC. New ideas:
   quadrature decoding (two signals 90° apart; the order of their edges
@@ -370,8 +483,28 @@ its testbench are done; `hum_notch` is first in top's chain with its mux;
 docs/uart.md have it too. Built (timing met) and in the pedal's flash:
 **the board runs version 9.** Both ear tests done 2026-12-29, and the
 1.33 ms attack is top's default, built and in the flash. All merged into
-main: every effect in the spec is done. **Next: pick a bigger one (step 6,
-or the real-time spectrum on the Later list).**
+main: every effect in the spec is done.
+
+**Where it stopped (2026-12-31, Vivado PC): the real-time
+spectrum, branch `spectrum`** (plan: the Later list at the top). The maths
+is done (`model/spectrum.py`) and tried on real sound.
+**The spectrum works on the
+real pedal: version 10 is in the flash** (WNS +0.340 ns). The user wrote
+`sample_capture`, 0x1B in `ctrl_regs`, 0x1C in `cmd_decoder` and the wiring in
+top. Tested: each block's testbench, `top_tb`, and `top_capture_tb` (a full
+4096-sample block through top over the UART, with a stand-in clock from
+`sim/stubs/`); on the board, captures and the live graph (webapp.md section
+12 has the times). **Checked with known tones** (USB
+adapter into the pedal): five tones of equal level, 50 to 1000 Hz, all read
+-38.1 dBFS, and a tone 15.6 dB louder read 15.6 dB higher. **The hum notch,
+measured again from the pedal's own samples:** 50 Hz -33 dB, 100 Hz -44, 150 Hz
+-47 (100 and 150 end up at the noise floor, so the real drops may be more);
+440 Hz and 1 kHz unchanged. Same twice.
+
+**The review's list, [code_review.md](code_review.md), is finished
+(2027-01-01).** The web app's spectrum also has bars with peak markers; not
+yet tried on the real pedal. The pedal needs no rebuild: with today's
+settings `soft_start` makes the same hardware.
 
 **Before that (2026-12-27, Vivado PC): the attack register, step 4
 below.** Two branches pushed, neither merged:
@@ -491,9 +624,28 @@ below.** Two branches pushed, neither merged:
      slightly quieter (the model: 4 dB), so the notch is in the audio. Not
      the preamp (its low cuts are at 5 .. 7 Hz). Likely: the speaker plays
      little at 50 Hz, the hum was small to start with (4.5 mV at J3 against
-     a 551 mV strum) and pickup noise is mostly higher harmonics. Not
-     measured: the real-time spectrum (Later list) would show it. **Kept as
-     it is, off at power-up**; no VHDL change.
+     a 551 mV strum).
+     **Guitar noise measured 2026-12-29** (preamp on, strings held, WDM-KS,
+     out_gain 3, one 8 s recording each; an earlier pair was dropped, the
+     preamp may have been off). dBFS at the adapter, volume up / down:
+     50 Hz -72 / -64, 150 Hz -86 / -76, 250 Hz -85 / -77, 350 Hz -86 / -78
+     (adapter alone: -82 .. -78 at 50 Hz, about -88 for the others). Mostly
+     50 Hz, some 65 .. 70 dB under a strum. **Louder with the volume at 0,
+     so mostly not the pickups:** it gets in after the volume knob (lead,
+     grounds, preamp or its supply; not found which). The notch reaches
+     most of it, but 50 Hz that quiet is hard to hear.
+     ![guitar noise](img/guitar_noise.png)
+     **The notch itself, measured** (tones
+     through the USB adapter loop, `model/spectrum.py`, two runs): 50 Hz
+     -35 / -34 dB, 100 Hz -46 / -45 dB, 150 Hz -47 / -55 dB; 440 Hz and
+     1 kHz changed by 0.3 .. 2.1 dB, about the loop's own scatter (two
+     recordings with the notch off differ by up to 1.6 dB).
+     **Treat the drops as rough:** recorded through shared WASAPI, whose
+     mic processing hides quiet sounds, so the real ones may be smaller
+     (`hum_notch_tb`: 32 dB). Measured again
+     2026-12-31 from the pedal's own samples: -33 / -44 / -47 dB.
+     ![hum notch bench](img/hum_notch_bench.png)
+     **Kept as it is, off at power-up**; no VHDL change.
 6. **Then a bigger one** (see "Priorities: Later" at the top): the
    variable tone cutoff (coefficient ROM, or CORDIC + divider: maths in
    hardware) or the **looper** (the user wants one: DDR3 through the MIG
@@ -502,21 +654,21 @@ below.** Two branches pushed, neither merged:
    the PC (ESP32 bridge).
 7. Compressor extras, any time: an RMS detector (QC.3: follow x²,
    halve the log2) and a soft knee (QC.5).
-8. **More starter presets by style** (any time, web app only, set by ear
-   with the guitar, then saved to `webapp/presets.json`): generic sounds
-   from the effects there are, e.g.
-   - **Rock:** gate, compressor, distortion (hard clip, more drive),
-     tone, a little small-room reverb.
-   - **Blues:** soft clip (light crunch), compressor, tone, short slap
-     delay (~100 ms, low mix), room reverb.
-   - **Jazz:** clean, compressor (gentle ratio), tone on (warm), a little
-     hall reverb, no distortion.
-   - **Folk / acoustic:** clean, compressor, chorus (slow, low mix), hall
-     reverb.
-   - Maybe also **Country** (clean, compressor, slap delay), **Ambient**
-     (long delay, high feedback, hall), **Surf** (tremolo, big reverb).
-   Each is a name, the effect switches and the settings; the existing
-   presets show the format.
+8. **Presets by style: nine added 2027-01-01 (Claude, branch
+   `style-presets`, from `tone-cutoff`).** Grouped by sound:
+   Clean (Sparkle, Warm, Acoustic), Crunch (Edge of breakup, Classic rock),
+   Heavy (Tight rhythm, Singing lead), Space (Ambient, Surf). webapp.md
+   section 10.
+   - [x] By ear with the guitar (2027-01-02, user): all nine saved. Changed:
+     Warm's cutoff 1502 -> 3038 Hz, Classic rock's 3956 -> 3786 Hz, Ambient's
+     chorus depth 4 -> 3 ms and mix 0.4 -> 0.25, Sparkle's compressor ratio
+     4 -> 2.6 and attack 5.33 -> 1.33 ms.
+   - Also: an "i" button showing what the chosen preset sets, and Save
+     as... is a form with a name and a group (new groups too).
+   - Limits: no EQ or speaker cabinet sound, so metal is rough; the soft
+     clip's drive is fixed; the level jumps between presets (they don't set
+     the output gain, and the soft clip is louder than the hard). A
+     three-band EQ (biquads, like the tone filter) would help most.
 
 **Done 2026-12-17 (Vivado PC):**
 - `gain_stage` `g_gain_width` generic (user; Claude skeleton + tidy):
@@ -1644,6 +1796,12 @@ Pmod I2S2 to be bought. Guitar peak level not measured yet (scope, ×10 probe).
 
 ## How the user learns best
 
+- **Clear before clever (2026-12-31).** Code may be longer and wordier if
+  that makes it easier to understand: one step per line, named signals and
+  constants, plain `if`s. Don't suggest shorter forms just to save lines.
+- **The VHDL is what they want to write (2026-12-29).** They are less
+  interested in the Python: Claude writes it, the DSP parts too, and
+  explains what was done. The VHDL stays theirs, step by step.
 - Short steps, one question at a time; check understanding before moving on.
 - Recurring slips: off-by-one in bit ranges (N bits = `N-1 downto 0`) and
   in counts (N bits hold up to 2^N − 1; count 0..N−1 for N items), unit

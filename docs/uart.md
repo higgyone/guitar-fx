@@ -1,7 +1,7 @@
 # UART control over the Arty's USB port — design
 
-Status: **design / groundwork** (2026-11-13). No VHDL yet. The user writes
-the blocks (and the Python on the PC side); Claude writes the testbenches,
+Status: **built and in use** (version 10 on the board). Started as a design
+2026-11-13, added to since. The user wrote the blocks; Claude the testbenches,
 including a model of the PC's serial port.
 
 Goal (spec Q5.1 / Q5.2, progress "Later"): commands from the PC switch
@@ -648,6 +648,70 @@ distortion can't turn hum into harmonics the notches would miss.
   the UART alone, a bit-exact model checked in place and at the DAC), in
   xsim. On the board 2026-12-28: version 9, live bit 14 with control
   0x480, off with 0x400 (no PC control).
+
+### v10: sample capture, for the spectrum (2026-12-31, on the board)
+
+The PC reads a block of 4096 output samples and works out the spectrum
+(webapp.md section 12). `g_version` = 10.
+
+| Reg | Access | PC sends | FPGA does / replies |
+|-----|--------|----------|---------------------|
+| 0x1B | W | bit 0 = 1: start (bits 15..1: send 0, they do nothing yet) | clears "ready", stores the next 4096 valid samples; ACK |
+| 0x1B | R | — | ACK + value: bit 0 = 1 when all 4096 are stored |
+| 0x1C | R | the chunk number, 0 .. 15, as the read's 16-bit value | ACK + 256 samples, high byte first: 513 bytes, 45 ms |
+
+- **Samples:** 16 bits, the top of the 24 (23 downto 8), taken just before
+  the output gain. Two's complement.
+- **The PC names the chunk; nothing moves on by itself.** Then a resend after
+  a lost reply gets the same samples again, not the next ones.
+- **RAM address = chunk (4 bits) & sample (8 bits):** no arithmetic. Only
+  bits 3..0 of the chunk number are used.
+- **Start while filling:** begins again from sample 0, so a resent start does
+  no harm. "Ready" stays '1' until the next start, and is '0' at reset. The
+  PC only reads chunks when it is '1'.
+- 0x1C is read only (a write is NAKed). The spare bits of 0x1B could later
+  choose what is captured (input or output).
+
+**`cmd_decoder` must wait for room (`tx_full`).** The transmit queue holds
+16 bytes, and a byte takes 8 530 clocks to go out. Replies were 3 bytes at
+most, so `tx_full` was left open in top; a 513-byte reply would overflow it.
+Send a byte only when `tx_full` = '0' **and** `s_tx_valid` = '0': the queue
+stores a byte one clock after the decoder sends it, so `tx_full` is one
+clock late, and sending on every clock would drop a byte at the last slot.
+
+### v11: tone cutoff (2027-01-01, simulated only)
+
+`g_version` = 11.
+
+| Reg | Access | What | Value | Output | Default |
+|-----|--------|------|-------|--------|---------|
+| 0x1D | R/W | tone cutoff | a row of `tone_stage`'s table, 0 .. 63: 500 Hz x 16^(row / 63) | `natural range 0 to 63`; 64 and above send 63 | 41 (3038 Hz) |
+
+- Hz to row: round(63 x log16(Hz / 500)).
+- The filter walks to a new row, one every 4 samples (5 ms from end to end),
+  because a jump clicks (`model/tone_table_model.py`).
+- The register keeps what was written, as the delay time and the attack do.
+- **fx.py:** `write tone_cutoff 1500` sends the nearest row (25) and reads
+  back 1502 Hz. Below about 489 or above about 8178 Hz is refused.
+- **Web app:** a slider on the Tone card, 64 stops, one per row. Presets
+  save it; one saved before v11 leaves it as it was.
+- A v10 pedal answers 0x1D with NAK; its cutoff is fixed at 3000 Hz.
+- **Checked by** `ctrl_regs_tb`, `tone_stage_tb` and `top_tb` mode 4 (the
+  cutoff moved over the UART, and put back by the button), in xsim.
+
+### v12: a faster UART (2027-01-02)
+
+`g_version` = 12. No new registers: the speed is 921 600 baud, not 115 200,
+so that a spectrum (8 KB) doesn't take 0.8 s to send.
+
+- `g_uart_clks_per_bit` = 107 in `top` (98 305 000 / 921 600 = 106.67), so
+  918 738 baud really, 0.3 % slow. The receiver is tested to 3 %.
+- One byte takes 10.9 us. The 1 ms timeout inside a command is unchanged.
+- Half a bit is 107 / 2 = 53 clocks (VHDL rounds down), half a clock early:
+  0.5 % of a bit.
+- **fx.py** asks for the version at the fast speed, then at 115 200, so older
+  bitstreams still work. At the wrong speed the question is a glitch or a
+  broken byte to the pedal, never a command.
 
 ### Reading registers (user request, 2026-11-17)
 

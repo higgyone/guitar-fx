@@ -8,14 +8,14 @@ import numpy as np
 from gain_stage_model import gain_stage_array
 from wav_io import read_text, read_wav_q123, write_text, write_wav_q123
 
-GAIN = 2**16  # Q3.15, 2.0. Must match -gg_gain=... on the GHDL command line.
+GAIN = 2**16  # Q3.15, 2.0. Given to GHDL below, so both use the same.
 
 x_k, fs = read_wav_q123("sim/out/test_guitar.wav")
 
-# Part 1: write the input for the VHDL, then stop so you can run GHDL.
+# Part 1: write the input for the VHDL.
 write_text("sim/out/gain_in.txt", x_k)
 
-# Run the VHDL: compile, then simulate with the same gain.
+# Part 2: run the VHDL: compile, then simulate with the same gain.
 work = os.environ["TEMP"]
 subprocess.run(
     [
@@ -33,7 +33,7 @@ subprocess.run(
     check=True,
 )
 
-# Part 2: after running GHDL, compare and make the WAV.
+# Part 3: compare, and make the WAV.
 y_vhdl = read_text("sim/out/gain_out.txt")
 y_model = gain_stage_array(x_k, GAIN)
 mismatches = np.sum(y_vhdl != y_model)

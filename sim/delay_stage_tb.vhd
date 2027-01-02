@@ -1,7 +1,7 @@
 -- Self-checking testbench for delay_stage.
 --
 -- A 16-sample buffer (g_addr_bits = 4) so the pointers wrap within a few
--- samples; sample_in_valid every 8 clocks instead of every ~2083 (the block
+-- samples; sample_in_valid every 8 clocks instead of every 2048 (the block
 -- counts samples, not clocks).
 --
 -- Every output is compared bit for bit with a model in this file that does
